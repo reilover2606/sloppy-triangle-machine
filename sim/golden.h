@@ -1,0 +1,111 @@
+// The answer key: a whole-number model of the machine, written straight from
+// the formulas instead of the circuit. Every pixel works out its own edge
+// values from the corners; nothing is stepped, queued or shared.
+#pragma once
+#include <algorithm>
+#include <cstdint>
+#include <vector>
+
+struct Tri { int x[3], y[3], z[3]; uint8_t c[3][3]; };       // x, y in 1/16 pixel
+struct Config { int budget = 0; bool lod = false, coarse = false, soft = false; int shade_clocks = 1; };
+struct Pixel { uint8_t r, g, b; uint16_t back; bool operator==(const Pixel& o) const {
+  return r == o.r && g == o.g && b == o.b && back == o.back; } };
+struct Counts { uint32_t triangles = 0, tiles = 0, ztests = 0, colors = 0, solid = 0, layers = 0, dropped = 0; };
+
+inline int64_t isqrt(int64_t v) {
+  int64_t r = 0;
+  for (int64_t b = int64_t(1) << 31; b; b >>= 1) if ((r + b) * (r + b) <= v) r += b;
+  return r;
+}
+inline int floordiv(int a, int b) { return a >= 0 ? a / b : -((-a + b - 1) / b); }
+inline int golden_level(const Config& c, const int err[3], int scale, int dist) {
+  if (c.lod && c.budget) for (int l = 0; l < 3; l++) if (int64_t(err[l]) * scale <= int64_t(c.budget) * dist) return l;
+  return 3;
+}
+// one edge's coverage, 0 to 256
+inline int golden_ramp(int64_t e, int64_t band) {
+  int64_t m = e < 0 ? -e : e;
+  if (2 * m >= band) return e < 0 ? 0 : 256;
+  int64_t d = int64_t((unsigned __int128)m * ((int64_t(1) << 32) / band) >> 24);
+  return int(e < 0 ? 128 - d : 128 + d);
+}
+
+class Golden {
+ public:
+  struct Layer { int z, cov; uint8_t c[3]; };
+  int W, H; size_t K; Counts n;
+  Golden(int w, int h, size_t k) : W(w), H(h), K(k), solid(w * h), layers(w * h) {}
+
+  void draw(const Tri& t, const Config& cfg) {
+    n.triangles++;
+    const bool soft = cfg.soft && cfg.budget;
+    const int rate = !cfg.coarse ? 1 : cfg.budget >= 48 ? 4 : cfg.budget >= 16 ? 2 : 1;
+    auto edge = [&](int a, int b, int64_t px, int64_t py) {
+      return int64_t(t.x[b] - t.x[a]) * (py - t.y[a]) - int64_t(t.y[b] - t.y[a]) * (px - t.x[a]); };
+    const int64_t area = edge(0, 1, t.x[2], t.y[2]);
+    if (area <= 0) return;
+    const int pad = soft ? (cfg.budget + 1) / 2 : 0;
+    const int x0 = std::max(0, floordiv(*std::min_element(t.x, t.x + 3) - pad - 8 + 15, 16));
+    const int y0 = std::max(0, floordiv(*std::min_element(t.y, t.y + 3) - pad - 8 + 15, 16));
+    const int x1 = std::min(W - 1, floordiv(*std::max_element(t.x, t.x + 3) + pad - 8, 16));
+    const int y1 = std::min(H - 1, floordiv(*std::max_element(t.y, t.y + 3) + pad - 8, 16));
+    if (x0 > x1 || y0 > y1) return;
+    n.tiles += (x1 / 8 - x0 / 8 + 1) * (y1 / 8 - y0 / 8 + 1);
+    int64_t band[3]; bool owns[3];
+    for (int k = 0; k < 3; k++) {
+      const int64_t dx = t.x[(k + 1) % 3] - t.x[k], dy = t.y[(k + 1) % 3] - t.y[k];
+      owns[k] = dy < 0 || (dy == 0 && dx < 0);
+      band[k] = std::max<int64_t>(1, isqrt((dx * dx + dy * dy) * 256) * cfg.budget / 16);
+    }
+    const int64_t recip = (int64_t(1) << 40) / area;
+    auto share = [&](int64_t e) { return e <= 0 ? int64_t(0) : e >= area ? int64_t(65536)
+                                       : int64_t((unsigned __int128)e * recip >> 24); };
+    // colors last only as long as one triangle; blocks never cross a tile
+    std::vector<int> have((x1 / rate - x0 / rate + 1) * (y1 / rate - y0 / rate + 1), -1);
+    for (int y = y0; y <= y1; y++) for (int x = x0; x <= x1; x++) {
+      const int64_t e0 = edge(0, 1, x * 16 + 8, y * 16 + 8), e1 = edge(1, 2, x * 16 + 8, y * 16 + 8),
+                    e2 = edge(2, 0, x * 16 + 8, y * 16 + 8);
+      int cov = 256;
+      if (soft) cov = int(int64_t(golden_ramp(e0, band[0])) * golden_ramp(e1, band[1]) * golden_ramp(e2, band[2]) >> 16);
+      else if (!(e0 > 0 || (!e0 && owns[0])) || !(e1 > 0 || (!e1 && owns[1])) || !(e2 > 0 || (!e2 && owns[2]))) continue;
+      if (!cov) continue;
+      n.ztests++;
+      const int64_t wa = share(e1), wb = std::min(share(e2), 65536 - wa), wc = 65536 - wa - wb;
+      auto mix = [&](int a, int b, int c) { return int((a * wa + b * wb + c * wc) >> 16); };
+      const int z = mix(t.z[0], t.z[1], t.z[2]);
+      Layer& s = solid[y * W + x];
+      if (z <= s.z) continue;
+      int& kept = have[(y / rate - y0 / rate) * (x1 / rate - x0 / rate + 1) + x / rate - x0 / rate];
+      if (kept < 0) {
+        n.colors++;
+        kept = 0;
+        for (int i = 0; i < 3; i++) kept |= mix(t.c[0][i], t.c[1][i], t.c[2][i]) << (8 * i);
+      }
+      const Layer it{z, cov, {uint8_t(kept), uint8_t(kept >> 8), uint8_t(kept >> 16)}};
+      if (cov >= 255) { s = it; n.solid++; continue; }
+      n.layers++;
+      auto& l = layers[y * W + x];
+      l.erase(std::remove_if(l.begin(), l.end(), [&](const Layer& q) { return q.z <= s.z; }), l.end());
+      l.insert(std::find_if(l.begin(), l.end(), [&](const Layer& q) { return q.z < z; }), it);
+      if (l.size() > K) { l.pop_back(); n.dropped++; }
+    }
+  }
+  std::vector<Pixel> finish() const {
+    std::vector<Pixel> out(W * H);
+    for (int p = 0; p < W * H; p++) {
+      int left = 256, acc[3] = {0, 0, 0};
+      const Layer& s = solid[p];
+      for (const Layer& l : layers[p]) if (l.z > s.z) {
+        const int k = std::min(left, l.cov);
+        for (int i = 0; i < 3; i++) acc[i] += k * l.c[i];
+        left -= k;
+      }
+      if (s.z) for (int i = 0; i < 3; i++) acc[i] += left * s.c[i];
+      out[p] = {uint8_t(acc[0] >> 8), uint8_t(acc[1] >> 8), uint8_t(acc[2] >> 8), uint16_t(s.z ? 0 : left)};
+    }
+    return out;
+  }
+ private:
+  std::vector<Layer> solid;
+  std::vector<std::vector<Layer>> layers;
+};
