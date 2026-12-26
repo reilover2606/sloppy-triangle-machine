@@ -99,8 +99,8 @@ At 150 MHz, which Vivado says a Kria allows, `make screen MHZ=150` gives 49.1 ms
 ## Vivado and the KV260
 
 `timing.tcl` works in Vivado 2025.2. Aiming for 150 MHz, with textures, at 1008x672, it found 166 MHz for
-the machine and 199 MHz for the screen side, by itself on a K26. **`build.tcl` has not been run in Vivado
-yet.** It was only checked against a small stand-in that knows the commands and the wires.
+the machine and 199 MHz for the screen side, by itself on a K26. `build.tcl` works too: the whole KV260
+design builds, and every signal arrives in time at 150 MHz. **It has not run on a board yet.**
 
 You need Vivado's free Standard edition, with *Zynq UltraScale+ MPSoCs* ticked in the installer (and
 *Kria SOMs*, if it is listed). Open a terminal in this folder. On Linux, first run
@@ -250,8 +250,8 @@ and its C++ simulator, and measures it with a real shader program.
 - **Not run on a chip yet.** It has only been simulated. Yosys estimates that at 360x240 it needs
   about 25,000 LUTs, 60 multipliers and 43 of the 64 UltraRAM blocks in an AMD Kria K26. Define
   `ULTRARAM` when building for AMD chips.
-- **Clock speed is known for the machine by itself.** Vivado gives 166 MHz on a Kria K26. With the rest of
-  a board's design around it, it may be lower. The "Board" columns assume 100 MHz. On a Lattice ECP5,
+- **The "Board" columns assume 100 MHz.** Vivado says the whole KV260 design works at 150 MHz, and the
+  machine by itself at 166. On a Lattice ECP5,
   from two random starts, `tiled_machine` reaches 106 and 117 MHz, or 100 and 110 MHz with textures.
 - **On its own, `sloppy_machine` fits only small pictures.** 720x480 needs 47 million bits, twice what
   the Kria chip has. `tiled_machine` needs 17 of the chip's 144 memory blocks at 1008x672, at the cost
@@ -260,8 +260,8 @@ and its C++ simulator, and measures it with a real shader program.
   smoothing. All rocks share the same four. They are stretched flat across each triangle, without
   correcting for distance, which only suits small triangles. The whole system, with textures, needs about
   31,000 LUTs, 79 multipliers and 29 of the 144 memory blocks, by Yosys's estimate.
-- **Connected in simulation only.** The board design has not been built in Vivado, and there is
-  no Linux driver yet. The video has no HDMI encoder: it is plain colors and sync signals, which a board's
+- **Connected in simulation only.** The board design builds in Vivado, but has not run on a
+  board, and there is no Linux driver yet. The video has no HDMI encoder: it is plain colors and sync signals, which a board's
   video output has to take from there. Drawing and the screen each have a memory port here; on a board
   both share one memory, which this doesn't model.
 - **The background is one color.** Anything richer has to be drawn as triangles behind the rest.
