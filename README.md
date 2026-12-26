@@ -291,7 +291,7 @@ At 150 MHz, with memory like a Kria's, six frames of each recorded game, every p
 | `demo3`, average (worst) | 15.2 ms (16.6) | 15.1 ms (16.4) |
 | Colors worked out | 750,000 to 880,000 | 150,000 to 180,000 |
 
-- **About 60 frames a second**; Doom's world moves 35 times a second. This is drawing time only: the
+- **50 to 70 frames a second**: the slowest frame seen took 19.3 ms. Doom's world moves 35 times a second. This is drawing time only: the
   game and the listing of triangles run on the PC here, and take time on a board's processor too.
 - **Being sloppy hardly helps.** It skips four colors out of five, but a Doom color takes a single
   clock. What's left is visiting every pixel, one per clock. It would take costlier colors,

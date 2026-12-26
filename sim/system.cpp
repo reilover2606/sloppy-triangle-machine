@@ -185,13 +185,15 @@ static int run_random(int frames, unsigned seed) {
   // turn into background partway, and the machine must have noticed.
   std::vector<std::vector<uint32_t>> allowed{std::vector<uint32_t>(H_SHOW * V_SHOW, 0)}; std::vector<uint32_t> bgs{0};
   uint64_t broken = 0, good = 0, unclear = 0;
+  const std::vector<uint32_t>* mixed = nullptr; uint32_t mixed_bg = 0;
   const size_t corner = ((V_SHOW - HEIGHT) / 2 + HEIGHT - 1) * H_SHOW + (H_SHOW - WIDTH) / 2 + WIDTH - 1;     // the picture's last pixel
   screen.whole = [&] {
     // (one cut short where only background was left looks right as well)
     for (size_t i = 0; i < allowed.size(); i++) if (screen.last == allowed[i]) { good++; unclear += allowed[i][corner] == bgs[i]; return; }
-    for (size_t i = 0; i < allowed.size(); i++) {
-      size_t at = 0; while (screen.last[at] == allowed[i][at]) at++;
-      while (at < screen.last.size() && screen.last[at] == bgs[i]) at++;
+    for (size_t i = 0; i < allowed.size() + (mixed != nullptr); i++) {
+      const auto& whole = i < allowed.size() ? allowed[i] : *mixed; const uint32_t bg = i < allowed.size() ? bgs[i] : mixed_bg;
+      size_t at = 0; while (at < whole.size() && screen.last[at] == whole[at]) at++;
+      while (at < screen.last.size() && screen.last[at] == bg) at++;
       if (at == screen.last.size()) { broken++; return; }
     }
     die("the screen shows something else (screen frame " + std::to_string(screen.frames) + ")");
@@ -253,7 +255,12 @@ static int run_random(int frames, unsigned seed) {
     }
     // show it, and go on only when the screen has let go of the other picture
     const uint32_t bg = uint32_t(rng()) & 0xffffff;
+    // The machine takes the color as a screen frame ends, but the picture only once the
+    // last answers for the old one are in. If those are late, the new picture can get
+    // the old color for a frame. It is cut short then, or it wouldn't be so late.
+    const auto early = on_screen(g, bgs.back()); const uint32_t old_bg = bgs.back();
     allowed.push_back(on_screen(g, bg)); bgs.push_back(bg);
+    mixed = &early; mixed_bg = old_bg;
     // the color and the picture are written one after the other, so a frame may get just one of them
     if (showing) { reg_write(SLOPPY_STATUS, SLOPPY_SCREEN_FRAME); while (!(sloppy_status(dev) & SLOPPY_SCREEN_FRAME)) tick(); }
     sloppy_show(dev, PICTURES[back]); sloppy_screen(dev, 1, bg);
@@ -261,7 +268,7 @@ static int run_random(int frames, unsigned seed) {
     while (!sloppy_showing(dev, PICTURES[back])) { tick(); if (clocks > limit) die(name + ": never shown"); }
     // let what was on screen finish; from then on it must be the new picture
     const uint64_t until = screen.frames + 1; while (screen.frames < until) tick();
-    allowed.erase(allowed.begin()); bgs.erase(bgs.begin());
+    allowed.erase(allowed.begin()); bgs.erase(bgs.begin()); mixed = nullptr;
     const uint64_t more = screen.frames + R(0, 2); while (screen.frames < more) tick();
     showing = PICTURES[back]; back ^= 1;
   }
@@ -275,6 +282,7 @@ static int run_random(int frames, unsigned seed) {
   if (frames >= 50 && (!broken || good < broken)) die("the test isn't testing slow memory well");
   // an answer that says "error"
   d->m_axi_rresp = 2; const uint32_t before = sloppy_status(dev); (void)before;
+  sloppy_picture(dev, PICTURES[back]);               // not into the one on screen
   sloppy_draw(dev, LISTS, 1); sloppy_end(dev); while (!sloppy_done(dev)) tick();
   d->m_axi_rresp = 0; if (!(sloppy_status(dev) & SLOPPY_MEMORY_ERROR)) die("a memory error went unnoticed");
   printf("PASSED: %d frames, %llu triangles, %llu screen frames right, %llu more cut short by slow memory\n", frames,
