@@ -91,6 +91,9 @@ and its C++ simulator, and measures it with a real shader program.
 - **Not run on a chip yet.** It has only been simulated. Yosys estimates that at 360x240 it needs
   about 25,000 LUTs, 60 multipliers and 43 of the 64 UltraRAM blocks in an AMD Kria K26. Define
   `ULTRARAM` when building for AMD chips.
+- **Clock speed is known only for a different chip.** On a Lattice ECP5, placed and routed at 64x48,
+  the machine reaches about 95 MHz. The design before it was split into short steps reached 35 MHz.
+  A Kria board needs its own run in Vivado.
 - **No way in or out yet.** It still needs a connection to a processor and to a screen.
 - **Colors are simple.** Each is a blend of the three corner colors, without the page's fine
   rock texture, which makes coarser shading look better than it would on detailed surfaces.
