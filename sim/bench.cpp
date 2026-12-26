@@ -33,7 +33,7 @@ static void send(const Tri& t) {
     x |= uint64_t(uint16_t(t.x[i])) << (16 * i); y |= uint64_t(uint16_t(t.y[i])) << (16 * i);
     z |= uint64_t(uint16_t(t.z[i])) << (16 * i);
   }
-  m->tri_x = x; m->tri_y = y; m->tri_z = z;
+  m->tri_x = x; m->tri_y = y; m->tri_z = z; m->tri_tex = 0;
   uint32_t w[3] = {0, 0, 0};                    // {c, b, a}, each {r, g, b}
   for (int i = 0; i < 3; i++) for (int k = 0; k < 3; k++) {
     const int bit = 24 * i + 8 * (2 - k);
