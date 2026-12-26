@@ -8,6 +8,7 @@
 # make system        everything, run through software/sloppy.h, with a screen on its own clock
 # make screen        the rocks at 1008x672 on a 1280x720 screen: speed, and pictures of the screen
 # make demo          the program for a KV260 board (software/), run in simulation
+# make doom          Doom, drawn by the circuit; gets the game and its levels first
 # make lint    warnings from Verilator
 # make timing  clock speed on a Lattice ECP5, with Yosys and nextpnr (takes a while)
 RTL    := $(wildcard rtl/*.v)
@@ -70,6 +71,45 @@ screen: build/screen/bench
 	$< scene build/screen.bin build/pictures-screen $(MHZ)
 demo: build/screen/bench
 	mkdir -p build/pictures-demo && $< demo build/pictures-demo
+# Doom, drawn by the circuit. Doom's code and Freedoom's levels aren't part of this
+# repository (see doom/card.c), so this gets them first. To use copies you already
+# have, name them with DOOM_CODE= and WAD=.
+DOOM_COMMIT := e257a09527062bfb986b6e5e0780839b6cbd5b71
+DOOM_CODE ?= build/doomgeneric/doomgeneric
+WAD ?= build/freedoom-0.13.0/freedoom1.wad
+FREEDOOM := 3f9b264f3e3ce503b4fb7f6bdcb1f419d93c7b546f4df3e874dd878db9688f59
+build/doomgeneric/doomgeneric:
+	mkdir -p build/doomgeneric
+	cd build/doomgeneric && git init -q && git fetch -q --depth 1 https://github.com/ozkl/doomgeneric $(DOOM_COMMIT) && git checkout -q FETCH_HEAD
+build/freedoom-0.13.0/freedoom1.wad:
+	mkdir -p build
+	curl -fsSL -o build/freedoom.zip https://github.com/freedoom/freedoom/releases/download/v0.13.0/freedoom-0.13.0.zip
+	echo "$(FREEDOOM)  build/freedoom.zip" | sha256sum -c
+	unzip -qo build/freedoom.zip -d build
+# Doom without its ways to reach a screen or speaker, and with its own view renamed
+DOOM_FILES = $(filter-out %/i_sdlsound.c %/i_sdlmusic.c %/i_allegrosound.c %/i_allegromusic.c,$(filter-out $(DOOM_CODE)/doomgeneric_%,$(wildcard $(DOOM_CODE)/*.c)))
+DOOM_FLAGS := -O2 -DCMAP256 -DDOOMGENERIC_RESX=320 -DDOOMGENERIC_RESY=200 -DNORMALUNIX -DLINUX -D_DEFAULT_SOURCE
+build/doom/doom.a: doom/card.c doom/card.h software/sloppy.h | $(DOOM_CODE)
+	mkdir -p build/doom
+	+$(MAKE) doom-objects
+	$(CC) $(DOOM_FLAGS) -Wall -Wextra -isystem $(DOOM_CODE) -c doom/card.c -o build/doom/card.o
+	ar rcs $@ build/doom/*.o
+# (a make of its own, because the files may only just have arrived)
+.PHONY: doom-objects
+doom-objects: $(patsubst $(DOOM_CODE)/%.c,build/doom/%.o,$(DOOM_FILES))
+build/doom/r_main.o: DOOM_FLAGS += -DR_RenderPlayerView=R_NotThisOne
+build/doom/%.o: $(DOOM_CODE)/%.c
+	$(CC) $(DOOM_FLAGS) -w -c $< -o $@
+build/doom/bench: $(RTL) $(SYSTEM) sim/doom.cpp build/doom/doom.a
+	mkdir -p build/doom-circuit
+	# -W: link again when only doom.a is new, which Verilator doesn't look at
+	$(subst /sim/system.cpp,/sim/doom.cpp $(CURDIR)/build/doom/doom.a -MAKEFLAGS "-W $(CURDIR)/sim/doom.cpp",$(call BUILD_SYSTEM,1008,672,1,65536,$(REAL_SCREEN),build/doom-circuit))
+	cp build/doom-circuit/bench $@
+.PHONY: doom
+DOOM_RUN ?= frames 3 skip 200 every 400
+doom: build/doom/bench | $(WAD)
+	mkdir -p build/pictures-doom
+	$< $(WAD) build/pictures-doom $(DOOM_RUN) -- -playdemo demo1
 build/scene.bin: sim/scene.js
 	mkdir -p build && node sim/scene.js $@
 test: build/small-$(LAYERS)/bench

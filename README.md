@@ -31,6 +31,7 @@ processor -> control (AXI4-Lite registers, interrupt) -> tiled_machine <-> memor
 | `tiled_machine.v` | The machine with outside memory, behind one 128-bit AXI4 port |
 | `list_reader.v`, `sorter.v`, `square_reader.v`, `pixel_writer.v` | Its stages |
 | `texture_unit.v` | Reads textures through a 32 KB cache, multiplies them into the colors |
+| `perspective_divide.v`, `log_steps.v` | Correct a texture for distance, and pick its size, pixel by pixel |
 | `read_share.v` | Lets textures and triangles share the memory port |
 | `record_reader.v`, `burst_writer.v` | The reading and writing halves of the memory port |
 | `sloppy_machine.v` | The whole machine: settings, memory, frame control, counters |
@@ -58,6 +59,7 @@ make textures       # random triangles with textures
 make texture-scale  # bigger scenes with textures, takes about 25 minutes
 make system         # everything together, run by software/sloppy.h
 make screen         # the rocks on a 1280x720 screen, with pictures of the screen
+make doom           # Doom, drawn by the circuit; gets the game and its levels first
 make lint
 make timing  # clock speed on a Lattice ECP5; needs Yosys and nextpnr, and is slow
 ```
@@ -269,6 +271,38 @@ farthest, as this machine used to, lets background show through.
 | 2 layers, farthest thrown away | 1.51% | 3.83% | 7.72% |
 | 2 layers, closest two merged | 0.19% | 0.42% | 0.98% |
 
+## Doom
+
+`make doom` runs the real game code of Doom ([doomgeneric](https://github.com/ozkl/doomgeneric)) with
+the free levels of [Freedoom](https://freedoom.github.io). Instead of Doom's own way of drawing the
+view, [`doom/card.c`](doom/card.c) lists it as triangles, and the simulated circuit draws them at
+1008x672. The first frame's screen output is checked too. Neither the game nor the levels are part of this repository: the first run
+downloads them into `build/`. `doom/card.c` works on Doom's insides, so it is under Doom's license, the
+GPL (version 2 or later).
+
+This needed three additions to the machine, chosen for each triangle in bytes that were spare (see
+`texture_unit.v`): a texture of its own, correction for distance, and see-through texels.
+
+At 150 MHz, with memory like a Kria's, six frames of each recorded game, every pixel checked:
+
+| | Exact | Coarser colors, 4 px |
+| --- | --- | --- |
+| `demo1`, average (worst) | 16.4 ms (18.2) | 16.1 ms (17.8) |
+| `demo3`, average (worst) | 15.2 ms (16.6) | 15.1 ms (16.4) |
+| Colors worked out | 750,000 to 880,000 | 150,000 to 180,000 |
+
+- **About 60 frames a second**; Doom's world moves 35 times a second. This is drawing time only: the
+  game and the listing of triangles run on the PC here, and take time on a board's processor too.
+- **Being sloppy hardly helps.** It skips four colors out of five, but a Doom color takes a single
+  clock. What's left is visiting every pixel, one per clock. It would take costlier colors,
+  or more pixels per clock, for the savings to show.
+- **It looks like Doom.** `DOOM_RUN='frames 6 skip 150 every 300 quick compare'` also lets Doom draw the same moments
+  its own way. In 48 of them most differ by 2% to 5%, mainly from having more pixels.
+- **Not the same:** when you're hurt or pick something up, Doom blends the whole screen towards red or
+  yellow. The machine can only multiply colors, so dark places stay too dark. Shadowy monsters are
+  just dark, and the inverted colors of invulnerability are missing.
+- There is no sound, no keyboard and no version for the board yet: it plays the games recorded in the levels file.
+
 ## In Vortex
 
 [`vortex/`](vortex/README.md) adds coarser shading to the Vortex open-source GPU, in both its Verilog
@@ -280,14 +314,13 @@ and its C++ simulator, and measures it with a real shader program.
   about 25,000 LUTs, 60 multipliers and 43 of the 64 UltraRAM blocks in an AMD Kria K26. Define
   `ULTRARAM` when building for AMD chips.
 - **The "Board" columns assume 100 MHz.** Vivado says the whole KV260 design works at 150 MHz, and the
-  machine by itself at 166. On a Lattice ECP5,
+  machine by itself at 166. Both are from before the additions for Doom. On a Lattice ECP5,
   from two random starts, `tiled_machine` reaches 106 and 117 MHz, or 100 and 110 MHz with textures.
 - **On its own, `sloppy_machine` fits only small pictures.** 720x480 needs 47 million bits, twice what
   the Kria chip has. `tiled_machine` needs 17 of the chip's 144 memory blocks at 1008x672, at the cost
   of about 20% more clocks.
-- **Textures are simple.** Each is 1024x1024, uncompressed, and read one texel at a time without
-  smoothing. All rocks share the same four. They are stretched flat across each triangle, without
-  correcting for distance, which only suits small triangles. The whole system, with textures, needs about
+- **Textures are simple.** They are square, uncompressed, and read one texel at a time without
+  smoothing. Before the additions for Doom, the whole system with textures needed about
   31,000 LUTs, 79 multipliers and 29 of the 144 memory blocks, by Yosys's estimate.
 - **Connected in simulation only.** The board design builds in Vivado, but has not run on a
   board, and there is no Linux driver yet. The video has no HDMI encoder: it is plain colors and sync signals, which a board's
