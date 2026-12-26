@@ -2,7 +2,7 @@
 # the repository's folder, after vivado/build.tcl:
 #
 #   vitis -s software/kv260/program.py
-import glob, os, shutil, sys, time, zipfile
+import glob, os, shutil, subprocess, sys, time, zipfile
 
 # Every path gets forward slashes, also on Windows. Some of the tools inside Vitis
 # take the \b in C:\build for a special character.
@@ -43,6 +43,27 @@ for file in find(root, "software/*.[ch]") + find(root, "software/kv260/*.[ch]"):
     with open(path(source, os.path.basename(file)), "w") as f:
         f.write(text)
 
+# When Vitis can't read the design: is Vitis all there, and what does its reader say
+# when it runs by itself?
+def examine():
+    home = path(os.environ.get("XILINX_VITIS") or os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(vitis.__file__)))))
+    print("\n--- Vitis in %s" % home)
+    reader = find(home, "bin/sdtgen.bat" if os.name == "nt" else "bin/sdtgen")
+    for what, there in (("design reader", reader), ("AMD's drivers", find(home, "data/embeddedsw/XilinxProcessorIPLib")),
+                        ("compiler", find(home, "gnu/aarch64/**/aarch64-none-elf-gcc*"))):
+        print("%-14s %s" % (what, "found" if there else "MISSING"))
+    print("%-14s %.0f GB free" % ("disk", shutil.disk_usage(root).free / 1e9))
+    print("%-14s %.1f MB" % ("sloppy.xsa", os.path.getsize(xsa) / 1e6))
+    if reader:
+        print("\n--- %s, by itself" % reader[0])
+        try:
+            done = subprocess.run([os.path.normpath(reader[0]), "-xsa", xsa, "-dir", path(work, "sdt")], cwd=work, stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600)
+            print("\n".join(l[:400] for l in done.stdout.decode(errors="replace").splitlines()[-40:]))
+            print("It ended with code %d and made %d files." % (done.returncode, len(find(work, "sdt/**/*.dts*"))))
+        except Exception as error:
+            print("It didn't run: %s" % error)
+
 # Vitis itself often says only that something failed. The reason is in its logs.
 began = time.time()
 def explain(step, error):
@@ -50,7 +71,7 @@ def explain(step, error):
     print("Failed while %s: %s" % (step, error))
     logs = []
     for place in (path(work, "**/*.log"), path(work, "**/.*/**/*.log"), path(root, "*.log"), path(root, "logs/*.log"),
-                  path(os.path.expanduser("~"), ".Xilinx/**/*.log")):
+                  path(os.path.expanduser("~"), ".Xilinx/Vitis/**/*.log")):
         logs += find(place)
     logs = [l for l in set(logs) if os.path.getmtime(l) >= began - 5]
     for log in sorted(logs, key=os.path.getmtime)[-6:]:
@@ -63,6 +84,11 @@ def explain(step, error):
             print(lines[j][:400])
     if not logs:
         print("Found no logs in %s" % work)
+    installer = [l for l in find(os.path.expanduser("~"), ".Xilinx/xinstall/*.log") if os.path.getmtime(l) >= began - 600]
+    if installer:
+        print("\nAMD's INSTALLER WAS ACTIVE in the last 10 minutes. Let it finish before trying again.")
+    if step == "reading the design":
+        examine()
     print("==================================================\nPlease send everything between the double lines.")
     try:
         vitis.dispose()
