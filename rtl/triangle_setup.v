@@ -61,9 +61,9 @@ module triangle_setup #(
   reg [39:0] box3, box4;                               // {x0, x1, y0, y1}
   reg        empty3;
 
-  // the edge a-c, for the area
-  wire signed [16:0] acx = -$signed(ex1[34 +: 17]);
-  wire signed [16:0] acy = -$signed(ey1[34 +: 17]);
+  // the two edges that meet at corner a, for the area
+  wire signed [16:0] cax = ex1[34 +: 17];
+  wire signed [16:0] cay = ey1[34 +: 17];
   wire signed [16:0] abx = ex1[0 +: 17];
   wire signed [16:0] aby = ey1[0 +: 17];
   wire signed [17:0] xmin_x = {{2{x_min[15]}}, x_min}, xmax_x = {{2{x_max[15]}}, x_max};
@@ -83,7 +83,7 @@ module triangle_setup #(
       end
       fx1 <= fx0; fy1 <= fy0; c1 <= c0;
 
-      area_p <= abx*acy; area_q <= aby*acx;
+      area_p <= aby*cax; area_q <= abx*cay;
       x_lo <= (xmin_x + grow_lo) >>> 4; x_hi <= (xmax_x + grow_hi) >>> 4;
       y_lo <= (ymin_x + grow_lo) >>> 4; y_hi <= (ymax_x + grow_hi) >>> 4;
       fx2 <= fx1; fy2 <= fy1; c2 <= c1; ex2 <= ex1; ey2 <= ey1;
