@@ -10,7 +10,7 @@ struct Tri { int x[3], y[3], z[3]; uint8_t c[3][3]; };       // x, y in 1/16 pix
 struct Config { int budget = 0; bool lod = false, coarse = false, soft = false; int shade_clocks = 1; };
 struct Pixel { uint8_t r, g, b; uint16_t back; bool operator==(const Pixel& o) const {
   return r == o.r && g == o.g && b == o.b && back == o.back; } };
-struct Counts { uint32_t triangles = 0, tiles = 0, ztests = 0, colors = 0, solid = 0, layers = 0, dropped = 0; };
+struct Counts { uint32_t triangles = 0, tiles = 0, ztests = 0, colors = 0, solid = 0, layers = 0, merged = 0; };
 
 inline int64_t isqrt(int64_t v) {
   int64_t r = 0;
@@ -87,7 +87,14 @@ class Golden {
       auto& l = layers[y * W + x];
       l.erase(std::remove_if(l.begin(), l.end(), [&](const Layer& q) { return q.z <= s.z; }), l.end());
       l.insert(std::find_if(l.begin(), l.end(), [&](const Layer& q) { return q.z < z; }), it);
-      if (l.size() > K) { l.pop_back(); n.dropped++; }
+      if (l.size() > K) {                       // one too many: the two closest become one
+        size_t j = 0;
+        for (size_t i = 1; i < K; i++) if (l[i].z - l[i + 1].z <= l[j].z - l[j + 1].z) j = i;
+        const Layer &near = l[j], &far = l[j + 1];
+        Layer both = near.cov >= far.cov ? near : far;
+        both.z = near.z; both.cov = std::min(255, near.cov + far.cov);
+        l[j] = both; l.erase(l.begin() + j + 1); n.merged++;
+      }
     }
   }
   std::vector<Pixel> finish() const {

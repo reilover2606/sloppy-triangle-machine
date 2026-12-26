@@ -63,18 +63,19 @@ static std::vector<Pixel> finish(int size) {
   if (got != size) die("picture is incomplete");
   return out;
 }
-static void check(const std::vector<Pixel>& a, const Golden& g, const std::string& name) {
+static void check(const std::vector<Pixel>& a, const Golden& g, const Config& c, const std::string& name) {
   const auto b = g.finish();
   int bad = 0, first = -1;
   for (size_t i = 0; i < a.size(); i++) if (!(a[i] == b[i])) { if (first < 0) first = i; bad++; }
   auto show = [](const Pixel& p) { char s[48]; snprintf(s, sizeof s, "(%d %d %d, back %d)", p.r, p.g, p.b, p.back); return std::string(s); };
   if (bad) die(name + ": " + std::to_string(bad) + " wrong pixels, first at " + std::to_string(first % g.W) + "," +
                std::to_string(first / g.W) + ": circuit " + show(a[first]) + ", answer key " + show(b[first]));
-  const uint32_t hw[7] = {m->n_triangles, m->n_tiles, m->n_ztests, m->n_colors, m->n_solid, m->n_layers, m->n_dropped};
-  const uint32_t sw[7] = {g.n.triangles, g.n.tiles, g.n.ztests, g.n.colors, g.n.solid, g.n.layers, g.n.dropped};
-  static const char* what[7] = {"triangles", "tiles", "depth tests", "colors", "solid writes", "layers", "dropped layers"};
+  const uint32_t hw[7] = {m->n_triangles, m->n_tiles, m->n_ztests, m->n_colors, m->n_solid, m->n_layers, m->n_merged};
+  const uint32_t sw[7] = {g.n.triangles, g.n.tiles, g.n.ztests, g.n.colors, g.n.solid, g.n.layers, g.n.merged};
+  static const char* what[7] = {"triangles", "tiles", "depth tests", "colors", "solid writes", "layers", "merged layers"};
   for (int i = 0; i < 7; i++) if (hw[i] != sw[i])
     die(name + ": " + what[i] + " is " + std::to_string(hw[i]) + ", answer key says " + std::to_string(sw[i]));
+  if (m->n_clocks < uint64_t(g.n.colors) * c.shade_clocks) die(name + ": colors took too few clocks");
 }
 
 static int run_random(int frames, unsigned seed) {
@@ -91,7 +92,7 @@ static int run_random(int frames, unsigned seed) {
     int e[3] = {R(0, 65535) >> R(0, 12), 0, 0}; e[1] = e[0] / R(1, 4); e[2] = e[1] / R(1, 4);
     const int scale = R(1, 65535) >> R(0, 8), dist = R(1, (1 << 20) - 1) >> R(0, 8);
     settle(c);
-    m->obj_err0 = e[0]; m->obj_err1 = e[1]; m->obj_err2 = e[2]; m->obj_focal_scale = scale; m->obj_distance = dist; m->eval();
+    m->obj_err0 = e[0]; m->obj_err1 = e[1]; m->obj_err2 = e[2]; m->obj_focal_scale = scale; m->obj_distance = dist; for (int t = 0; t < 3; t++) tick();
     if (m->obj_level != golden_level(c, e, scale, dist)) die("wrong level of detail");
   }
   Counts all; uint64_t shared = 0;
@@ -132,15 +133,15 @@ static int run_random(int frames, unsigned seed) {
       list.push_back(t);
     }
     for (auto& t : list) { for (int i = R(0, 9) ? 0 : R(1, 200); i > 0; i--) tick(); send(t); g.draw(t, c); }
-    check(finish(WIDTH * HEIGHT), g, "frame " + std::to_string(f) + " (seed " + std::to_string(seed) + ")");
+    check(finish(WIDTH * HEIGHT), g, c, "frame " + std::to_string(f) + " (seed " + std::to_string(seed) + ")");
     if (style == 5) {
       if (g.n.ztests != uint32_t(WIDTH * HEIGHT)) die("shared edges leave gaps or overlaps");
       shared++;
     }
-    all.triangles += g.n.triangles; all.solid += g.n.solid; all.layers += g.n.layers; all.dropped += g.n.dropped;
+    all.triangles += g.n.triangles; all.solid += g.n.solid; all.layers += g.n.layers; all.merged += g.n.merged;
   }
-  printf("PASSED: %d frames, %u triangles, %u solid writes, %u layers (%u dropped), %llu gap-free sheets\n", frames,
-         all.triangles, all.solid, all.layers, all.dropped, (unsigned long long)shared);
+  printf("PASSED: %d frames, %u triangles, %u solid writes, %u layers (%u merged), %llu gap-free sheets\n", frames,
+         all.triangles, all.solid, all.layers, all.merged, (unsigned long long)shared);
   return 0;
 }
 
@@ -214,13 +215,13 @@ static int run_scene(const char* file, const std::string& dir) {
       Golden g(W, H, LAYERS);
       for (auto& o : objs) {
         m->obj_err0 = o.err[0]; m->obj_err1 = o.err[1]; m->obj_err2 = o.err[2];
-        m->obj_focal_scale = o.scale; m->obj_distance = o.dist; m->eval();
+        m->obj_focal_scale = o.scale; m->obj_distance = o.dist; for (int t = 0; t < 3; t++) tick();
         const int l = m->obj_level;
         if (l != golden_level(r.c, o.err, o.scale, o.dist)) die("wrong level of detail");
         for (size_t i = 0; i < o.level[l].size(); i += 18) { const Tri t = quantize(&o.level[l][i], 1); send(t); g.draw(t, r.c); }
       }
       const auto px = finish(W * H);
-      check(px, g, r.name);
+      check(px, g, r.c, r.name);
       out.clocks[pass] = m->n_clocks;
       if (pass) continue;
       const Counts& n = out.n = g.n;
@@ -244,7 +245,7 @@ static int run_scene(const char* file, const std::string& dir) {
     if (!pid) { measure(rows[i], res[i]); fflush(stdout); _exit(0); }
   }
   while (wait(nullptr) > 0) {}
-  printf("%-10s %9s %6s %8s %8s %8s %8s | %5s %6s | %9s %5s | %9s %5s\n", "", "", "", "depth", "", "", "dropped", "", "",
+  printf("%-10s %9s %6s %8s %8s %8s %8s | %5s %6s | %9s %5s | %9s %5s\n", "", "", "", "depth", "", "", "merged", "", "",
          "1-clock", "", "60-clock", "");
   printf("%-10s %9s %6s %8s %8s %8s %8s | %5s %6s | %9s %5s | %9s %5s\n", "setting", "triangles", "tiles", "tests", "colors",
          "layers", "layers", "work", "error", "colors", "", "colors", "");
@@ -252,7 +253,7 @@ static int run_scene(const char* file, const std::string& dir) {
     const Result &q = res[i], &e = res[0];
     if (!q.ok) die(std::string(rows[i].name) + " did not finish");
     printf("%-10s %9u %6u %8u %8u %8u %8u | %4.0f%% %5.2f%% | %9u %4.0f%% | %9u %4.0f%%\n", rows[i].name, q.n.triangles, q.n.tiles,
-           q.n.ztests, q.n.colors, q.n.layers, q.n.dropped, 100 * q.work / e.work, q.err, q.clocks[0],
+           q.n.ztests, q.n.colors, q.n.layers, q.n.merged, 100 * q.work / e.work, q.err, q.clocks[0],
            100. * q.clocks[0] / e.clocks[0], q.clocks[1], 100. * q.clocks[1] / e.clocks[1]);
   }
   printf("PASSED: all %zu settings match the answer key, pixel for pixel\n", rows.size());
