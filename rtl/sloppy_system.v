@@ -14,12 +14,20 @@ module sloppy_system #(
   parameter H_SHOW = 1280, parameter H_FRONT = 110, parameter H_SYNC = 40, parameter H_BACK = 220,
   parameter V_SHOW = 720,  parameter V_FRONT = 5,   parameter V_SYNC = 5,  parameter V_BACK = 20
 ) (
-  input          aclk, aresetn,
+  // the attributes tell Vivado what belongs together
+  (* X_INTERFACE_INFO = "xilinx.com:signal:clock:1.0 aclk CLK" *)
+  (* X_INTERFACE_PARAMETER = "ASSOCIATED_BUSIF s_axi:m_axi:v_axi, ASSOCIATED_RESET aresetn" *)
+  input          aclk,
+  (* X_INTERFACE_INFO = "xilinx.com:signal:reset:1.0 aresetn RST" *)
+  (* X_INTERFACE_PARAMETER = "POLARITY ACTIVE_LOW" *)
+  input          aresetn,              // at least 16 clocks long, and as long for pclk
+  (* X_INTERFACE_INFO = "xilinx.com:signal:interrupt:1.0 irq INTERRUPT" *)
+  (* X_INTERFACE_PARAMETER = "SENSITIVITY LEVEL_HIGH" *)
   output         irq,
 
   input          s_axi_awvalid,
   output         s_axi_awready,
-  input  [7:0]   s_axi_awaddr,
+  input  [11:0]  s_axi_awaddr,         // 4 KB, the least a processor can map; it repeats every 256 bytes
   input  [2:0]   s_axi_awprot,
   input          s_axi_wvalid,
   output         s_axi_wready,
@@ -30,7 +38,7 @@ module sloppy_system #(
   output [1:0]   s_axi_bresp,
   input          s_axi_arvalid,
   output         s_axi_arready,
-  input  [7:0]   s_axi_araddr,
+  input  [11:0]  s_axi_araddr,
   input  [2:0]   s_axi_arprot,
   output         s_axi_rvalid,
   input          s_axi_rready,
@@ -81,6 +89,7 @@ module sloppy_system #(
   input  [1:0]   v_axi_rresp,
   input          v_axi_rlast,
 
+  (* X_INTERFACE_INFO = "xilinx.com:signal:clock:1.0 pclk CLK" *)
   input          pclk,
   output         vid_de, vid_hsync, vid_vsync,
   output [23:0]  vid_rgb               // {red, green, blue}
@@ -117,10 +126,10 @@ module sloppy_system #(
   wire [351:0] counts;
   control #(.WIDTH(WIDTH), .HEIGHT(HEIGHT), .K(K), .TEXTURE(TEXTURE), .CHUNKS(CHUNKS)) registers (
     .clk(aclk), .reset(reset),
-    .awvalid(s_axi_awvalid), .awready(s_axi_awready), .awaddr(s_axi_awaddr),
+    .awvalid(s_axi_awvalid), .awready(s_axi_awready), .awaddr(s_axi_awaddr[7:0]),
     .wvalid(s_axi_wvalid), .wready(s_axi_wready), .wdata(s_axi_wdata), .wstrb(s_axi_wstrb),
     .bvalid(s_axi_bvalid), .bready(s_axi_bready),
-    .arvalid(s_axi_arvalid), .arready(s_axi_arready), .araddr(s_axi_araddr),
+    .arvalid(s_axi_arvalid), .arready(s_axi_arready), .araddr(s_axi_araddr[7:0]),
     .rvalid(s_axi_rvalid), .rready(s_axi_rready), .rdata(s_axi_rdata), .irq(irq),
     .machine_reset(machine_reset), .budget(budget), .use_lod(use_lod), .use_coarse(use_coarse), .use_soft(use_soft),
     .shade_clocks(shade_clocks), .sort_base(sort_base), .picture_base(picture_base), .tex_base(tex_base),
