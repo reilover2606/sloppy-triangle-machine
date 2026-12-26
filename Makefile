@@ -7,6 +7,7 @@
 # make texture-scale the bigger scenes with textures (takes minutes)
 # make system        everything, run through software/sloppy.h, with a screen on its own clock
 # make screen        the rocks at 1008x672 on a 1280x720 screen: speed, and pictures of the screen
+# make demo          the program for a KV260 board (software/), run in simulation
 # make lint    warnings from Verilator
 # make timing  clock speed on a Lattice ECP5, with Yosys and nextpnr (takes a while)
 RTL    := $(wildcard rtl/*.v)
@@ -51,7 +52,7 @@ BUILD_SYSTEM = verilator --cc --exe --build -j 0 -O3 --x-assign unique --x-initi
 	$(foreach t,$(5),-D$(t))" --Mdir $(6) -o bench $(RTL) $(CURDIR)/sim/system.cpp
 SMALL_SCREEN := H_SHOW=256 H_FRONT=8 H_SYNC=8 H_BACK=16 V_SHOW=160 V_FRONT=2 V_SYNC=3 V_BACK=7
 REAL_SCREEN  := H_SHOW=1280 H_FRONT=110 H_SYNC=40 H_BACK=220 V_SHOW=720 V_FRONT=5 V_SYNC=5 V_BACK=20
-SYSTEM := sim/system.cpp software/sloppy.h $(TILED)
+SYSTEM := sim/system.cpp $(wildcard software/*.[ch]) $(TILED)
 build/system-0/bench: $(RTL) $(SYSTEM)
 	mkdir -p $(dir $@) && $(call BUILD_SYSTEM,200,136,0,4096,$(SMALL_SCREEN),$(dir $@))
 build/system-1/bench: $(RTL) $(SYSTEM)
@@ -59,7 +60,7 @@ build/system-1/bench: $(RTL) $(SYSTEM)
 build/screen/bench: $(RTL) $(SYSTEM)
 	mkdir -p $(dir $@) && $(call BUILD_SYSTEM,1008,672,1,65536,$(REAL_SCREEN),$(dir $@))
 SYSTEM_FRAMES ?= 100
-.PHONY: system system-0 system-1 screen
+.PHONY: system system-0 system-1 screen demo
 system: system-0 system-1
 system-0 system-1: system-%: build/system-%/bench
 	$< random $(SYSTEM_FRAMES) $(SEED)
@@ -67,6 +68,8 @@ MHZ := 100
 screen: build/screen/bench
 	mkdir -p build/pictures-screen && node sim/scene.js build/screen.bin --uv --size=2.8
 	$< scene build/screen.bin build/pictures-screen $(MHZ)
+demo: build/screen/bench
+	mkdir -p build/pictures-demo && $< demo build/pictures-demo
 build/scene.bin: sim/scene.js
 	mkdir -p build && node sim/scene.js $@
 test: build/small-$(LAYERS)/bench

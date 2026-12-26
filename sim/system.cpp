@@ -2,7 +2,8 @@
 // would: through software/sloppy.h, which here goes over the AXI4-Lite port. The
 // screen runs on a clock of its own, and every pixel sent to it is checked.
 //   system random [frames] [seed]     random triangles, clocks, memory speeds and delays
-//   system scene FILE OUTDIR          the rocks at real speeds; saves what the screen shows
+//   system scene FILE OUTDIR [mhz]    the rocks at real speeds; saves what the screen shows
+//   system demo OUTDIR [mhz]          software/demo.c, the program for a board, at real speeds
 #include <functional>
 #include "Vsloppy_system.h"
 #include "memory.h"
@@ -15,6 +16,8 @@ static void reg_write(uint32_t r, uint32_t v);
 #define SLOPPY_READ(m, r) ((void)(m), reg_read(r))
 #define SLOPPY_WRITE(m, r, v) ((void)(m), reg_write(r, v))
 #include "../software/sloppy.h"
+#include "../software/demo.c"
+#include "../software/rocks.c"
 static const sloppy_t dev = nullptr;
 
 // ------------------------------------------------- the two memory ports, as memory.h sees them
@@ -319,10 +322,62 @@ static int run_scene(const char* file, const std::string& dir, int mhz) {
   return 0;
 }
 
+// ------------------------------------------------------------------- the board's program
+void* demo_memory(uint32_t a) { return ram->at(a); }
+void demo_flush(uint32_t a, uint32_t n) { if (a + size_t(n) > ram->bytes.size()) die("the demo flushes past the end of memory"); }
+void demo_refresh(uint32_t a, uint32_t n) { demo_flush(a, n); }
+uint64_t demo_ns() { return now_ps / 1000; }
+static int run_demo(const std::string& dir, int mhz, bool print) {
+  const uint32_t BASE = 0x100000, ROOM = 116 << 20;
+  clk_half = 500000 / mhz;
+  power_on(ROOM, {"", (mhz * 250 + 999) / 1000, (mhz * 50 + 999) / 1000, 1}, nullptr);
+  static demo o; demo_result r;
+  if (const char* wrong = demo_prepare(&o, dev, BASE, ROOM)) die(wrong);
+  sloppy_screen(dev, 1, DEMO_SKY);
+  // the textures as the answer key keeps them, read back from memory
+  static Textures art(true);
+  for (int i = 0; i < 4; i++) { uint32_t start = o.textures + (uint32_t(i) << 23); for (int l = 0; l < 9; l++) { const uint32_t w = 1024 >> l;
+    for (uint32_t y = 0; y < w; y++) for (uint32_t x = 0; x < w; x++) {
+      uint32_t block = 0; for (uint32_t b = 0; b < 8; b++) block += ((x / 4 >> b & 1) + 2 * (y / 4 >> b & 1)) << (2 * b);
+      memcpy(&art.size[i][l][y * w + x], ram->at(start + block * 64 + (y % 4 * 4 + x % 4) * 4), 4); }
+    start += w * w * 4; } }
+  printf("%-22s %9s %9s %9s  %s\n", "setting", "triangles", "ms", "a second", "checksum");
+  for (int k = 0; k < DEMO_SETTINGS; k++) {
+    const uint32_t picture = o.pictures[o.back], missed = reg_read(SLOPPY_MISSED);
+    if (const char* wrong = demo_draw(&o, k, &r)) die(wrong);
+    if (reg_read(SLOPPY_MISSED) != missed && k) die("screen frames were missed");
+    Config c; c.budget = demo_settings[k].budget; c.lod = demo_settings[k].switches & SLOPPY_FEWER_TRIANGLES;
+    c.coarse = demo_settings[k].switches & SLOPPY_COARSER_COLORS; c.textures = 4;
+    Golden g(WIDTH, HEIGHT, LAYERS, &art);
+    for (int i = 0; i < o.rocks; i++) {
+      Object ob; ob.err = {o.rock[i].errors[0], o.rock[i].errors[1], o.rock[i].errors[2]}; ob.scale = o.rock[i].scale; ob.dist = int(o.rock[i].distance);
+      const int level = right_level(c, ob);
+      for (uint32_t n = 0; n < o.rock[i].count[level]; n++) {
+        const uint8_t* p = ram->at(o.rock[i].address[level] + n * REC); auto half = [&](int a) { return p[a] | p[a + 1] << 8; };
+        Tri t; for (int q = 0; q < 3; q++) { t.x[q] = int16_t(half(2 * q)); t.y[q] = int16_t(half(6 + 2 * q)); t.z[q] = half(21 + 2 * q);
+          for (int j = 0; j < 3; j++) t.c[q][j] = p[14 + 3 * q - j]; t.u[q] = half(32 + 2 * q); t.v[q] = half(38 + 2 * q); }
+        g.draw(t, c);
+      }
+    }
+    check(picture, g, demo_settings[k].name);
+    printf("%-22s %9u %9.1f %9.0f  0x%08x\n", demo_settings[k].name, r.triangles, r.ns / 1e6, 1e9 / r.ns, r.checksum);
+    if (!o.compare) die("the demo doesn't recognize its own machine");
+    if (!print && r.checksum != demo_settings[k].checksum) die("the checksum in software/demo.c is out of date");
+    if (std::fabs(r.clocks / (r.ns / 1e3) - mhz) > mhz * .02) die("the clock count doesn't match the time");
+    for (const uint64_t n = screen.frames + 2; screen.frames < n;) tick();
+    if (screen.last != on_screen(g, DEMO_SKY)) die("the screen shows something else");
+    std::ofstream f(dir + "/demo_" + std::to_string(k) + ".ppm", std::ios::binary); f << "P6\n" << H_SHOW << " " << V_SHOW << "\n255\n";
+    for (uint32_t v : screen.last) { f.put(char(v >> 16)); f.put(char(v >> 8)); f.put(char(v)); }
+  }
+  printf("PASSED: every pixel of the board's program is right\n");
+  return 0;
+}
+
 int main(int argc, char** argv) {
   Verilated::commandArgs(argc, argv); Verilated::randReset(2);
   const std::string mode = argc > 1 ? argv[1] : "random";
   if (mode == "scene" && argc >= 4) return run_scene(argv[2], argv[3], argc > 4 ? std::max(50, atoi(argv[4])) : 100);
+  if (mode == "demo" && argc >= 3) return run_demo(argv[2], argc > 3 ? std::max(50, atoi(argv[3])) : 150, argc > 4);
   if (mode == "random") return run_random(argc > 2 ? atoi(argv[2]) : 100, argc > 3 ? strtoul(argv[3], nullptr, 10) : 1);
-  printf("usage: system random [frames] [seed] | system scene FILE OUTDIR [mhz]\n"); return 2;
+  printf("usage: system random [frames] [seed] | system scene FILE OUTDIR [mhz] | system demo OUTDIR [mhz]\n"); return 2;
 }

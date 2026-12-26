@@ -5,8 +5,9 @@ module kv260_glue (
   input             vid_de, vid_hsync, vid_vsync,
   input      [23:0] vid_rgb,           // {red, green, blue}
   // To the chip's own DisplayPort circuit, 12 bits a color with the 8 we have at
-  // the top. From high to low: red, blue, green. That order is a best guess, not
-  // checked on a board. If colors come out swapped, change it here and nowhere else.
+  // the top. This sends red, blue, green from high to low. The circuit most likely
+  // wants red, green, blue, as Linux's driver has it, but nobody has checked on a
+  // board, and software/kv260/display.c puts any order right.
   output reg        dp_de, dp_hsync, dp_vsync,
   output reg [35:0] dp_pixel,
   // both clocks are steady
