@@ -69,8 +69,8 @@ With 1-clock colors, triangle setup is the slowest stage, so coarser shading sav
 
 ## In Vortex
 
-[`vortex/`](vortex/README.md) adds coarser shading to SimX, the C++ simulator of the Vortex
-open-source GPU, and measures it with a real shader program.
+[`vortex/`](vortex/README.md) adds coarser shading to the Vortex open-source GPU, in both its Verilog
+and its C++ simulator, and measures it with a real shader program.
 
 ## Limits
 
