@@ -64,11 +64,39 @@ def examine():
         except Exception as error:
             print("It didn't run: %s" % error)
 
+# When our program doesn't build: build it again, showing just the compiler's complaints.
+def complaints():
+    cache = path(work, "sloppy/build/CMakeCache.txt")
+    if not os.path.exists(cache):
+        return False
+    with open(cache, errors="replace") as f:
+        make = [l.split("=", 1)[1].strip() for l in f if l.startswith("CMAKE_MAKE_PROGRAM:")]
+    if not make:
+        return False
+    try:
+        done = subprocess.run([make[0], "-k", "0"], cwd=path(work, "sloppy/build"), stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=300)
+    except Exception as error:
+        print("Couldn't build it again: %s" % error)
+        return False
+    lines = [l[-300:] for l in done.stdout.decode(errors="replace").splitlines()
+             if any(w in l for w in ("error:", "undefined reference", "multiple definition", "cannot find", "overflowed", "will not fit"))]
+    print("\n--- What the compiler says\n" + "\n".join(lines[:40]))
+    return bool(lines)
+
 # Vitis itself often says only that something failed. The reason is in its logs.
 began = time.time()
+def finish():
+    print("==================================================\nPlease send everything between the double lines.")
+    try:
+        vitis.dispose()
+    finally:
+        sys.exit(1)
 def explain(step, error):
     print("\n==================================================")
     print("Failed while %s: %s" % (step, error))
+    if step == "building the program" and complaints():
+        finish()
     logs = []
     for place in (path(work, "**/*.log"), path(work, "**/.*/**/*.log"), path(root, "*.log"), path(root, "logs/*.log"),
                   path(os.path.expanduser("~"), ".Xilinx/Vitis/**/*.log")):
@@ -89,11 +117,7 @@ def explain(step, error):
         print("\nAMD's INSTALLER WAS ACTIVE in the last 10 minutes. Let it finish before trying again.")
     if step == "reading the design":
         examine()
-    print("==================================================\nPlease send everything between the double lines.")
-    try:
-        vitis.dispose()
-    finally:
-        sys.exit(1)
+    finish()
 
 step = "starting Vitis"
 try:
