@@ -24,11 +24,12 @@ module record_reader #(parameter BEATS = 2) (       // 2 or 4
 );
   localparam LOG = 6;                // room for 64 records
   reg [LOG:0] owed;                  // asked for and not handed over yet
+  reg  [4:0]  just;                  // asked for in the last clock, not in owed yet
   reg         room;
   wire        ask = ask_valid && ask_ready;
   assign ask_ready = room && (!arvalid || arready);
   assign rready    = 1'b1;
-  assign quiet     = owed == 0;
+  assign quiet     = owed == 0 && just == 0;
 
   // the first beat ends up lowest
   reg  [1:0]             beat;
@@ -43,18 +44,18 @@ module record_reader #(parameter BEATS = 2) (       // 2 or 4
     .clk(clk), .reset(reset), .push(whole), .pop(take), .din({rdata, early}),
     .head(rec), .empty(empty), .quiet(), .nearly_full());
 
-  wire [LOG:0] next = owed + (ask ? {2'd0, ask_count} : 7'd0) - {{LOG{1'b0}}, take};
   always @(posedge clk) begin
     if (rvalid && !whole) early[beat*128 +: 128] <= rdata;
     if (ask) begin
       araddr <= ask_addr; arlen <= {3'd0, ask_count} * BEATS[7:0] - 8'd1;
     end
     if (reset) begin
-      arvalid <= 1'b0; owed <= 0; room <= 1'b0; beat <= 2'd0;
+      arvalid <= 1'b0; owed <= 0; just <= 5'd0; room <= 1'b0; beat <= 2'd0;
     end else begin
       if (ask) arvalid <= 1'b1; else if (arready) arvalid <= 1'b0;
-      owed <= next;
-      room <= next <= 7'd48;
+      just <= ask ? ask_count : 5'd0;
+      owed <= owed + {2'd0, just} - {{LOG{1'b0}}, take};
+      room <= !ask && just == 0 && owed <= 7'd48;   // wait until the last request is counted
       if (rvalid) beat <= whole ? 2'd0 : beat + 2'd1;
     end
   end

@@ -50,27 +50,27 @@ module texture_unit #(
   assign in_ready = !stall && (!in_fresh || final_image);
 
   // 1: the texel in that size of the texture
-  reg         v1, v2, v3, v4;
+  reg         v1, v2, v3, v4, v5;
   reg  [9:0]  tu, tv;
   reg  [1:0]  image1, image2;
   // 2: its block
   reg  [16:0] first2;                        // where this size starts, in blocks
   reg  [15:0] near2;
-  reg  [3:0]  level2, inner2, inner3, inner4;
+  reg  [3:0]  level2, inner2, inner3, inner4, inner5;
   // 3: the block's address, and its place in the cache
   reg  [18:0] line3;
-  reg  [LINES_LOG-1:0] place3, place4;
-  // 4: was it there?
-  reg  [18:0] line4;
-  reg         miss4;
+  reg  [LINES_LOG-1:0] place3, place4, place5;
+  // 4: what is there now. 5: is it the same block?
+  reg  [18:0] line4, line5;
+  reg  [19:0] tag4;
+  reg         miss5;
   reg  [19:0] tags [0:(1<<LINES_LOG)-1];     // {valid, line}
-  wire        there = tags[place3] == {1'b1, line3};
   reg  [LINES_LOG-1:0] clear_at;
   wire [LINES_LOG-1:0] near_place = near2[LINES_LOG-1:0];
   wire [LINES_LOG-1:0] mix_place  = {image2, {(LINES_LOG-2){1'b0}}} ^ {{(LINES_LOG-8){1'b0}}, level2, 4'd0};
   integer i;
   always @(posedge clk) begin
-    v1 <= !reset && look; v2 <= !reset && v1; v3 <= !reset && v2; v4 <= !reset && v3;
+    v1 <= !reset && look; v2 <= !reset && v1; v3 <= !reset && v2; v4 <= !reset && v3; v5 <= !reset && v4;
     tu <= in_u[13:4] >> level; tv <= in_v[13:4] >> level; image1 <= image;
     for (i = 0; i < 8; i = i + 1) begin near2[2*i] <= tu[i+2]; near2[2*i+1] <= tv[i+2]; end
     case (level)
@@ -80,7 +80,8 @@ module texture_unit #(
     endcase
     inner2 <= {tv[1:0], tu[1:0]}; level2 <= level; image2 <= image1;
     line3 <= {image2, first2 + {1'b0, near2}}; place3 <= near_place ^ mix_place; inner3 <= inner2;
-    line4 <= line3; place4 <= place3; inner4 <= inner3; miss4 <= !there;
+    line4 <= line3; place4 <= place3; inner4 <= inner3; tag4 <= tags[place3];
+    line5 <= line4; place5 <= place4; inner5 <= inner4; miss5 <= tag4 != {1'b1, line4};
     if (clearing) tags[clear_at] <= 20'd0;
     else if (v3) tags[place3] <= {1'b1, line3};
     if (reset) begin
@@ -100,7 +101,7 @@ module texture_unit #(
   wire         filled_block;
   reg  [5:0]   owed;                         // blocks asked for and not in the cache yet
   sync_fifo #(.DW(19), .LOG(5)) asks (
-    .clk(clk), .reset(reset), .push(v4 && miss4), .pop(ask_valid && ask_ready), .din(line4),
+    .clk(clk), .reset(reset), .push(v5 && miss5), .pop(ask_valid && ask_ready), .din(line5),
     .head(ask_line), .empty(ask_empty), .quiet(), .nearly_full());
   assign ask_valid = !ask_empty;
   assign ask_addr  = base + {7'd0, ask_line[18:17], ask_line[16:0], 6'd0};
@@ -108,18 +109,18 @@ module texture_unit #(
     .clk(clk), .reset(reset), .push(rvalid), .pop(r_pop), .din(rdata),
     .head(r_data), .empty(r_empty), .quiet(), .nearly_full());
   always @(posedge clk) begin
-    ev_miss <= !reset && v4 && miss4;
-    hold_miss <= owed >= 6'd26;              // up to 5 more can already be on their way
+    ev_miss <= !reset && v5 && miss5;
+    hold_miss <= owed >= 6'd25;              // up to 6 more can already be on their way
     if (reset) owed <= 6'd0;
-    else owed <= owed + {5'd0, v4 && miss4} - {5'd0, filled_block};
+    else owed <= owed + {5'd0, v5 && miss5} - {5'd0, filled_block};
   end
 
   // -------------------------------------------- lookups, at the front of the queue
   wire         l_empty, l_quiet, l_pop, l_miss, t_hold;
   wire [LINES_LOG-1:0] l_place;
   wire [3:0]   l_inner;
-  sync_fifo #(.DW(1+LINES_LOG+4), .LOG(6), .ROOM(6)) lookups (
-    .clk(clk), .reset(reset), .push(v4), .pop(l_pop), .din({miss4, place4, inner4}),
+  sync_fifo #(.DW(1+LINES_LOG+4), .LOG(6), .ROOM(8)) lookups (
+    .clk(clk), .reset(reset), .push(v5), .pop(l_pop), .din({miss5, place5, inner5}),
     .head({l_miss, l_place, l_inner}), .empty(l_empty), .quiet(l_quiet), .nearly_full(hold_l));
   reg  [127:0] cache [0:(4<<LINES_LOG)-1];   // a row of a block in each word
   reg  [1:0]   beat;
@@ -154,42 +155,44 @@ module texture_unit #(
                       : {sum3[27:20], sum3[17:10], sum3[7:0]};
 
   // ------------------------------------------------- pixels, waiting for theirs
-  wire         f_empty, f_quiet, f_pop, f_fresh, t_empty;
+  wire         f_empty, f_quiet, f_pop, f_fresh, t_empty, o_empty, o_quiet, o_hold;
   wire [23:0]  f_rgb, t_texel;
   wire [PW-1:0] f_data;
-  sync_fifo #(.DW(1+24+PW), .LOG(6), .ROOM(2)) pixels (
-    .clk(clk), .reset(reset), .push(in_valid && in_ready), .pop(f_pop), .din({in_fresh, in_rgb, in_data}),
-    .head({f_fresh, f_rgb, f_data}), .empty(f_empty), .quiet(f_quiet), .nearly_full(hold_f));
+  sync_fifo #(.DW(24+PW), .LOG(6), .ROOM(2)) pixels (
+    .clk(clk), .reset(reset), .push(in_valid && in_ready), .pop(f_pop), .din({in_rgb, in_data}),
+    .head({f_rgb, f_data}), .empty(f_empty), .quiet(f_quiet), .nearly_full(hold_f));
+  // moves in step with pixels; on its own it fits in faster memory
+  sync_fifo #(.DW(1), .LOG(6)) kinds (
+    .clk(clk), .reset(reset), .push(in_valid && in_ready), .pop(f_pop), .din(in_fresh),
+    .head(f_fresh), .empty(), .quiet(), .nearly_full());
   sync_fifo #(.DW(24), .LOG(4), .ROOM(5)) texels (
     .clk(clk), .reset(reset), .push(w3), .pop(f_pop && f_fresh), .din(average),
     .head(t_texel), .empty(t_empty), .quiet(), .nearly_full(t_hold));
 
   // multiply, then keep the result within 255
   reg          p1, p2, fresh1, fresh2;
-  reg  [23:0]  rgb1, tex1, rgb2;
+  reg  [23:0]  rgb1, tex1;
+  reg  [47:0]  lit2;                         // three of 16 bits
   reg  [PW-1:0] data1, data2;
-  wire         go2 = !p2 || out_ready;
-  wire         go1 = !p1 || go2;
-  assign f_pop = !f_empty && (!f_fresh || !t_empty) && go1;
-  function [7:0] lit(input [7:0] a, input [7:0] b);
-    reg [15:0] p;
-    begin p = {8'd0, a} * {8'd0, b}; lit = p[15] ? 8'd255 : p[14:7]; end
-  endfunction
+  wire [23:0]  rgb2;
+  genvar       g;
+  generate
+    for (g = 0; g < 3; g = g + 1) begin : g_lit
+      assign rgb2[g*8 +: 8] = lit2[g*16+15] ? 8'd255 : lit2[g*16+7 +: 8];
+    end
+  endgenerate
+  assign f_pop = !f_empty && (!f_fresh || !t_empty) && !o_hold;
   always @(posedge clk) begin
-    if (go1) begin fresh1 <= f_fresh; rgb1 <= f_rgb; tex1 <= t_texel; data1 <= f_data; end
-    if (go2) begin
-      fresh2 <= fresh1; data2 <= data1;
-      rgb2 <= {lit(rgb1[23:16], tex1[23:16]), lit(rgb1[15:8], tex1[15:8]), lit(rgb1[7:0], tex1[7:0])};
-    end
-    if (reset) begin p1 <= 1'b0; p2 <= 1'b0; end
-    else begin
-      if (go1) p1 <= f_pop;
-      if (go2) p2 <= p1;
-    end
+    fresh1 <= f_fresh; rgb1 <= f_rgb; tex1 <= t_texel; data1 <= f_data;
+    fresh2 <= fresh1; data2 <= data1;
+    for (i = 0; i < 3; i = i + 1) lit2[i*16 +: 16] <= {8'd0, rgb1[i*8 +: 8]} * {8'd0, tex1[i*8 +: 8]};
+    p1 <= !reset && f_pop; p2 <= !reset && p1;
   end
-  assign out_valid = p2;
-  assign out_fresh = fresh2;
-  assign out_rgb   = rgb2;
-  assign out_data  = data2;
-  assign quiet     = f_quiet && !p1 && !p2;  // every lookup belongs to a pixel in the queue
+  // the way out: two more can arrive after o_hold goes high
+  sync_fifo #(.DW(1+24+PW), .LOG(3), .ROOM(4)) finished (
+    .clk(clk), .reset(reset), .push(p2), .pop(out_valid && out_ready), .din({fresh2, rgb2, data2}),
+    .head({out_fresh, out_rgb, out_data}), .empty(o_empty), .quiet(o_quiet), .nearly_full(o_hold));
+  assign out_valid = !o_empty;
+  // every lookup belongs to a pixel in the queue
+  assign quiet     = f_quiet && !p1 && !p2 && o_quiet;
 endmodule

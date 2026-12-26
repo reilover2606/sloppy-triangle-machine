@@ -202,7 +202,8 @@ module tiled_machine #(
   // ------------------------------------------------------------ taking turns
   reg  drawn;                          // every square is done; its last pixels may not be
   reg  fresh_frame, sort_done, all_done;
-  wire take_rec = sorting && rec_valid && s_ready;
+  reg  take_rec;
+  always @(posedge clk) take_rec <= sorting && rec_valid && s_ready;
   wire begins   = fresh_frame && ((draw_valid && draw_ready) || (end_frame && ready_for_frame));
   always @(posedge clk) begin
     t_start <= 1'b0; q_start <= 1'b0; frame_done <= 1'b0;
