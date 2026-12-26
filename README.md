@@ -16,8 +16,18 @@ triangles in memory -> sorter -> a list per square, in memory
     -> square_reader -> sloppy_machine (one square) -> pixel_writer -> picture in memory
 ```
 
+`sloppy_system.v` puts that machine behind a processor's registers and adds a screen:
+
+```
+processor -> control (AXI4-Lite registers, interrupt) -> tiled_machine <-> memory
+                                              memory -> screen_out -> 1280x720 video
+```
+
 | File in `rtl/` | What it does |
 | --- | --- |
+| `sloppy_system.v` | Everything, with the port names Vivado's block design recognizes |
+| `control.v` | The registers, the queue of draws and the interrupt |
+| `screen_out.v`, `crossing_fifo.v` | Reads a picture and sends it out as video, on the screen's own clock |
 | `tiled_machine.v` | The machine with outside memory, behind one 128-bit AXI4 port |
 | `list_reader.v`, `sorter.v`, `square_reader.v`, `pixel_writer.v` | Its stages |
 | `texture_unit.v` | Reads textures through a 32 KB cache, multiplies them into the colors |
@@ -46,6 +56,8 @@ make tiled   # random triangles with outside memory that stalls at random
 make memory  # bigger scenes at four memory speeds, takes minutes
 make textures       # random triangles with textures
 make texture-scale  # bigger scenes with textures, takes about 25 minutes
+make system         # everything together, run by software/sloppy.h
+make screen         # the rocks on a 1280x720 screen, with pictures of the screen
 make lint
 make timing  # clock speed on a Lattice ECP5; needs Yosys and nextpnr, and is slow
 ```
@@ -56,6 +68,64 @@ see-through layers each pixel keeps (2 unless you say otherwise).
 Every frame also goes through `sim/golden.h`, a whole-number answer key that works
 each pixel out directly from the formulas. Every pixel and every counter must match.
 
+## Use it from software
+
+`software/sloppy.h` is a small driver in plain C, with the list of registers. A frame looks like this:
+
+```c
+sloppy_settings(m, 64, SLOPPY_FEWER_TRIANGLES | SLOPPY_COARSER_COLORS, 1);  /* 4 pixels */
+sloppy_picture(m, back);
+sloppy_draw(m, triangles, count);
+sloppy_end(m);
+while (!sloppy_done(m)) {}                /* or wait for the interrupt */
+sloppy_show(m, back);
+while (!sloppy_showing(m, back)) {}       /* now the other picture is free to draw in */
+```
+
+`make system` runs these same functions against the circuit, with random clocks, delays and slow
+memory, and checks the picture in memory and every pixel sent to the screen.
+
+At 100 MHz, with 4 textures, 1-clock colors and memory like a Kria's, `make screen` measures the
+1008x672 picture of 51 rocks:
+
+| Setting | Triangles | One frame | Frames a second |
+| --- | --- | --- | --- |
+| Exact | 65,280 | 65.2 ms | 15 |
+| Both savings, 4 px | 38,400 | 32.0 ms | 31 |
+
+## Vivado and the KV260
+
+**These scripts have not been run in Vivado yet.** They were checked against a small stand-in that
+knows the commands and the wires, so expect the first real run to turn something up.
+
+You need Vivado's free Standard edition, with *Zynq UltraScale+ MPSoCs* ticked in the installer (and
+*Kria SOMs*, if it is listed). Open a terminal in this folder. On Linux, first run
+`source <where Vivado is>/settings64.sh`; on Windows, use the *Vivado Tcl Shell* from the Start menu.
+
+**1. How fast is it on a Kria?** No board needed.
+
+```bash
+vivado -mode batch -source vivado/timing.tcl
+```
+
+It ends with the top speed of the machine and of the screen side, and puts the details in
+`build/vivado/timing.txt`. To change the settings, add pairs at the end, like
+`-tclargs mhz 200 texture 0`. `mhz` is the speed to aim for; Vivado stops trying once it gets there.
+
+**2. Build it for the board**, at a speed below what step 1 found:
+
+```bash
+vivado -mode batch -source vivado/build.tcl -tclargs mhz 100
+```
+
+This needs the KV260 board files, from *Tools > Vivado Store > Boards*. It makes
+`build/vivado/sloppy.bit` for the chip and `sloppy.xsa` for software tools. The registers are at
+`0x80000000`, and pictures, triangles and textures must be in the first 2 GB of memory. Video leaves
+through the chip's own DisplayPort circuit.
+
+**Still missing for a picture on a board:** a program for its processor that sets aside memory, switches
+the DisplayPort to this video, and calls `software/sloppy.h`.
+
 ## Results
 
 The field of rocks at 360x240. "Work" uses the simulator page's prices: 50 a triangle,
@@ -65,18 +135,18 @@ with a color taking 1 clock or 60.
 | Setting | Budget | Work | Work on the page | Picture error | Clocks, 1-clock colors | Clocks, 60-clock colors |
 | --- | --- | --- | --- | --- | --- | --- |
 | Exact | none | 100% | 100% | 0.20% | 100% | 100% |
-| Fewer triangles | 1 px | 88% | 91% | 0.21% | 81% | 95% |
+| Fewer triangles | 1 px | 88% | 91% | 0.21% | 82% | 95% |
 | | 2 px | 75% | 80% | 0.28% | 57% | 89% |
-| | 4 px | 57% | 63% | 0.80% | 24% | 79% |
+| | 4 px | 57% | 63% | 0.80% | 25% | 79% |
 | Coarser shading | 1 px | 86% | 80% | 0.29% | 100% | 66% |
 | | 2 px | 86% | 80% | 0.29% | 100% | 66% |
 | | 4 px | 81% | 71% | 0.38% | 100% | 52% |
-| Both | 1 px | 74% | 71% | 0.31% | 81% | 60% |
+| Both | 1 px | 74% | 71% | 0.31% | 82% | 61% |
 | | 2 px | 60% | 59% | 0.38% | 57% | 53% |
-| | 4 px | 35% | 33% | 1.08% | 24% | 23% |
-| Soft edges | 1 px | 327% | 396% | 0.19% | 210% | 342% |
-| | 2 px | 667% | 750% | 0.42% | 212% | 721% |
-| | 4 px | 1588% | 1666% | 0.98% | 229% | 1768% |
+| | 4 px | 35% | 33% | 1.08% | 25% | 23% |
+| Soft edges | 1 px | 327% | 396% | 0.19% | 215% | 340% |
+| | 2 px | 667% | 750% | 0.42% | 217% | 715% |
+| | 4 px | 1588% | 1666% | 0.98% | 235% | 1748% |
 
 With 1-clock colors, triangle setup is the slowest stage, so coarser shading saves no time.
 
@@ -94,16 +164,16 @@ Colors take 60 clocks, except in the last column.
 
 | Picture | Rocks | Triangles in full | Clocks | Of 1 px | Picture error | Clocks, 1-clock colors |
 | --- | --- | --- | --- | --- | --- | --- |
-| 360x240 | 51 | 65,280 | 24% | 25% | 1.08% | 29% |
-| 360x240 | 51 | 1,044,480 | 16% | 28% | 0.91% | 8% |
+| 360x240 | 51 | 65,280 | 24% | 25% | 1.08% | 30% |
+| 360x240 | 51 | 1,044,480 | 16% | 28% | 0.91% | 9% |
 | 720x480 | 51 | 261,120 | 24% | 25% | 0.52% | 29% |
 | 720x480 | 205 | 1,049,600 | 23% | 29% | 1.06% | 17% |
-| 1008x672 | 51 | 65,280 | 22% | 22% | 0.29% | 81% |
+| 1008x672 | 51 | 65,280 | 22% | 22% | 0.29% | 82% |
 | 1008x672 | 205 | 1,049,600 | 23% | 26% | 0.84% | 21% |
 | 1008x672 | 810 | 4,147,200 | 20% | 28% | 1.55% | 12% |
 
 The two savings cover for each other: big triangles leave little to drop but plenty of colors to
-share, and tiny triangles the reverse. The weak case is big triangles with cheap colors, 81%.
+share, and tiny triangles the reverse. The weak case is big triangles with cheap colors, 82%.
 
 ### With real memory
 
@@ -116,11 +186,11 @@ the same memory speed. "Board" is about what a Kria's memory port gives at 100 M
 | 360x240, 51 rocks | 65,280 | 60 clocks | 25% | 25% | 24% | 24% |
 | 1008x672, 51 rocks | 65,280 | 60 clocks | 23% | 23% | 24% | 27% |
 | 720x480, 205 rocks | 1,049,600 | 60 clocks | 23% | 23% | 19% | 17% |
-| 1008x672, 810 rocks | 4,147,200 | 60 clocks | 19% | 18% | 14% | 12% |
+| 1008x672, 810 rocks | 4,147,200 | 60 clocks | 18% | 18% | 14% | 12% |
 | 360x240, 51 rocks | 65,280 | 1 clock | 30% | 30% | 27% | 27% |
 | 1008x672, 51 rocks | 65,280 | 1 clock | 81% | 81% | 78% | 78% |
 | 720x480, 205 rocks | 1,049,600 | 1 clock | 17% | 17% | 14% | 13% |
-| 1008x672, 810 rocks | 4,147,200 | 1 clock | 11% | 11% | 9% | 8% |
+| 1008x672, 810 rocks | 4,147,200 | 1 clock | 12% | 12% | 9% | 8% |
 
 Fewer triangles means less to read, sort and read again: the biggest scene moves 187 MB a frame drawn
 exactly, 64 MB with triangles reduced to 1 px, and 14 MB with both savings at 4 px. Coarser shading
@@ -137,10 +207,10 @@ savings at 4 px, against the exact picture:
 
 | Picture | Color takes | Textures | Always fast | Board | A quarter | An eighth |
 | --- | --- | --- | --- | --- | --- | --- |
-| 360x240, 51 rocks | 1 clock | 4 | 27% | 26% | 21% | 20% |
-| 1008x672, 51 rocks | 1 clock | 4 | 52% | 49% | 39% | 37% |
+| 360x240, 51 rocks | 1 clock | 4 | 27% | 26% | 22% | 21% |
+| 1008x672, 51 rocks | 1 clock | 4 | 53% | 49% | 39% | 37% |
 | 720x480, 205 rocks | 1 clock | 4 | 17% | 17% | 13% | 12% |
-| 1008x672, 810 rocks | 1 clock | 4 | 11% | 12% | 9% | 8% |
+| 1008x672, 810 rocks | 1 clock | 4 | 12% | 12% | 9% | 8% |
 | 360x240, 51 rocks | 60 clocks | 4 | 25% | 24% | 23% | 22% |
 | 1008x672, 51 rocks | 60 clocks | 4 | 24% | 24% | 26% | 29% |
 | 720x480, 205 rocks | 60 clocks | 4 | 21% | 21% | 17% | 15% |
@@ -148,8 +218,8 @@ savings at 4 px, against the exact picture:
 
 - Texture traffic falls to 10% to 15% of what the exact picture reads.
 - The 1008x672 picture of 51 rocks with 1-clock colors, the weakest case, goes from 81% without
-  textures to 72% with one and 49% with four.
-- Against the 1 px triangles of careful software, with four textures, both savings take 20% to 49% of
+  textures to 73% with one and 49% with four.
+- Against the 1 px triangles of careful software, with four textures, both savings take 20% to 53% of
   the clocks. With 60-clock colors it is 22% to 29%.
 - The cost shows more. The average error goes from about 0.4% to 0.6% for the exact picture to 0.8% to
   1.9%, and up close the 4x4 blocks of color visibly blur the surface.
@@ -176,20 +246,23 @@ and its C++ simulator, and measures it with a real shader program.
 - **Not run on a chip yet.** It has only been simulated. Yosys estimates that at 360x240 it needs
   about 25,000 LUTs, 60 multipliers and 43 of the 64 UltraRAM blocks in an AMD Kria K26. Define
   `ULTRARAM` when building for AMD chips.
-- **Clock speed is known only for a different chip.** On a Lattice ECP5, placed and routed at 64x48,
-  `sloppy_machine` reaches about 103 MHz. The design before it was split into short steps reached
-  35 MHz. `tiled_machine` at 1008x672 reaches only 76 MHz, held back by the table of lists in
-  `sorter.v`. With textures it hasn't been timed. The "Board" columns assume 100 MHz.
-  A Kria board needs its own run in Vivado.
+- **Clock speed is known only for a different chip.** On a Lattice ECP5, placed and routed at 1008x672
+  from two random starts, `tiled_machine` reaches 106 and 117 MHz, or 100 and 110 MHz with textures.
+  What limits it now is mostly multipliers with nothing but a register on each side. The "Board" columns
+  assume 100 MHz. On their own, the registers reach 170 MHz and the screen's
+  side 107 MHz, where 1280x720 needs 74.25. For a Kria, run `vivado/timing.tcl`.
 - **On its own, `sloppy_machine` fits only small pictures.** 720x480 needs 47 million bits, twice what
   the Kria chip has. `tiled_machine` needs 17 of the chip's 144 memory blocks at 1008x672, at the cost
   of about 20% more clocks.
 - **Textures are simple.** Each is 1024x1024, uncompressed, and read one texel at a time without
   smoothing. All rocks share the same four. They are stretched flat across each triangle, without
-  correcting for distance, which only suits small triangles. With textures the machine needs about
-  29,000 LUTs, 72 multipliers and 27 of the 144 memory blocks, by Yosys's estimate.
-- **Not connected to a processor or a screen yet.** Triangles and pictures are in memory where a
-  processor can reach them, but starting a frame still takes a few signals of its own.
+  correcting for distance, which only suits small triangles. The whole system, with textures, needs about
+  31,000 LUTs, 79 multipliers and 29 of the 144 memory blocks, by Yosys's estimate.
+- **Connected in simulation only.** The Vivado scripts have not been run in Vivado, and there is
+  no Linux driver yet. The video has no HDMI encoder: it is plain colors and sync signals, which a board's
+  video output has to take from there. Drawing and the screen each have a memory port here; on a board
+  both share one memory, which this doesn't model.
+- **The background is one color.** Anything richer has to be drawn as triangles behind the rest.
 - **Colors are simple.** Each is a blend of the three corner colors, without the page's fine
   rock texture, which makes coarser shading look better than it would on detailed surfaces.
 - **Corners arrive ready to draw.** Moving objects and the camera is software's job. The
