@@ -70,8 +70,7 @@ module sorter #(
   reg [SLOG-1:0] n_square;
   wire [31:0]    square_of = {28'd0, fbox[19:16]} * COLS + {28'd0, fbox[39:36]};
 
-  // The one being written, a beat per clock. Its square's table entry is read
-  // during the first beat, used in the second and replaced in the last.
+  // the one being written, a beat per clock
   reg            c_valid;
   reg [1:0]      beat;
   reg [RW-1:0]   c_rec;
@@ -83,15 +82,31 @@ module sorter #(
   wire n_take = !c_valid || (step && last_x && last_y);
   assign f_ready = !n_valid || n_take;
 
+  // Its square's table entry takes four clocks, a new one at least every second:
+  // 0 read it, 1 keep it, 2 find the record's place, 3 write the entry back.
+  // An entry changed by the record just before is too new to be read, so it is
+  // passed along instead.
+  wire        begin_rec = c_valid && !more && !hold && !out_of_room;
+  reg         v1, v2, v3;
+  reg         newest_valid, same;      // the last entry changed is this square's
+  reg  [SLOG-1:0] newest_square, square2;
+  reg  [39:0] entry2, entry3;          // entry3 stays until the next one replaces it
+  reg  [17:0] chunk3, link3;           // where the record goes, and the chunk to name in it
+  reg  [3:0]  slot3;
   reg  [18:0] free;                    // the next unused chunk
-  wire [21:0] length = tab_q[39:18];
-  wire [17:0] chunk  = length == 0 ? {{(18-SLOG){1'b0}}, square} : tab_q[17:0];
+  wire [39:0] entry  = same ? entry3 : entry2;
+  wire [21:0] length = entry[39:18];
+  wire [17:0] chunk  = length == 0 ? {{(18-SLOG){1'b0}}, square2} : entry[17:0];
   wire [3:0]  slot   = length[3:0];
   assign tab_raddr = square;
-  assign tab_waddr = square;
-  assign tab_we    = step;
-  assign tab_d     = {length + 22'd1, slot == 4'd15 ? free[17:0] : chunk};
-  assign idle      = f_idle && !n_valid && !c_valid && !addr_push && !data_push;
+  assign tab_we    = v3;
+  assign tab_waddr = newest_square;
+  assign tab_d     = entry3;
+  // the data waits until the entry is ready
+  reg         d1_valid, d2_valid, d1_last, d2_last, d1_link, d2_link;
+  reg [127:0] d1, d2;
+  assign idle      = f_idle && !n_valid && !c_valid && !v1 && !v2 && !v3 && !d1_valid && !d2_valid
+                     && !addr_push && !data_push;
 
   wire [127:0] uv;
   generate
@@ -119,25 +134,38 @@ module sorter #(
         square <= row_square + COLS[SLOG-1:0]; row_square <= row_square + COLS[SLOG-1:0];
       end
     end
-    // the lower half goes first, while the table is being read
-    addr_push <= !reset && step;
-    addr      <= base + ({10'd0, chunk, slot} << SIZE_LOG);
-    data_push <= !reset && c_valid && (more || (!hold && !out_of_room));
-    data      <= beat == 2'd0 ? c_rec[127:0] : beat == 2'd1 ? {22'd0, free[17:0], c_rec[215:128]}
-               : beat == 2'd2 ? uv : 128'd0;
-    data_last <= beat == FINAL;
-    ev_copy   <= step;
+    if (begin_rec) begin
+      square2 <= square; same <= newest_valid && square == square2;
+    end
+    if (v1) entry2 <= tab_q;
+    if (v2) begin
+      entry3 <= {length + 22'd1, slot == 4'd15 ? free[17:0] : chunk};
+      chunk3 <= chunk; slot3 <= slot; link3 <= free[17:0]; newest_square <= square2;
+    end
+    addr_push <= !reset && v3;
+    addr      <= base + ({10'd0, chunk3, slot3} << SIZE_LOG);
+    ev_copy   <= !reset && v3;
+    d1_valid  <= !reset && (begin_rec || (c_valid && more));
+    d1        <= beat == 2'd0 ? c_rec[127:0] : beat == 2'd1 ? {40'd0, c_rec[215:128]} : beat == 2'd2 ? uv : 128'd0;
+    d1_last   <= beat == FINAL; d1_link <= beat == 2'd1;
+    d2_valid  <= !reset && d1_valid; d2 <= d1; d2_last <= d1_last; d2_link <= d1_link;
+    data_push <= !reset && d2_valid;
+    data      <= {d2[127:106], d2_link ? link3 : d2[105:88], d2[87:0]};
+    data_last <= d2_last;
     if (reset) begin
       n_valid <= 1'b0; c_valid <= 1'b0; beat <= 2'd0; free <= 0; out_of_room <= 1'b0;
+      v1 <= 1'b0; v2 <= 1'b0; v3 <= 1'b0; newest_valid <= 1'b0;
     end else begin
+      v1 <= begin_rec; v2 <= v1; v3 <= v2;
       if (f_ready) n_valid <= f_valid;
       if (n_take) c_valid <= n_valid;
       // with no room left, let the rest go by unwritten
       if (c_valid && !more && out_of_room) c_valid <= 1'b0;
-      else if (c_valid && (more || !hold)) beat <= step ? 2'd0 : beat + 2'd1;
+      else if (begin_rec || (c_valid && more)) beat <= step ? 2'd0 : beat + 2'd1;
+      if (start) newest_valid <= 1'b0; else if (begin_rec) newest_valid <= 1'b1;
       if (start) begin
         free <= SQUARES[18:0]; out_of_room <= 1'b0;
-      end else if (step && slot == 4'd15) begin
+      end else if (v2 && slot == 4'd15) begin
         free <= free + 19'd1;
         if (free == LIMIT[18:0]) out_of_room <= 1'b1;
       end

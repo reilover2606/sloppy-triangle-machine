@@ -95,7 +95,7 @@ template <class M, class Tick> int ask_level(M* m, Tick tick, const Config& c, c
     auto e = [&](int i) { return at + i < last ? o.err[at + i] : 65535; };
     m->obj_err0 = e(0); m->obj_err1 = e(1); m->obj_err2 = e(2);
     m->obj_focal_scale = o.scale; m->obj_distance = o.dist;
-    for (int t = 0; t < 3; t++) tick();
+    for (int t = 0; t < 4; t++) tick();
     if (m->obj_level != 3) { got = std::min(last, at + int(m->obj_level)); break; }
   }
   if (got != right_level(c, o)) die("wrong level of detail");

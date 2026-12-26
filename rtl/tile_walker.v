@@ -25,7 +25,10 @@ module tile_walker #(parameter EW = 36, parameter DW = 21) (
   reg        row_start;
   reg  [3*EW-1:0] e_row;
   wire       go = state == S_RUN && !hold;
-  wire       last_col = col == x1[9:3];
+  // tiles after this one in the row, counted down: whether this is the last one is
+  // then known in advance
+  reg  [6:0] cols_left, span;
+  reg        last_col, narrow;
   wire       last_row = row == y1[9:3];
 
   // 1: the tile, and the edge values if it starts a row. 2: with the bias.
@@ -83,9 +86,12 @@ module tile_walker #(parameter EW = 36, parameter DW = 21) (
   always @(posedge clk) begin
     quiet <= v == 0 && q_quiet && pixels_idle;
     if (state == S_PREP) begin
+      cols_left <= x1[9:3] - x0[9:3]; span <= x1[9:3] - x0[9:3];
+      last_col <= x1[9:3] == x0[9:3]; narrow <= x1[9:3] == x0[9:3];
       col <= x0[9:3]; row <= y0[9:3]; row_start <= 1'b1; e_row <= e_first;
     end else if (go) begin
       row_start <= last_col;
+      cols_left <= last_col ? span : cols_left - 7'd1; last_col <= last_col ? narrow : cols_left == 7'd1;
       col <= last_col ? x0[9:3] : col + 1'b1;
       if (last_col) begin
         row <= row + 1'b1;

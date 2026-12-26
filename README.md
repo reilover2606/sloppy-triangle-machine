@@ -20,6 +20,8 @@ triangles in memory -> sorter -> a list per square, in memory
 | --- | --- |
 | `tiled_machine.v` | The machine with outside memory, behind one 128-bit AXI4 port |
 | `list_reader.v`, `sorter.v`, `square_reader.v`, `pixel_writer.v` | Its stages |
+| `texture_unit.v` | Reads textures through a 32 KB cache, multiplies them into the colors |
+| `read_share.v` | Lets textures and triangles share the memory port |
 | `record_reader.v`, `burst_writer.v` | The reading and writing halves of the memory port |
 | `sloppy_machine.v` | The whole machine: settings, memory, frame control, counters |
 | `lod_select.v` | Triangle budget: picks an object's simplest version within the budget, without dividing |
@@ -42,6 +44,8 @@ make scene   # the simulator page's rocks, with pictures in build/pictures
 make scale   # bigger scenes, takes minutes
 make tiled   # random triangles with outside memory that stalls at random
 make memory  # bigger scenes at four memory speeds, takes minutes
+make textures       # random triangles with textures
+make texture-scale  # bigger scenes with textures, takes about 25 minutes
 make lint
 make timing  # clock speed on a Lattice ECP5; needs Yosys and nextpnr, and is slow
 ```
@@ -125,6 +129,31 @@ alone saves no memory traffic here, because every pixel is still written.
 Compared with the 1 px triangles of careful software, both savings at 4 px take 23% to 29% of the
 clocks at every memory speed, with 60-clock colors.
 
+### With textures
+
+Built with `TEXTURE=1`, each new color is multiplied by 1, 2 or 4 textures read from the same memory
+(`make texture-scale`). Small triangles and coarser colors read smaller versions of a texture. Both
+savings at 4 px, against the exact picture:
+
+| Picture | Color takes | Textures | Always fast | Board | A quarter | An eighth |
+| --- | --- | --- | --- | --- | --- | --- |
+| 360x240, 51 rocks | 1 clock | 4 | 27% | 26% | 21% | 20% |
+| 1008x672, 51 rocks | 1 clock | 4 | 52% | 49% | 39% | 37% |
+| 720x480, 205 rocks | 1 clock | 4 | 17% | 17% | 13% | 12% |
+| 1008x672, 810 rocks | 1 clock | 4 | 11% | 12% | 9% | 8% |
+| 360x240, 51 rocks | 60 clocks | 4 | 25% | 24% | 23% | 22% |
+| 1008x672, 51 rocks | 60 clocks | 4 | 24% | 24% | 26% | 29% |
+| 720x480, 205 rocks | 60 clocks | 4 | 21% | 21% | 17% | 15% |
+| 1008x672, 810 rocks | 60 clocks | 4 | 17% | 17% | 12% | 10% |
+
+- Texture traffic falls to 10% to 15% of what the exact picture reads.
+- The 1008x672 picture of 51 rocks with 1-clock colors, the weakest case, goes from 81% without
+  textures to 72% with one and 49% with four.
+- Against the 1 px triangles of careful software, with four textures, both savings take 20% to 49% of
+  the clocks. With 60-clock colors it is 22% to 29%.
+- The cost shows more. The average error goes from about 0.4% to 0.6% for the exact picture to 0.8% to
+  1.9%, and up close the 4x4 blocks of color visibly blur the surface.
+
 ### Two layers are enough
 
 Only soft edges use the see-through layers. When a pixel has one too many, the two closest in
@@ -148,12 +177,17 @@ and its C++ simulator, and measures it with a real shader program.
   about 25,000 LUTs, 60 multipliers and 43 of the 64 UltraRAM blocks in an AMD Kria K26. Define
   `ULTRARAM` when building for AMD chips.
 - **Clock speed is known only for a different chip.** On a Lattice ECP5, placed and routed at 64x48,
-  the machine reaches about 103 MHz. The design before it was split into short steps reached 35 MHz.
+  `sloppy_machine` reaches about 103 MHz. The design before it was split into short steps reached
+  35 MHz. `tiled_machine` at 1008x672 reaches only 76 MHz, held back by the table of lists in
+  `sorter.v`. With textures it hasn't been timed. The "Board" columns assume 100 MHz.
   A Kria board needs its own run in Vivado.
 - **On its own, `sloppy_machine` fits only small pictures.** 720x480 needs 47 million bits, twice what
   the Kria chip has. `tiled_machine` needs 17 of the chip's 144 memory blocks at 1008x672, at the cost
   of about 20% more clocks.
-- **Textures aren't counted.** A real game's colors read texture memory too. Here a color only takes time.
+- **Textures are simple.** Each is 1024x1024, uncompressed, and read one texel at a time without
+  smoothing. All rocks share the same four. They are stretched flat across each triangle, without
+  correcting for distance, which only suits small triangles. With textures the machine needs about
+  29,000 LUTs, 72 multipliers and 27 of the 144 memory blocks, by Yosys's estimate.
 - **Not connected to a processor or a screen yet.** Triangles and pictures are in memory where a
   processor can reach them, but starting a frame still takes a few signals of its own.
 - **Colors are simple.** Each is a blend of the three corner colors, without the page's fine

@@ -11,10 +11,10 @@ module square_reader #(
   input      [39:0]  tab_q,
   output             tab_we,
   // memory
-  output             ask_valid,
+  output reg         ask_valid,
   input              ask_ready,
-  output     [31:0]  ask_addr,
-  output     [4:0]   ask_count,
+  output reg [31:0]  ask_addr,
+  output reg [4:0]   ask_count,
   input              rec_valid,
   output             rec_ready,
   input      [(8<<SIZE_LOG)-1:0] rec,
@@ -36,16 +36,14 @@ module square_reader #(
   wire           none = left == 0;
   assign tab_raddr = square;
   assign tab_we    = state == S_LENGTH;
-  assign ask_valid = state == S_ASK && !p_full && !none;
-  assign ask_addr  = base + ({14'd0, chunk} << (SIZE_LOG + 4));
-  assign ask_count = more ? 5'd16 : left[4:0];
-  wire           asked = state == S_ASK && !p_full && (none || ask_ready);
+  wire [4:0]     count = more ? 5'd16 : left[4:0];
+  wire           asked = state == S_ASK && !p_full && !ask_valid;
 
   // what to expect back
   wire       p_empty, p_last, p_pop;
   wire [4:0] p_count;
   sync_fifo #(.DW(6), .LOG(3)) plan (
-    .clk(clk), .reset(reset), .push(asked), .pop(p_pop), .din({!more, none ? 5'd0 : ask_count}),
+    .clk(clk), .reset(reset), .push(asked), .pop(p_pop), .din({!more, count}),
     .head({p_last, p_count}), .empty(p_empty), .quiet(), .nearly_full(p_full));
   reg [4:0]  n;                        // records of this chunk already passed on
   wire       final_rec = n + 5'd1 == p_count;
@@ -59,6 +57,12 @@ module square_reader #(
   wire       link     = p_pop && !p_last;   // a full chunk's last record names the next one
 
   always @(posedge clk) begin
+    if (reset) ask_valid <= 1'b0;
+    else if (asked) ask_valid <= !none;
+    else if (ask_ready) ask_valid <= 1'b0;
+    if (asked) begin
+      ask_addr <= base + ({14'd0, chunk} << (SIZE_LOG + 4)); ask_count <= count;
+    end
     if (state == S_LENGTH) begin
       left <= tab_q[39:18]; chunk <= {{(18-SLOG){1'b0}}, square};
     end

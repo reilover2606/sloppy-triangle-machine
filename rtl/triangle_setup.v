@@ -41,7 +41,8 @@ module triangle_setup #(
     .out_ex(fex), .out_ey(fey), .out_area(farea), .out_box(fbox), .idle(front_idle));
 
   localparam S_IDLE = 4'd0, S_FROM = 4'd1, S_MUL = 4'd2, S_SUB = 4'd3, S_SQRT = 4'd4,
-             S_LEN = 4'd5, S_BAND = 4'd6, S_DIV = 4'd7, S_WAIT = 4'd8, S_OUT = 4'd9;
+             S_LEN = 4'd5, S_BAND = 4'd6, S_DIV = 4'd7, S_WAIT = 4'd8, S_OUT = 4'd9, S_MOVE = 4'd10,
+             S_ADD = 4'd11;
   reg [3:0] state;
   assign back_idle = state == S_IDLE;
   assign out_valid = state == S_OUT;
@@ -77,27 +78,31 @@ module triangle_setup #(
       wire signed [15:0] yk  = y[k*16 +: 16];
       // the edge's value at that first pixel
       reg signed [16:0]   rx, ry;
-      reg signed [33:0]   p, q;
+      reg signed [33:0]   p1, q1, p, q;           // the products get a clock to travel
       reg signed [EW-1:0] e;
       // A pixel exactly on a shared edge belongs to only one triangle.
       reg owns;
 
       // Soft edges: band = edge length * budget, the width of the ramp measured
       // in edge-value units.
-      reg signed [33:0] xx, yy;
+      reg signed [33:0] xx1, yy1, xx, yy;
       reg        [35:0] len2;
       wire       [21:0] len;   // 1/256 pixel
+      reg        [17:0] band_lo, band_hi;
       reg        [28:0] band_full;
       reg        [23:0] band, half;
       wire       [32:0] rband;
       always @(posedge clk) begin
         rx <= ox - xk;    ry <= oy - yk;          // S_FROM
-        xx <= exk*exk;    yy <= eyk*eyk;
+        xx1 <= exk*exk;   yy1 <= eyk*eyk;
+        xx <= xx1;        yy <= yy1;              // S_MUL
         owns <= eyk < 0 || (eyk == 0 && exk < 0);
-        p  <= exk*ry;     q  <= eyk*rx;           // S_MUL
+        p1 <= exk*ry;     q1 <= eyk*rx;
+        p  <= p1;         q  <= q1;               // S_MOVE
         len2 <= {2'd0, xx} + {2'd0, yy};
         e  <= {{2{p[33]}}, p} - {{2{q[33]}}, q};                              // S_SUB
-        band_full <= len * budget;                // S_LEN
+        band_lo <= len[10:0] * budget; band_hi <= len[21:11] * budget;        // S_LEN
+        band_full <= {11'd0, band_lo} + {band_hi, 11'd0};                     // S_ADD
         band <= band_full[28:4] == 0 ? 24'd1 : band_full[27:4];   // S_BAND
         half <= (band + 24'd1) >> 1;              // S_DIV
       end
@@ -132,7 +137,7 @@ module triangle_setup #(
   endfunction
   wire [47:0] u = corners[167:120], v = corners[215:168];
   reg signed [16:0] ub, uc, vb, vc;
-  reg signed [33:0] tp, tq, twice;
+  reg signed [33:0] tp1, tq1, tp, tq, twice;
   reg        [35:0] texels;
   reg        [5:0]  t_length, p_length;
   reg signed [6:0]  shrink;
@@ -141,7 +146,7 @@ module triangle_setup #(
   always @(posedge clk) begin
     ub <= apart(u[31:16], u[15:0]); uc <= apart(u[47:32], u[15:0]);
     vb <= apart(v[31:16], v[15:0]); vc <= apart(v[47:32], v[15:0]);
-    tp <= ub*vc; tq <= vb*uc;
+    tp1 <= ub*vc; tq1 <= vb*uc; tp <= tp1; tq <= tq1;
     twice <= tp - tq;
     texels <= twice < 0 ? -{{2{twice[33]}}, twice} : {2'd0, twice};
     t_length <= length(texels); p_length <= length(area);
@@ -165,10 +170,12 @@ module triangle_setup #(
     else case (state)
       S_IDLE: if (front_valid) state <= S_FROM;
       S_FROM: state <= S_MUL;
-      S_MUL:  state <= S_SUB;
+      S_MUL:  state <= S_MOVE;
+      S_MOVE: state <= S_SUB;
       S_SUB:  state <= soft_on ? S_SQRT : S_WAIT;
       S_SQRT: if (sqrt_busy == 0) state <= S_LEN;
-      S_LEN:  state <= S_BAND;
+      S_LEN:  state <= S_ADD;
+      S_ADD:  state <= S_BAND;
       S_BAND: state <= S_DIV;
       S_DIV:  state <= S_WAIT;
       S_WAIT: if (!recip_busy && div_busy == 0) state <= S_OUT;

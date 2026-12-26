@@ -18,7 +18,7 @@ module sloppy_machine #(
   input      [6:0]   budget,         // pixels, 4 fraction bits: 16 is one pixel
   input              use_lod, use_coarse, use_soft,
   input      [7:0]   shade_clocks,   // clocks one color takes, at least 1
-  // triangle budget: ask before sending an object (answers 3 clocks later)
+  // triangle budget: ask before sending an object (answers 4 clocks later)
   input      [15:0]  obj_err0, obj_err1, obj_err2,
   input      [15:0]  obj_focal_scale,
   input      [19:0]  obj_distance,
@@ -87,7 +87,8 @@ module sloppy_machine #(
     .in_x(tri_x), .in_y(tri_y), .in_z(tri_z), .in_rgb(tri_rgb),
     .in_u(tri_u), .in_v(tri_v), .rate_log(rate_log),
     .out_valid(setup_valid), .out_ready(!q_full), .out_data(setup_data), .idle(setup_idle));
-  sync_fifo #(.DW(BW), .LOG(2)) queue (
+  // the walker first looks at a triangle a clock after it sees there is one
+  sync_fifo #(.DW(BW), .LOG(2), .ROOM(1), .LATE(1)) queue (
     .clk(clk), .reset(reset), .push(setup_valid && !q_full), .pop(q_pop),
     .din(setup_data), .head(t), .empty(q_empty), .quiet(q_quiet), .nearly_full(q_full));
 
@@ -157,11 +158,12 @@ module sloppy_machine #(
   pixel_ram #(.DW(K*48), .AW(AW), .DEPTH(DEPTH), .DELAY(MEM-1)) layer_ram (
     .clk(clk), .we(layer_we), .waddr(waddr), .wdata(layers_d), .raddr(raddr), .rdata(layers_q));
 
+  reg starts, taken;
   reg fresh_frame;   // the next triangle starts the counts again
   wire take = tri_valid && tri_ready;
   always @(posedge clk)
     if (reset) begin
-      state <= S_CLEAR; clear_addr <= 0; fresh_frame <= 1'b1;
+      state <= S_CLEAR; clear_addr <= 0; fresh_frame <= 1'b1; starts <= 1'b0; taken <= 1'b0;
       n_triangles <= 0; n_tiles <= 0; n_ztests <= 0; n_colors <= 0;
       n_solid <= 0; n_layers <= 0; n_merged <= 0; n_misses <= 0; n_clocks <= 0;
     end else begin
@@ -176,10 +178,16 @@ module sloppy_machine #(
       endcase
       if (fresh_frame && (take || end_frame)) begin
         fresh_frame <= 1'b0;
-        n_triangles <= {31'd0, take}; n_tiles <= 0; n_ztests <= 0; n_colors <= 0;
-        n_solid <= 0; n_layers <= 0; n_merged <= 0; n_misses <= 0; n_clocks <= 32'd1;
-      end else if (!fresh_frame) begin
-        n_triangles <= n_triangles + {31'd0, take};
+      end
+      // these start again a clock later, long before there is anything to count
+      starts <= fresh_frame && (take || end_frame); taken <= take;
+      n_triangles <= (starts ? 32'd0 : n_triangles) + {31'd0, taken};
+      if (starts) begin
+        n_clocks <= 32'd2;                      // this one and the one before
+        n_tiles <= 0; n_ztests <= 0; n_colors <= 0;
+        n_solid <= 0; n_layers <= 0; n_merged <= 0; n_misses <= 0;
+      end else begin
+        if (!fresh_frame && (state == S_DRAW || state == S_FLUSH)) n_clocks <= n_clocks + 32'd1;  // drawing only
         n_tiles     <= n_tiles     + {31'd0, tile_tested};
         n_ztests    <= n_ztests    + {31'd0, ev_ztest};
         n_colors    <= n_colors    + {31'd0, ev_color};
@@ -187,7 +195,6 @@ module sloppy_machine #(
         n_layers    <= n_layers    + {31'd0, p_lwe};
         n_merged   <= n_merged   + {31'd0, ev_merged};
         n_misses    <= n_misses    + {31'd0, ev_miss};
-        if (state == S_DRAW || state == S_FLUSH) n_clocks <= n_clocks + 32'd1;  // drawing only
       end
     end
 endmodule

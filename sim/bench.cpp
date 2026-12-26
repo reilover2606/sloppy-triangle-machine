@@ -92,7 +92,7 @@ static int run_random(int frames, unsigned seed) {
     int e[3] = {R(0, 65535) >> R(0, 12), 0, 0}; e[1] = e[0] / R(1, 4); e[2] = e[1] / R(1, 4);
     const int scale = R(1, 65535) >> R(0, 8), dist = R(1, (1 << 20) - 1) >> R(0, 8);
     settle(c);
-    m->obj_err0 = e[0]; m->obj_err1 = e[1]; m->obj_err2 = e[2]; m->obj_focal_scale = scale; m->obj_distance = dist; for (int t = 0; t < 3; t++) tick();
+    m->obj_err0 = e[0]; m->obj_err1 = e[1]; m->obj_err2 = e[2]; m->obj_focal_scale = scale; m->obj_distance = dist; for (int t = 0; t < 4; t++) tick();
     if (m->obj_level != golden_level(c, e, scale, dist)) die("wrong level of detail");
   }
   Counts all; uint64_t shared = 0;
