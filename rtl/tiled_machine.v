@@ -10,7 +10,9 @@
 //
 // How to use it: put triangles in memory, 32 bytes each: x and y of the corners
 // (three of 16 bits, a first), then the colors (blue of a first, 9 bytes), then
-// the depths (three of 16 bits, a first), then zeros. Hand over draws while
+// the depths (three of 16 bits, a first), then zeros. With textures they are 64
+// bytes: the same 32, then u and v of the corners (three of 16 bits each, a first),
+// then zeros. See texture_unit for how textures are stored. Hand over draws while
 // ready_for_frame is high, then raise end_frame for one clock. frame_done is high
 // for one clock once the whole picture is in memory. Settings and addresses must
 // not change in between.
@@ -18,7 +20,8 @@ module tiled_machine #(
   parameter WIDTH  = 360,    // both must be multiples of 8, at most 1024
   parameter HEIGHT = 240,
   parameter K      = 2,      // see-through layers kept per pixel
-  parameter CHUNKS = 65536   // memory for sorted triangles, in 512-byte chunks, at most 2^18
+  parameter TEXTURE = 0,     // 1 to multiply colors by textures
+  parameter CHUNKS = 65536   // memory for sorted triangles, in chunks of 16, at most 2^18
 ) (
   input              clk, reset,
   // settings: see sloppy_machine
@@ -30,12 +33,15 @@ module tiled_machine #(
   input      [19:0]  obj_distance,
   output     [1:0]   obj_level,
   // where things go in memory, multiples of 4096
-  input      [31:0]  sort_base,        // CHUNKS * 512 bytes
+  input      [31:0]  sort_base,        // CHUNKS * 16 triangles
   input      [31:0]  picture_base,     // whole 64x64 squares, 4 bytes per pixel
+  // textures, not used if TEXTURE is 0. Reset the machine after changing them.
+  input      [31:0]  tex_base,
+  input      [1:0]   tex_count_log,
   // draws
   input              draw_valid,
   output             draw_ready,
-  input      [31:0]  draw_addr,        // a multiple of 32
+  input      [31:0]  draw_addr,        // a multiple of 32, or 64 with textures
   input      [23:0]  draw_count,
   input              end_frame,
   output             ready_for_frame,
@@ -61,9 +67,10 @@ module tiled_machine #(
   output             bready,
   // counts since the frame began
   output reg [31:0]  n_triangles, n_copies, n_tiles, n_ztests, n_colors,
-                     n_solid, n_layers, n_merged, n_sort_clocks, n_clocks
+                     n_solid, n_layers, n_merged, n_misses, n_sort_clocks, n_clocks
 );
   localparam COLS = (WIDTH + 63) / 64, ROWS = (HEIGHT + 63) / 64, SLOG = 8;
+  localparam SIZE_LOG = TEXTURE != 0 ? 6 : 5, BEATS = 1 << (SIZE_LOG - 4), RW = 8 << SIZE_LOG;
   localparam [31:0] XLAST = WIDTH - 1, YLAST = HEIGHT - 1, CLAST = COLS - 1, RLAST = ROWS - 1;
 
   // emptying the table after reset, sorting, waiting for the last writes, drawing
@@ -81,20 +88,34 @@ module tiled_machine #(
   wire         l_ask, q_ask, ask_ready, rec_valid, s_ready, q_ready, r_quiet;
   wire [31:0]  l_addr, q_addr;
   wire [4:0]   l_count, q_count;
-  wire [255:0] rec;
-  record_reader reader (
+  wire [RW-1:0] rec;
+  wire         r_arvalid, r_arready, r_rvalid, tex_ask, tex_ask_ready, tex_rvalid;
+  wire [31:0]  r_araddr, tex_addr;
+  wire [7:0]   r_arlen;
+  generate
+    if (TEXTURE != 0) begin : g_share
+      read_share share (
+        .clk(clk), .reset(reset), .a_valid(tex_ask), .a_ready(tex_ask_ready), .a_addr(tex_addr), .a_len(8'd3),
+        .a_rvalid(tex_rvalid), .b_valid(r_arvalid), .b_ready(r_arready), .b_addr(r_araddr), .b_len(r_arlen),
+        .b_rvalid(r_rvalid), .arvalid(arvalid), .arready(arready), .araddr(araddr), .arlen(arlen), .rvalid(rvalid));
+    end else begin : g_alone
+      assign {arvalid, araddr, arlen, r_arready, r_rvalid} = {r_arvalid, r_araddr, r_arlen, arready, rvalid};
+      assign {tex_ask_ready, tex_rvalid} = 2'b00;
+    end
+  endgenerate
+  record_reader #(.BEATS(BEATS)) reader (
     .clk(clk), .reset(reset), .ask_valid(sorting ? l_ask : q_ask), .ask_ready(ask_ready),
     .ask_addr(sorting ? l_addr : q_addr), .ask_count(sorting ? l_count : q_count),
     .rec_valid(rec_valid), .rec_ready(sorting ? s_ready : q_ready), .rec(rec), .quiet(r_quiet),
-    .arvalid(arvalid), .arready(arready), .araddr(araddr), .arlen(arlen),
-    .rvalid(rvalid), .rready(rready), .rdata(rdata));
+    .arvalid(r_arvalid), .arready(r_arready), .araddr(r_araddr), .arlen(r_arlen),
+    .rvalid(r_rvalid), .rready(rready), .rdata(rdata));
 
   wire         s_apush, s_dpush, s_last, p_apush, p_dpush, p_last, w_hold, w_quiet;
   wire [31:0]  s_addr, p_addr;
   wire [127:0] s_data, p_data;
   burst_writer writer (
     .clk(clk), .reset(reset),
-    .addr_push(s_apush || p_apush), .addr(s_apush ? s_addr : p_addr), .len(s_apush ? 8'd1 : 8'd15),
+    .addr_push(s_apush || p_apush), .addr(s_apush ? s_addr : p_addr), .len(s_apush ? BEATS[7:0] - 8'd1 : 8'd15),
     .data_push(s_dpush || p_dpush), .data(s_dpush ? s_data : p_data), .data_last(s_dpush ? s_last : p_last),
     .hold(w_hold), .quiet(w_quiet),
     .awvalid(awvalid), .awready(awready), .awaddr(awaddr), .awlen(awlen),
@@ -103,7 +124,7 @@ module tiled_machine #(
   // --------------------------------------------------------------------- sort
   wire l_idle, s_idle, draw_ok;
   assign draw_ready = ready_for_frame && draw_ok;
-  list_reader lists (
+  list_reader #(.SIZE_LOG(SIZE_LOG)) lists (
     .clk(clk), .reset(reset), .draw_valid(draw_valid && ready_for_frame), .draw_ready(draw_ok),
     .draw_addr(draw_addr), .draw_count(draw_count),
     .ask_valid(l_ask), .ask_ready(sorting && ask_ready), .ask_addr(l_addr), .ask_count(l_count), .idle(l_idle));
@@ -121,7 +142,7 @@ module tiled_machine #(
     if (state == S_CLEAR || s_we || q_we)
       table_mem[state == S_CLEAR ? clear_at : s_we ? s_waddr : q_raddr] <= s_we ? s_d : 40'd0;
   end
-  sorter #(.COLS(COLS), .ROWS(ROWS), .SLOG(SLOG), .CHUNKS(CHUNKS)) sort (
+  sorter #(.COLS(COLS), .ROWS(ROWS), .SLOG(SLOG), .SIZE_LOG(SIZE_LOG), .CHUNKS(CHUNKS)) sort (
     .clk(clk), .reset(reset), .start(t_start), .soft_on(soft_on), .budget(budget),
     .x_last(XLAST[9:0]), .y_last(YLAST[9:0]), .base(sort_base),
     .rec_valid(rec_valid && sorting), .rec_ready(s_ready), .rec(rec), .idle(s_idle),
@@ -132,8 +153,16 @@ module tiled_machine #(
   // --------------------------------------------------------------------- draw
   reg          q_start;
   wire         q_valid, q_take, q_tri, q_last;
-  wire [215:0] q_rec;
-  square_reader #(.SQUARES(COLS*ROWS), .SLOG(SLOG)) squares (
+  wire [RW-1:0] q_rec;
+  wire [95:0]  q_uv;
+  generate
+    if (TEXTURE != 0) begin : g_uv
+      assign q_uv = q_rec[351:256];
+    end else begin : g_no_uv
+      assign q_uv = 96'd0;
+    end
+  endgenerate
+  square_reader #(.SQUARES(COLS*ROWS), .SLOG(SLOG), .SIZE_LOG(SIZE_LOG)) squares (
     .clk(clk), .reset(reset), .start(q_start), .base(sort_base),
     .tab_raddr(q_raddr), .tab_q(tab_q), .tab_we(q_we),
     .ask_valid(q_ask), .ask_ready(!sorting && ask_ready), .ask_addr(q_addr), .ask_count(q_count),
@@ -147,9 +176,9 @@ module tiled_machine #(
   wire [19:0] m_addr;
   wire [23:0] m_rgb;
   wire [8:0]  m_back;
-  wire [31:0] m_tiles, m_ztests, m_colors, m_solid, m_layers, m_merged;
+  wire [31:0] m_tiles, m_ztests, m_colors, m_solid, m_layers, m_merged, m_misses;
   assign q_take = q_tri ? m_tri_ready : m_ready;
-  sloppy_machine #(.WIDTH(64), .HEIGHT(64), .K(K)) machine (
+  sloppy_machine #(.WIDTH(64), .HEIGHT(64), .K(K), .TEXTURE(TEXTURE)) machine (
     .clk(clk), .reset(reset), .budget(budget), .use_lod(use_lod), .use_coarse(use_coarse), .use_soft(use_soft),
     .shade_clocks(shade_clocks), .obj_err0(obj_err0), .obj_err1(obj_err1), .obj_err2(obj_err2),
     .obj_focal_scale(obj_focal_scale), .obj_distance(obj_distance), .obj_level(obj_level),
@@ -157,10 +186,12 @@ module tiled_machine #(
     .y_first({row, 6'd0}), .y_last(y_far > YLAST[9:0] ? YLAST[9:0] : y_far),
     .tri_valid(q_valid && q_tri), .tri_ready(m_tri_ready),
     .tri_x(q_rec[47:0]), .tri_y(q_rec[95:48]), .tri_rgb(q_rec[167:96]), .tri_z(q_rec[215:168]),
+    .tri_u(q_uv[47:0]), .tri_v(q_uv[95:48]), .tex_base(tex_base), .tex_count_log(tex_count_log),
+    .tex_ask(tex_ask), .tex_ask_ready(tex_ask_ready), .tex_addr(tex_addr), .tex_rvalid(tex_rvalid), .tex_rdata(rdata),
     .end_frame(q_valid && q_take && q_last), .ready_for_frame(m_ready),
     .pix_hold(w_hold), .pix_valid(m_valid), .pix_addr(m_addr), .pix_rgb(m_rgb), .pix_back(m_back),
     .frame_done(m_done), .n_triangles(), .n_tiles(m_tiles), .n_ztests(m_ztests), .n_colors(m_colors),
-    .n_solid(m_solid), .n_layers(m_layers), .n_merged(m_merged), .n_clocks());
+    .n_solid(m_solid), .n_layers(m_layers), .n_merged(m_merged), .n_misses(m_misses), .n_clocks());
 
   wire p_idle;
   pixel_writer #(.COLS(COLS)) pixels (
@@ -212,7 +243,7 @@ module tiled_machine #(
   always @(posedge clk)
     if (reset || begins) begin
       n_triangles <= 0; n_copies <= 0; n_tiles <= 0; n_ztests <= 0; n_colors <= 0;
-      n_solid <= 0; n_layers <= 0; n_merged <= 0; n_sort_clocks <= 0; n_clocks <= 0;
+      n_solid <= 0; n_layers <= 0; n_merged <= 0; n_misses <= 0; n_sort_clocks <= 0; n_clocks <= 0;
     end else if (!fresh_frame) begin
       n_triangles <= n_triangles + {31'd0, take_rec};
       n_copies    <= n_copies    + {31'd0, ev_copy};
@@ -221,6 +252,7 @@ module tiled_machine #(
       if (m_done) begin
         n_tiles  <= n_tiles  + m_tiles;  n_ztests <= n_ztests + m_ztests; n_colors <= n_colors + m_colors;
         n_solid  <= n_solid  + m_solid;  n_layers <= n_layers + m_layers; n_merged <= n_merged + m_merged;
+        n_misses <= n_misses + m_misses;
       end
     end
 endmodule

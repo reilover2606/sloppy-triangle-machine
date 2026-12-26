@@ -1,7 +1,7 @@
 // Writes the simulator page's field of rocks as triangles for the test bench.
 // The rocks, their placement and the camera are the page's own code. Colors are
 // worked out at each corner, without the page's fine surface texture.
-// Usage: node scene.js out.bin [--textured] [--size=N] [--crowd=N] [--levels=N]
+// Usage: node scene.js out.bin [--textured] [--uv] [--size=N] [--crowd=N] [--levels=N]
 // --size=N     N times as wide and as high as the page's 360x240
 // --crowd=N    about N*N times as many rocks, each a Nth of the size, on the same ground
 // --levels=N   mesh versions per rock (4 on the page); each has 4 times the triangles
@@ -10,6 +10,7 @@
 const opt=(n,d)=>Number((process.argv.find(a=>a.startsWith('--'+n+'='))||'='+d).split('=')[1]);
 const SIZE=opt('size',1),CROWD=opt('crowd',1),LEVELS=opt('levels',4);
 const W=Math.round(360*SIZE),H=Math.round(240*SIZE),FOC=330*SIZE,HOR=78*SIZE,CAMY=2.1;
+// --uv         adds each corner's place on a 1024x1024 texture, for the machine's own textures
 const hsh=(x,y,z)=>{let n=Math.imul(x,374761393)^Math.imul(y,668265263)^Math.imul(z,2147483647-1274126177);n=Math.imul(n^n>>>13,1274126177);return((n^n>>>16)>>>0)/4294967295};
 const noise=(x,y,z)=>{const X=Math.floor(x),Y=Math.floor(y),Z=Math.floor(z);x-=X;y-=Y;z-=Z;x*=x*(3-2*x);y*=y*(3-2*y);z*=z*(3-2*z);
  const L=(a,b,t)=>a+(b-a)*t,f=k=>L(L(hsh(X,Y,Z+k),hsh(X+1,Y,Z+k),x),L(hsh(X,Y+1,Z+k),hsh(X+1,Y+1,Z+k),x),y);return L(f(0),f(1),z)};
@@ -28,8 +29,15 @@ function rock(s){
 const kinds=[rock(1),rock(2),rock(5)],scene=[];
 {let seed=7;const R=()=>(seed=Math.imul(seed,48271)%2147483647,(seed>>>0)%1000/1000);
  for(let r=0;r<8*CROWD;r++){const z=5.2*1.36**(r/CROWD),n=CROWD*3+r;for(let i=0;i<n;i++){const s=(.62+.5*R())/CROWD;scene.push({k:kinds[(i+r)%3],z:z+(R()-.5)*z*.18/CROWD,x:((i+.5)/n-.5)*z*1.25+(R()-.5)*z*.1/CROWD,s,a:R()*6.28})}}}
-const LX=-.5,LY=.72,LZ=-.48,out=[];
+const LX=-.5,LY=.72,LZ=-.48;
+// Millions of numbers: too many for an ordinary array.
+let data=new Float32Array(1<<20),used=0;
+const out={push(...v){if(used+v.length>data.length){const d=new Float32Array(data.length*2);d.set(data);data=d}data.set(v,used);used+=v.length}};
 const textured=process.argv.includes('--textured');
+const uv=process.argv.includes('--uv');
+// Which way a texture is laid on a face goes by the first version's 20 faces, so
+// that every version of a rock wears it the same way.
+const sides=o=>o.F[0].map(f=>{const s=[0,1,2].map(q=>Math.abs(o.P[f[0]][q]+o.P[f[1]][q]+o.P[f[2]][q]));return s.indexOf(Math.max(...s))});
 let count=0;
 for(const o of[...scene].sort((a,b)=>a.z-b.z)){
  const ppu=FOC/o.z*o.s;if(Math.abs(o.x)*FOC/o.z>W/2+2.2*ppu)continue;
@@ -41,7 +49,8 @@ for(const o of[...scene].sort((a,b)=>a.z-b.z)){
   if(textured)return[...at,v,fog,.55*Math.min(1,ppu/26),a,b,d];
   return[...at,(34+165*v)*(1-fog)+236*fog,(18+100*v)*(1-fog)+160*fog,(46+122*v)*(1-fog)+84*fog]});
  out.push(...err,FOC*o.s,o.z);
- for(const f of F){out.push(f.length);for(const[i,j,k]of f)for(const q of[i,k,j])out.push(...V[q])}   // k before j: y points down
+ const side=sides(o.k),at=1024+count*379%1000,av=1024+count*617%1000;
+ for(const f of F){out.push(f.length);f.forEach(([i,j,k],n)=>{const d=side[Math.floor(n/(f.length/20))];for(const q of[i,k,j]){out.push(...V[q]);if(uv)out.push(at+512*P[q][(d+1)%3],av+512*P[q][(d+2)%3])}})}   // k before j: y points down
 }
 const back=[];
 for(let y=0;y<H;y++)for(let x=0;x<W;x++){let r,g,b;
@@ -50,4 +59,4 @@ for(let y=0;y<H;y++)for(let x=0;x<W;x++){let r,g,b;
   for(const q of scene){const dx=(X-q.x-.35*q.s)/(1.45*q.s),dz=(z-q.z-.2*q.s)/(1.2*q.s),d=dx*dx+dz*dz;if(d<1)sh=Math.min(sh,.5+.5*d)}
   r=(206+44*t)*sh;g=(128+74*t)*sh;b=(62+54*t)*(.4+.6*sh)}
  back.push(r,g,b)}
-require('fs').writeFileSync(process.argv[2],Buffer.from(Float32Array.from([[W,H],back,[count],out].flat()).buffer));
+require('fs').writeFileSync(process.argv[2],(()=>{const head=Float32Array.from([[W,H],back,[count]].flat());return Buffer.concat([Buffer.from(head.buffer),Buffer.from(data.buffer,0,used*4)])})());

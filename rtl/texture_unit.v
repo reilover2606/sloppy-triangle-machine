@@ -1,0 +1,195 @@
+// Looks up textures for new colors. Pixels go in and come out in the same order;
+// those that reuse a color pass straight along.
+//
+// The cache looks ahead. A pixel's texture blocks are looked up as it arrives, and
+// missing ones are asked for at once. The pixel then waits in a queue while the
+// memory works. A missing block is only put in the cache when the pixel that
+// asked for it gets to the front, by which time every earlier pixel has read what
+// it needed, so nothing is replaced too soon.
+//
+// A texture is 1024x1024 texels of 4 bytes (blue, green, red, unused), followed by
+// its half-size version, and so on down to 4x4. Each is stored in 64-byte blocks of
+// 4x4 texels, in an order that keeps neighbours close (x and y bits interleaved).
+// Textures are 8 MB apart. A texel of 128 leaves the color as it is.
+module texture_unit #(
+  parameter PW = 8,                  // bits that just go along
+  parameter LINES_LOG = 9            // blocks in the cache: 512 is 32 KB
+) (
+  input              clk, reset,
+  input      [31:0]  base,           // a multiple of 4096
+  input      [1:0]   count_log,      // 0, 1, 2: average 1, 2 or 4 textures
+  input      [3:0]   level,          // 0 is full size, up to 8
+  input              in_valid,
+  output             in_ready,
+  input              in_fresh,       // needs a color
+  input      [15:0]  in_u, in_v,     // texels, 4 fraction bits; repeats every 1024 texels
+  input      [23:0]  in_rgb,
+  input      [PW-1:0] in_data,
+  output             out_valid,
+  input              out_ready,
+  output             out_fresh,
+  output     [23:0]  out_rgb,
+  output     [PW-1:0] out_data,
+  output             quiet,
+  output reg         ev_miss,
+  // memory: 64 bytes at a time, answers in order and never refused
+  output             ask_valid,
+  input              ask_ready,
+  output     [31:0]  ask_addr,
+  input              rvalid,
+  input      [127:0] rdata
+);
+  // ------------------------------------------------------- one lookup per clock
+  reg         clearing;                      // the cache starts out empty
+  reg         hold_miss;
+  wire        hold_f, hold_l;
+  wire        stall = clearing || hold_miss || hold_f || hold_l;
+  reg  [1:0]  image;
+  wire        final_image = image == (count_log[1] ? 2'd3 : {1'b0, count_log[0]});
+  wire        look = in_valid && in_fresh && !stall;
+  assign in_ready = !stall && (!in_fresh || final_image);
+
+  // 1: the texel in that size of the texture
+  reg         v1, v2, v3, v4;
+  reg  [9:0]  tu, tv;
+  reg  [1:0]  image1, image2;
+  // 2: its block
+  reg  [16:0] first2;                        // where this size starts, in blocks
+  reg  [15:0] near2;
+  reg  [3:0]  level2, inner2, inner3, inner4;
+  // 3: the block's address, and its place in the cache
+  reg  [18:0] line3;
+  reg  [LINES_LOG-1:0] place3, place4;
+  // 4: was it there?
+  reg  [18:0] line4;
+  reg         miss4;
+  reg  [19:0] tags [0:(1<<LINES_LOG)-1];     // {valid, line}
+  wire        there = tags[place3] == {1'b1, line3};
+  reg  [LINES_LOG-1:0] clear_at;
+  wire [LINES_LOG-1:0] near_place = near2[LINES_LOG-1:0];
+  wire [LINES_LOG-1:0] mix_place  = {image2, {(LINES_LOG-2){1'b0}}} ^ {{(LINES_LOG-8){1'b0}}, level2, 4'd0};
+  integer i;
+  always @(posedge clk) begin
+    v1 <= !reset && look; v2 <= !reset && v1; v3 <= !reset && v2; v4 <= !reset && v3;
+    tu <= in_u[13:4] >> level; tv <= in_v[13:4] >> level; image1 <= image;
+    for (i = 0; i < 8; i = i + 1) begin near2[2*i] <= tu[i+2]; near2[2*i+1] <= tv[i+2]; end
+    case (level)
+      4'd0: first2 <= 17'd0;     4'd1: first2 <= 17'd65536; 4'd2: first2 <= 17'd81920;
+      4'd3: first2 <= 17'd86016; 4'd4: first2 <= 17'd87040; 4'd5: first2 <= 17'd87296;
+      4'd6: first2 <= 17'd87360; 4'd7: first2 <= 17'd87376; default: first2 <= 17'd87380;
+    endcase
+    inner2 <= {tv[1:0], tu[1:0]}; level2 <= level; image2 <= image1;
+    line3 <= {image2, first2 + {1'b0, near2}}; place3 <= near_place ^ mix_place; inner3 <= inner2;
+    line4 <= line3; place4 <= place3; inner4 <= inner3; miss4 <= !there;
+    if (clearing) tags[clear_at] <= 20'd0;
+    else if (v3) tags[place3] <= {1'b1, line3};
+    if (reset) begin
+      image <= 2'd0; clearing <= 1'b1; clear_at <= 0;
+    end else begin
+      if (look) image <= final_image ? 2'd0 : image + 2'd1;
+      clear_at <= clear_at + 1'b1;
+      if (&clear_at) clearing <= 1'b0;
+    end
+  end
+
+  // --------------------------------------------------------------- the memory
+  localparam BLOG = 7;                       // room for 32 blocks of 4 beats
+  wire         ask_empty, r_empty, r_pop;
+  wire [18:0]  ask_line;
+  wire [127:0] r_data;
+  wire         filled_block;
+  reg  [5:0]   owed;                         // blocks asked for and not in the cache yet
+  sync_fifo #(.DW(19), .LOG(5)) asks (
+    .clk(clk), .reset(reset), .push(v4 && miss4), .pop(ask_valid && ask_ready), .din(line4),
+    .head(ask_line), .empty(ask_empty), .quiet(), .nearly_full());
+  assign ask_valid = !ask_empty;
+  assign ask_addr  = base + {7'd0, ask_line[18:17], ask_line[16:0], 6'd0};
+  sync_fifo #(.DW(128), .LOG(BLOG)) answers (
+    .clk(clk), .reset(reset), .push(rvalid), .pop(r_pop), .din(rdata),
+    .head(r_data), .empty(r_empty), .quiet(), .nearly_full());
+  always @(posedge clk) begin
+    ev_miss <= !reset && v4 && miss4;
+    hold_miss <= owed >= 6'd26;              // up to 5 more can already be on their way
+    if (reset) owed <= 6'd0;
+    else owed <= owed + {5'd0, v4 && miss4} - {5'd0, filled_block};
+  end
+
+  // -------------------------------------------- lookups, at the front of the queue
+  wire         l_empty, l_quiet, l_pop, l_miss, t_hold;
+  wire [LINES_LOG-1:0] l_place;
+  wire [3:0]   l_inner;
+  sync_fifo #(.DW(1+LINES_LOG+4), .LOG(6), .ROOM(6)) lookups (
+    .clk(clk), .reset(reset), .push(v4), .pop(l_pop), .din({miss4, place4, inner4}),
+    .head({l_miss, l_place, l_inner}), .empty(l_empty), .quiet(l_quiet), .nearly_full(hold_l));
+  reg  [127:0] cache [0:(4<<LINES_LOG)-1];   // a row of a block in each word
+  reg  [1:0]   beat;
+  reg          filled;
+  assign r_pop        = !l_empty && l_miss && !filled && !r_empty;
+  assign filled_block = r_pop && beat == 2'd3;
+  assign l_pop        = !l_empty && (!l_miss || filled) && !t_hold;
+
+  reg          w1, w2, w3;
+  reg  [127:0] row1;
+  reg  [1:0]   x1, seen;
+  reg  [23:0]  texel2;
+  reg  [29:0]  sum3;                         // three of 10 bits
+  wire         final_seen = seen == (count_log[1] ? 2'd3 : {1'b0, count_log[0]});
+  always @(posedge clk) begin
+    if (r_pop) cache[{l_place, beat}] <= r_data;
+    row1 <= cache[{l_place, l_inner[3:2]}]; x1 <= l_inner[1:0];
+    texel2 <= row1[x1*32 +: 24];
+    if (w2) for (i = 0; i < 3; i = i + 1)
+      sum3[i*10 +: 10] <= (seen == 2'd0 ? 10'd0 : sum3[i*10 +: 10]) + {2'd0, texel2[i*8 +: 8]};
+    w1 <= !reset && l_pop; w2 <= !reset && w1; w3 <= !reset && w2 && final_seen;
+    if (reset) begin
+      beat <= 2'd0; filled <= 1'b0; seen <= 2'd0;
+    end else begin
+      if (r_pop) beat <= beat + 2'd1;
+      if (filled_block) filled <= 1'b1; else if (l_pop) filled <= 1'b0;
+      if (w2) seen <= final_seen ? 2'd0 : seen + 2'd1;
+    end
+  end
+  wire [23:0] average = count_log[1] ? {sum3[29:22], sum3[19:12], sum3[9:2]}
+                      : count_log[0] ? {sum3[28:21], sum3[18:11], sum3[8:1]}
+                      : {sum3[27:20], sum3[17:10], sum3[7:0]};
+
+  // ------------------------------------------------- pixels, waiting for theirs
+  wire         f_empty, f_quiet, f_pop, f_fresh, t_empty;
+  wire [23:0]  f_rgb, t_texel;
+  wire [PW-1:0] f_data;
+  sync_fifo #(.DW(1+24+PW), .LOG(6), .ROOM(2)) pixels (
+    .clk(clk), .reset(reset), .push(in_valid && in_ready), .pop(f_pop), .din({in_fresh, in_rgb, in_data}),
+    .head({f_fresh, f_rgb, f_data}), .empty(f_empty), .quiet(f_quiet), .nearly_full(hold_f));
+  sync_fifo #(.DW(24), .LOG(4), .ROOM(5)) texels (
+    .clk(clk), .reset(reset), .push(w3), .pop(f_pop && f_fresh), .din(average),
+    .head(t_texel), .empty(t_empty), .quiet(), .nearly_full(t_hold));
+
+  // multiply, then keep the result within 255
+  reg          p1, p2, fresh1, fresh2;
+  reg  [23:0]  rgb1, tex1, rgb2;
+  reg  [PW-1:0] data1, data2;
+  wire         go2 = !p2 || out_ready;
+  wire         go1 = !p1 || go2;
+  assign f_pop = !f_empty && (!f_fresh || !t_empty) && go1;
+  function [7:0] lit(input [7:0] a, input [7:0] b);
+    reg [15:0] p;
+    begin p = {8'd0, a} * {8'd0, b}; lit = p[15] ? 8'd255 : p[14:7]; end
+  endfunction
+  always @(posedge clk) begin
+    if (go1) begin fresh1 <= f_fresh; rgb1 <= f_rgb; tex1 <= t_texel; data1 <= f_data; end
+    if (go2) begin
+      fresh2 <= fresh1; data2 <= data1;
+      rgb2 <= {lit(rgb1[23:16], tex1[23:16]), lit(rgb1[15:8], tex1[15:8]), lit(rgb1[7:0], tex1[7:0])};
+    end
+    if (reset) begin p1 <= 1'b0; p2 <= 1'b0; end
+    else begin
+      if (go1) p1 <= f_pop;
+      if (go2) p2 <= p1;
+    end
+  end
+  assign out_valid = p2;
+  assign out_fresh = fresh2;
+  assign out_rgb   = rgb2;
+  assign out_data  = data2;
+  assign quiet     = f_quiet && !p1 && !p2;  // every lookup belongs to a pixel in the queue
+endmodule

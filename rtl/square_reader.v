@@ -2,7 +2,7 @@
 // works ahead: while one square is being drawn, the next one's triangles are on
 // their way.
 module square_reader #(
-  parameter SQUARES = 24, parameter SLOG = 8
+  parameter SQUARES = 24, parameter SLOG = 8, parameter SIZE_LOG = 5   // see sorter
 ) (
   input              clk, reset, start,
   input      [31:0]  base,
@@ -17,13 +17,13 @@ module square_reader #(
   output     [4:0]   ask_count,
   input              rec_valid,
   output             rec_ready,
-  input      [255:0] rec,
+  input      [(8<<SIZE_LOG)-1:0] rec,
   // triangles. Every square ends with last, on its own if the square is empty.
   output             out_valid,
   input              out_ready,
   output             out_triangle,     // there is a triangle
   output             out_last,
-  output     [215:0] out_rec
+  output     [(8<<SIZE_LOG)-1:0] out_rec
 );
   localparam S_IDLE = 3'd0, S_LOOK = 3'd1, S_LENGTH = 3'd2, S_ASK = 3'd3, S_LINK = 3'd4;
   localparam [31:0] FINAL = SQUARES - 1;
@@ -37,7 +37,7 @@ module square_reader #(
   assign tab_raddr = square;
   assign tab_we    = state == S_LENGTH;
   assign ask_valid = state == S_ASK && !p_full && !none;
-  assign ask_addr  = base + {5'd0, chunk, 9'd0};
+  assign ask_addr  = base + ({14'd0, chunk} << (SIZE_LOG + 4));
   assign ask_count = more ? 5'd16 : left[4:0];
   wire           asked = state == S_ASK && !p_full && (none || ask_ready);
 
@@ -52,7 +52,7 @@ module square_reader #(
   assign out_triangle = p_count != 0;
   assign out_valid    = !p_empty && (rec_valid || !out_triangle);
   assign out_last     = p_last && (final_rec || !out_triangle);
-  assign out_rec      = rec[215:0];
+  assign out_rec      = rec;
   wire       pass     = out_valid && out_ready;
   assign rec_ready    = !p_empty && out_triangle && out_ready;
   assign p_pop        = pass && (final_rec || !out_triangle);

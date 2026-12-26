@@ -3,10 +3,12 @@
 # make scene   the simulator page's rocks: work table, and pictures in build/pictures
 # make scale   bigger scenes: more pixels, more rocks, finer rocks (takes minutes)
 # make memory  the bigger scenes with outside memory, at four memory speeds (takes minutes)
+# make textures      random triangles again, with textures
+# make texture-scale the bigger scenes with textures (takes minutes)
 # make lint    warnings from Verilator
 # make timing  clock speed on a Lattice ECP5, with Yosys and nextpnr (takes a while)
 RTL    := $(wildcard rtl/*.v)
-SIM    := sim/bench.cpp sim/scene.h sim/golden.h
+SIM    := sim/bench.cpp sim/scene.h sim/golden.h sim/textures.h
 LAYERS ?= 2
 FRAMES ?= 600
 SEED   ?= 1
@@ -18,20 +20,24 @@ BUILD   = verilator --cc --exe --build -j 0 -O3 --x-assign unique --x-initial un
 	--Mdir $(3) -o bench $(RTL) $(CURDIR)/sim/bench.cpp
 
 BUILD_TILED = verilator --cc --exe --build -j 0 -O3 --x-assign unique --x-initial unique $(LINT) --top-module tiled_machine \
-	-GWIDTH=$(1) -GHEIGHT=$(2) -GK=$(LAYERS) -GCHUNKS=$(3) \
-	-CFLAGS "-O2 -std=c++17 -DWIDTH=$(1) -DHEIGHT=$(2) -DLAYERS=$(LAYERS) -DCHUNKS=$(3)" \
+	-GWIDTH=$(1) -GHEIGHT=$(2) -GK=$(LAYERS) -GCHUNKS=$(3) -GTEXTURE=$(5) \
+	-CFLAGS "-O2 -std=c++17 -DWIDTH=$(1) -DHEIGHT=$(2) -DLAYERS=$(LAYERS) -DCHUNKS=$(3) -DTEXTURE=$(5)" \
 	--Mdir $(4) -o bench $(RTL) $(CURDIR)/sim/tiled.cpp
-TILED  := sim/tiled.cpp sim/memory.h sim/scene.h sim/golden.h
+TILED  := sim/tiled.cpp sim/memory.h sim/scene.h sim/golden.h sim/textures.h
 
-.PHONY: all test tiled scene scale memory lint timing clean
-all: test tiled scene
+.PHONY: all test tiled textures texture-scale scene scale memory lint timing clean
+all: test tiled textures scene
 build/small-$(LAYERS)/bench: $(RTL) $(SIM)
 	mkdir -p $(dir $@) && $(call BUILD,64,48,$(dir $@))
 build/full-$(LAYERS)/bench: $(RTL) $(SIM)
 	mkdir -p $(dir $@) && $(call BUILD,360,240,$(dir $@))
 build/tiled-$(LAYERS)/bench: $(RTL) $(TILED)
-	mkdir -p $(dir $@) && $(call BUILD_TILED,200,136,4096,$(dir $@))
+	mkdir -p $(dir $@) && $(call BUILD_TILED,200,136,4096,$(dir $@),0)
 tiled: build/tiled-$(LAYERS)/bench
+	$< random $(FRAMES) $(SEED)
+build/textures-$(LAYERS)/bench: $(RTL) $(TILED)
+	mkdir -p $(dir $@) && $(call BUILD_TILED,200,136,4096,$(dir $@),1)
+textures: build/textures-$(LAYERS)/bench
 	$< random $(FRAMES) $(SEED)
 build/scene.bin: sim/scene.js
 	mkdir -p build && node sim/scene.js $@
@@ -57,19 +63,32 @@ $(SCALES:%=scale-%): scale-%: build/size-1/bench build/size-2/bench build/size-2
 # the same cases with outside memory
 MEMORY := 1-1-4 2.8-1-4 2-2-5 2.8-4-5
 build/memory-1/bench: $(RTL) $(TILED)
-	mkdir -p $(dir $@) && $(call BUILD_TILED,360,240,262144,$(dir $@))
+	mkdir -p $(dir $@) && $(call BUILD_TILED,360,240,262144,$(dir $@),0)
 build/memory-2/bench: $(RTL) $(TILED)
-	mkdir -p $(dir $@) && $(call BUILD_TILED,720,480,262144,$(dir $@))
+	mkdir -p $(dir $@) && $(call BUILD_TILED,720,480,262144,$(dir $@),0)
 build/memory-2.8/bench: $(RTL) $(TILED)
-	mkdir -p $(dir $@) && $(call BUILD_TILED,1008,672,262144,$(dir $@))
+	mkdir -p $(dir $@) && $(call BUILD_TILED,1008,672,262144,$(dir $@),0)
 .PHONY: $(MEMORY:%=memory-%)
 memory: $(MEMORY:%=memory-%)
 $(MEMORY:%=memory-%): memory-%: build/memory-1/bench build/memory-2/bench build/memory-2.8/bench
 	mkdir -p build/pictures-$*
 	node sim/scene.js build/memory-$*.bin $(join --size= --crowd= --levels=,$(subst -, ,$*))
 	build/memory-$(firstword $(subst -, ,$*))/bench scale build/memory-$*.bin build/pictures-$* $(lastword $(subst -, ,$*))
+build/texture-1/bench: $(RTL) $(TILED)
+	mkdir -p $(dir $@) && $(call BUILD_TILED,360,240,262144,$(dir $@),1)
+build/texture-2/bench: $(RTL) $(TILED)
+	mkdir -p $(dir $@) && $(call BUILD_TILED,720,480,262144,$(dir $@),1)
+build/texture-2.8/bench: $(RTL) $(TILED)
+	mkdir -p $(dir $@) && $(call BUILD_TILED,1008,672,262144,$(dir $@),1)
+.PHONY: $(MEMORY:%=texture-%)
+texture-scale: $(MEMORY:%=texture-%)
+$(MEMORY:%=texture-%): texture-%: build/texture-1/bench build/texture-2/bench build/texture-2.8/bench
+	mkdir -p build/pictures-texture-$*
+	node sim/scene.js build/texture-$*.bin --uv $(join --size= --crowd= --levels=,$(subst -, ,$*))
+	build/texture-$(firstword $(subst -, ,$*))/bench scale build/texture-$*.bin build/pictures-texture-$* $(lastword $(subst -, ,$*))
 lint:
 	verilator --lint-only $(LINT) --top-module tiled_machine $(RTL)
+	verilator --lint-only $(LINT) --top-module tiled_machine -GTEXTURE=1 $(RTL)
 timing:
 	mkdir -p build
 	yosys -q -p "read_verilog $(RTL) syn/$(TOP).v; synth_ecp5 -abc9 -top $(TOP) -json build/$(TOP).json"

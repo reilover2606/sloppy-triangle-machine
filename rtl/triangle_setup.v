@@ -20,6 +20,8 @@ module triangle_setup #(
   input      [47:0]  in_x, in_y,    // {c, b, a}, 16 bits each, signed
   input      [47:0]  in_z,          // {c, b, a}, larger is nearer, never 0
   input      [71:0]  in_rgb,        // {c, b, a}
+  input      [47:0]  in_u, in_v,    // {c, b, a}, texels, 4 fraction bits
+  input      [1:0]   rate_log,      // coarser colors read smaller textures
   output             out_valid,
   input              out_ready,
   output     [BW-1:0] out_data,
@@ -27,14 +29,14 @@ module triangle_setup #(
 );
   wire        back_idle, front_valid, front_idle;
   wire [47:0]  fx, fy;
-  wire [119:0] fc;
+  wire [215:0] fc;
   wire [50:0]  fex, fey;
   wire signed [EW-1:0] farea;
   wire [39:0]  fbox;
-  triangle_front #(.EW(EW)) front (
+  triangle_front #(.EW(EW), .CW(216)) front (
     .clk(clk), .reset(reset), .soft_on(soft_on), .budget(budget),
     .x_first(x_first), .x_last(x_last), .y_first(y_first), .y_last(y_last),
-    .in_valid(in_valid), .in_ready(in_ready), .in_x(in_x), .in_y(in_y), .in_corners({in_z, in_rgb}),
+    .in_valid(in_valid), .in_ready(in_ready), .in_x(in_x), .in_y(in_y), .in_corners({in_v, in_u, in_z, in_rgb}),
     .out_valid(front_valid), .out_ready(back_idle), .out_x(fx), .out_y(fy), .out_corners(fc),
     .out_ex(fex), .out_ey(fey), .out_area(farea), .out_box(fbox), .idle(front_idle));
 
@@ -46,7 +48,7 @@ module triangle_setup #(
   assign idle      = back_idle && front_idle;
 
   reg [47:0]  x, y;
-  reg [119:0] corners;
+  reg [215:0] corners;
   reg [50:0]  ex, ey;
   reg signed [EW-1:0] area;
   reg [39:0]  box;
@@ -115,12 +117,45 @@ module triangle_setup #(
     end
   endgenerate
 
+  // How far to shrink the texture: half the difference between the bit lengths of
+  // the triangle's area in texels and in pixels. This is ready long before the
+  // dividers are.
+  function [5:0] length(input [35:0] value);
+    integer i;
+    begin
+      length = 6'd0;
+      for (i = 0; i < 36; i = i + 1) if (value[i]) length = i[5:0] + 6'd1;
+    end
+  endfunction
+  function signed [16:0] apart(input [15:0] a, input [15:0] b);
+    apart = $signed({1'b0, a}) - $signed({1'b0, b});
+  endfunction
+  wire [47:0] u = corners[167:120], v = corners[215:168];
+  reg signed [16:0] ub, uc, vb, vc;
+  reg signed [33:0] tp, tq, twice;
+  reg        [35:0] texels;
+  reg        [5:0]  t_length, p_length;
+  reg signed [6:0]  shrink;
+  reg        [3:0]  level;
+  wire       [5:0]  wanted = (shrink < 0 ? 6'd0 : {1'b0, shrink[5:1]}) + {4'd0, rate_log};
+  always @(posedge clk) begin
+    ub <= apart(u[31:16], u[15:0]); uc <= apart(u[47:32], u[15:0]);
+    vb <= apart(v[31:16], v[15:0]); vc <= apart(v[47:32], v[15:0]);
+    tp <= ub*vc; tq <= vb*uc;
+    twice <= tp - tq;
+    texels <= twice < 0 ? -{{2{twice[33]}}, twice} : {2'd0, twice};
+    t_length <= length(texels); p_length <= length(area);
+    shrink <= $signed({1'b0, t_length}) - $signed({1'b0, p_length});
+    level <= wanted > 6'd8 ? 4'd8 : wanted[3:0];
+  end
+
   // from here on, pixels are counted from the first one being drawn
   reg [39:0] near_box;
   always @(posedge clk)
     near_box <= {box[39:30] - x_first, box[29:20] - x_first, box[19:10] - y_first, box[9:0] - y_first};
   assign out_data = {near_box, e_flat, bias_flat, dex_flat, dey_flat,
-                     area, recip, band_flat, rband_flat, corners};
+                     area, recip, band_flat, rband_flat, level, corners};
+
 
   always @(posedge clk) begin
     if (back_idle) begin
