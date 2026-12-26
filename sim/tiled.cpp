@@ -1,0 +1,190 @@
+// Test bench for the machine with outside memory. The picture ends up in the
+// memory model, and every pixel and count must match the answer key.
+//   tiled random [frames] [seed]          random triangles, with memory that stalls at random
+//   tiled scale FILE OUTDIR LEVELS        a scene, at four budgets and four memory speeds
+#include <random>
+#include <sys/mman.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include "Vtiled_machine.h"
+#include "memory.h"
+#include "scene.h"
+#include "verilated.h"
+
+static Vtiled_machine* m;
+static Memory<Vtiled_machine>* ram;
+static void tick() {
+  m->clk = 0; m->eval();
+  ram->before(m);
+  m->clk = 1; m->eval();
+  if (!ram->problem.empty()) die("memory port: " + ram->problem);
+}
+static void settle(const Config& c) {
+  m->budget = c.budget; m->use_lod = c.lod; m->use_coarse = c.coarse; m->use_soft = c.soft; m->shade_clocks = c.shade_clocks;
+}
+// the picture, then sorted triangles, then the lists the draws point to
+static const uint32_t PICTURE = 0x1000, SORT = 0x800000, LISTS = SORT + CHUNKS * 512u;
+static void put(uint32_t a, const Tri& t) {
+  uint8_t* p = ram->at(a);
+  memset(p, 0, 32);
+  for (int i = 0; i < 3; i++) {
+    const int16_t x = t.x[i], y = t.y[i]; const uint16_t z = t.z[i];
+    memcpy(p + 2 * i, &x, 2); memcpy(p + 6 + 2 * i, &y, 2); memcpy(p + 21 + 2 * i, &z, 2);
+    for (int k = 0; k < 3; k++) p[12 + 3 * i + k] = t.c[i][2 - k];
+  }
+}
+static void draw(uint32_t a, uint32_t count) {
+  m->draw_addr = a; m->draw_count = count; m->draw_valid = 1; m->clk = 0; m->eval();
+  for (int i = 0; !m->draw_ready; i++) { if (i > 200000000) die("machine stopped taking draws"); tick(); m->clk = 0; m->eval(); }
+  tick(); m->draw_valid = 0;
+}
+static std::vector<Pixel> finish(uint64_t limit) {
+  m->end_frame = 1; tick(); m->end_frame = 0;
+  for (uint64_t i = 0; !m->frame_done; i++) { if (i > limit) die("frame never finished"); tick(); }
+  if (ram->writing()) die("frame_done came before the last write");
+  if (m->out_of_room) die("sorted triangles didn't fit");
+  std::vector<Pixel> out(WIDTH * HEIGHT);
+  for (int y = 0; y < HEIGHT; y++) for (int x = 0; x < WIDTH; x++) {
+    const uint8_t* p = ram->at(PICTURE + (y * ((WIDTH + 63) / 64 * 64) + x) * 4);
+    out[y * WIDTH + x] = {p[2], p[1], p[0], p[3]};
+  }
+  return out;
+}
+static std::vector<Pixel> check(const std::vector<Pixel>& a, const Golden& g, const Config& c, const std::string& name) {
+  const auto b = g.finish();
+  for (size_t i = 0; i < a.size(); i++) {
+    Pixel want = b[i]; want.back = std::min<int>(want.back, 255);
+    if (!(a[i] == want)) die(name + ": wrong pixel at " + std::to_string(i % WIDTH) + "," + std::to_string(i / WIDTH) + ": circuit " +
+      std::to_string(a[i].r) + " " + std::to_string(a[i].g) + " " + std::to_string(a[i].b) + " " + std::to_string(a[i].back) + ", answer key " +
+      std::to_string(want.r) + " " + std::to_string(want.g) + " " + std::to_string(want.b) + " " + std::to_string(want.back));
+  }
+  const uint32_t hw[7] = {m->n_triangles, m->n_tiles, m->n_ztests, m->n_colors, m->n_solid, m->n_layers, m->n_merged};
+  const uint32_t sw[7] = {g.n.triangles, g.n.tiles, g.n.ztests, g.n.colors, g.n.solid, g.n.layers, g.n.merged};
+  static const char* what[7] = {"triangles", "tiles", "depth tests", "colors", "solid writes", "layers", "merged layers"};
+  for (int i = 0; i < 7; i++) if (hw[i] != sw[i])
+    die(name + ": " + what[i] + " is " + std::to_string(hw[i]) + ", answer key says " + std::to_string(sw[i]));
+  if (m->n_clocks < uint64_t(g.n.colors) * c.shade_clocks) die(name + ": colors took too few clocks");
+  return b;
+}
+static void power_on(size_t lists, Speed s) {
+  ram = new Memory<Vtiled_machine>(LISTS + lists, s);
+  m = new Vtiled_machine;
+  m->sort_base = SORT; m->picture_base = PICTURE; m->shade_clocks = 1; m->draw_valid = 0; m->end_frame = 0;
+  m->reset = 1; for (int i = 0; i < 4; i++) tick();
+  m->reset = 0;
+}
+
+static int run_random(int frames, unsigned seed) {
+  std::mt19937 rng(seed);
+  auto R = [&](int lo, int hi) { return lo + int(rng() % unsigned(hi - lo + 1)); };
+  power_on(1 << 20, {"", 20, 5, 1});
+  uint64_t triangles = 0, copies = 0, longest = 0;
+  for (int f = 0; f < frames; f++) {
+    Config c;
+    static const int budgets[] = {0, 4, 8, 15, 16, 17, 32, 47, 48, 64, 127};
+    c.budget = budgets[R(0, 10)]; c.coarse = R(0, 1); c.soft = R(0, 1); c.shade_clocks = R(0, 3) ? 1 : R(1, 9);
+    ram->speed = {"", R(1, 60), R(0, 10), R(0, 2) ? R(1, 4) : R(5, 12)}; ram->chaos = R(0, 1);
+    settle(c);
+    for (int i = R(0, 5); i > 0; i--) tick();
+    while (!m->ready_for_frame) tick();
+    Golden g(WIDTH, HEIGHT, LAYERS);
+    // a few big, many small, a long list in one place, or nothing at all
+    const int style = f % 5, n = style == 0 ? R(0, 40) : style == 4 ? R(0, 1) : R(100, 900);
+    const int hx = R(0, WIDTH * 16), hy = R(0, HEIGHT * 16);
+    uint32_t at = LISTS + 32 * R(0, 31);
+    for (int left = n; left > 0;) {
+      const int count = std::min(left, R(1, 70));
+      for (int i = 0; i < count; i++) {
+        Tri t;
+        const int cx = style == 2 ? hx + R(-300, 300) : R(-200, WIDTH * 16 + 200), cy = style == 2 ? hy + R(-300, 300) : R(-200, HEIGHT * 16 + 200);
+        const int r = style == 0 ? 16000 : style == 1 ? 1200 : style == 2 ? 120 : 300;
+        for (int k = 0; k < 3; k++) {
+          t.x[k] = cx + R(-r, r); t.y[k] = cy + R(-r, r); t.z[k] = R(1, 65535);
+          if (style == 3) { t.x[k] = t.x[k] / 1024 * 1024 + 8 * R(-1, 1); }      // along the squares' borders
+          for (int q = 0; q < 3; q++) t.c[k][q] = R(0, 255);
+        }
+        if (R(0, 4) && int64_t(t.x[1] - t.x[0]) * (t.y[2] - t.y[0]) - int64_t(t.y[1] - t.y[0]) * (t.x[2] - t.x[0]) < 0) {
+          std::swap(t.x[1], t.x[2]); std::swap(t.y[1], t.y[2]); }
+        put(at + 32 * i, t); g.draw(t, c);
+      }
+      draw(at, count);
+      at += 32 * (count + R(0, 20)); left -= count;
+    }
+    check(finish(5000000), g, c, "frame " + std::to_string(f) + " (seed " + std::to_string(seed) + ")");
+    triangles += g.n.triangles; copies += m->n_copies; longest = std::max<uint64_t>(longest, n);
+  }
+  printf("PASSED: %d frames, %llu triangles, %llu sorted copies\n", frames, (unsigned long long)triangles, (unsigned long long)copies);
+  return 0;
+}
+
+static int run_scale(const char* file, const std::string& dir, int levels) {
+  const Scene scene(file, levels);
+  const auto& [W, H, back, objs, ref] = scene;
+  if (W != WIDTH || H != HEIGHT) die("scene and machine sizes differ");
+  // At 100 MHz: a Kria-like port to itself; a quarter of it; an eighth.
+  static const Speed speeds[] = {{"ideal", 1, 0, 1}, {"board", 25, 5, 1}, {"1/4", 40, 5, 4}, {"1/8", 60, 5, 8}};
+  struct Row { const char* name; Config c; int shade; };
+  std::vector<Row> rows;
+  for (int shade : {1, 60}) for (int k = 0; k < 4; k++) {
+    Config c; c.budget = k == 0 ? 0 : k == 1 ? 16 : 64; c.lod = k > 0 && k != 2; c.coarse = k >= 2; c.shade_clocks = shade;
+    static const char* names[] = {"exact", "lod_1px", "coarse_4px", "both_4px"};
+    rows.push_back({names[k], c, shade});
+  }
+  struct Result { bool ok; uint32_t clocks, sort, copies, triangles; uint64_t beats; double err; };
+  const size_t S = 4, total = rows.size() * S;
+  auto* res = static_cast<Result*>(mmap(nullptr, sizeof(Result) * total, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0));
+  if (res == MAP_FAILED) die("out of memory");
+  const long cpus = std::max(1L, sysconf(_SC_NPROCESSORS_ONLN));
+  long running = 0;
+  fflush(stdout);
+  for (size_t j = 0; j < total; j++, running++) {
+    if (running == cpus) { wait(nullptr); running--; }
+    const pid_t pid = fork();
+    if (pid < 0) die("cannot start a process");
+    if (pid) continue;
+    const Row& r = rows[j / S]; Result& q = res[j];
+    size_t count = 0;
+    for (auto& o : objs) count += o.level[right_level(r.c, o)].size() / 18;
+    power_on((count + 16) * 32, speeds[j % S]);
+    settle(r.c);
+    Golden g(W, H, LAYERS);
+    // the lists are written beforehand; the clocks start with the first draw
+    std::vector<std::pair<uint32_t, uint32_t>> draws;
+    uint32_t at = LISTS;
+    for (auto& o : objs) {
+      const auto& l = o.level[ask_level(m, tick, r.c, o)];
+      draws.push_back({at, uint32_t(l.size() / 18)});
+      for (size_t i = 0; i < l.size(); i += 18, at += 32) { const Tri t = quantize(&l[i], 1); put(at, t); g.draw(t, r.c); }
+    }
+    while (!m->ready_for_frame) tick();
+    for (auto& d : draws) draw(d.first, d.second);
+    const auto px = check(finish(4000000000), g, r.c, r.name);
+    const auto img = compose(px, back, W, 1);
+    if (j % S == 0 && r.shade == 1) save(dir + "/" + r.name + ".ppm", img, W, H);
+    q = {true, m->n_clocks, m->n_sort_clocks, m->n_copies, m->n_triangles, ram->read_beats + ram->write_beats, picture_error(img, ref)};
+    fflush(stdout); _exit(0);
+  }
+  while (wait(nullptr) > 0) {}
+  printf("%dx%d, %zu rocks\n", W, H, objs.size());
+  printf("%-10s %5s %9s %9s %7s %8s", "setting", "color", "triangles", "copies", "MB", "error");
+  for (auto& s : speeds) printf(" | %-8s %4s %4s", s.name, "", "sort");
+  printf("\n");
+  for (size_t i = 0; i < rows.size(); i++) {
+    const Result* q = res + i * S; const Result* e = res + i / 4 * 4 * S;
+    for (size_t s = 0; s < S; s++) if (!q[s].ok) die(std::string(rows[i].name) + " did not finish");
+    printf("%-10s %5d %9u %9u %7.2f %7.2f%%", rows[i].name, rows[i].shade, q->triangles, q->copies, q->beats * 16 / 1e6, q->err);
+    for (size_t s = 0; s < S; s++) printf(" | %8u %3.0f%% %3.0f%%", q[s].clocks, 100. * q[s].clocks / e[s].clocks, 100. * q[s].sort / q[s].clocks);
+    printf("\n");
+  }
+  printf("PASSED: all %zu runs match the answer key, pixel for pixel\n", total);
+  return 0;
+}
+
+int main(int argc, char** argv) {
+  Verilated::commandArgs(argc, argv);
+  const std::string mode = argc > 1 ? argv[1] : "random";
+  if (mode == "scale" && argc == 5) return run_scale(argv[2], argv[3], atoi(argv[4]));
+  if (mode == "random") return run_random(argc > 2 ? atoi(argv[2]) : 100, argc > 3 ? strtoul(argv[3], nullptr, 10) : 1);
+  printf("usage: tiled random [frames] [seed] | tiled scale FILE OUTDIR LEVELS\n");
+  return 2;
+}

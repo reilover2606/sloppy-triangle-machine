@@ -1,0 +1,226 @@
+// The sloppy triangle machine with outside memory: any picture up to 1024x1024
+// with the same small memory on the chip.
+//
+//   list in memory -> record_reader -> sorter -> a list per 64x64 square in memory
+//   lists -> record_reader -> square_reader -> sloppy_machine (one square)
+//         -> pixel_writer -> picture in memory
+//
+// Depth and see-through layers never leave the chip; only triangles and finished
+// pixels do.
+//
+// How to use it: put triangles in memory, 32 bytes each: x and y of the corners
+// (three of 16 bits, a first), then the colors (blue of a first, 9 bytes), then
+// the depths (three of 16 bits, a first), then zeros. Hand over draws while
+// ready_for_frame is high, then raise end_frame for one clock. frame_done is high
+// for one clock once the whole picture is in memory. Settings and addresses must
+// not change in between.
+module tiled_machine #(
+  parameter WIDTH  = 360,    // both must be multiples of 8, at most 1024
+  parameter HEIGHT = 240,
+  parameter K      = 2,      // see-through layers kept per pixel
+  parameter CHUNKS = 65536   // memory for sorted triangles, in 512-byte chunks, at most 2^18
+) (
+  input              clk, reset,
+  // settings: see sloppy_machine
+  input      [6:0]   budget,
+  input              use_lod, use_coarse, use_soft,
+  input      [7:0]   shade_clocks,
+  input      [15:0]  obj_err0, obj_err1, obj_err2,
+  input      [15:0]  obj_focal_scale,
+  input      [19:0]  obj_distance,
+  output     [1:0]   obj_level,
+  // where things go in memory, multiples of 4096
+  input      [31:0]  sort_base,        // CHUNKS * 512 bytes
+  input      [31:0]  picture_base,     // whole 64x64 squares, 4 bytes per pixel
+  // draws
+  input              draw_valid,
+  output             draw_ready,
+  input      [31:0]  draw_addr,        // a multiple of 32
+  input      [23:0]  draw_count,
+  input              end_frame,
+  output             ready_for_frame,
+  output reg         frame_done,
+  output             out_of_room,      // sorted triangles didn't fit; some are missing
+  // AXI4 memory port, 128 bits. Bursts are INCR, 16 bytes a beat, one ID.
+  output             arvalid,
+  input              arready,
+  output     [31:0]  araddr,
+  output     [7:0]   arlen,
+  input              rvalid,
+  output             rready,
+  input      [127:0] rdata,
+  output             awvalid,
+  input              awready,
+  output     [31:0]  awaddr,
+  output     [7:0]   awlen,
+  output             wvalid,
+  input              wready,
+  output     [127:0] wdata,
+  output             wlast,
+  input              bvalid,
+  output             bready,
+  // counts since the frame began
+  output reg [31:0]  n_triangles, n_copies, n_tiles, n_ztests, n_colors,
+                     n_solid, n_layers, n_merged, n_sort_clocks, n_clocks
+);
+  localparam COLS = (WIDTH + 63) / 64, ROWS = (HEIGHT + 63) / 64, SLOG = 8;
+  localparam [31:0] XLAST = WIDTH - 1, YLAST = HEIGHT - 1, CLAST = COLS - 1, RLAST = ROWS - 1;
+
+  // emptying the table after reset, sorting, waiting for the last writes, drawing
+  localparam S_CLEAR = 2'd0, S_SORT = 2'd1, S_SETTLE = 2'd2, S_DRAW = 2'd3;
+  reg [1:0] state;
+  reg       ending;                    // no more draws are coming
+  assign ready_for_frame = state == S_SORT && !ending;
+  wire      sorting = state == S_SORT;
+
+  reg soft_on;
+  always @(posedge clk) soft_on <= use_soft && budget != 0;
+
+  // ------------------------------------------------------------ memory, shared
+  // Sorting and drawing take turns, so the two halves of the port need no referee.
+  wire         l_ask, q_ask, ask_ready, rec_valid, s_ready, q_ready, r_quiet;
+  wire [31:0]  l_addr, q_addr;
+  wire [4:0]   l_count, q_count;
+  wire [255:0] rec;
+  record_reader reader (
+    .clk(clk), .reset(reset), .ask_valid(sorting ? l_ask : q_ask), .ask_ready(ask_ready),
+    .ask_addr(sorting ? l_addr : q_addr), .ask_count(sorting ? l_count : q_count),
+    .rec_valid(rec_valid), .rec_ready(sorting ? s_ready : q_ready), .rec(rec), .quiet(r_quiet),
+    .arvalid(arvalid), .arready(arready), .araddr(araddr), .arlen(arlen),
+    .rvalid(rvalid), .rready(rready), .rdata(rdata));
+
+  wire         s_apush, s_dpush, s_last, p_apush, p_dpush, p_last, w_hold, w_quiet;
+  wire [31:0]  s_addr, p_addr;
+  wire [127:0] s_data, p_data;
+  burst_writer writer (
+    .clk(clk), .reset(reset),
+    .addr_push(s_apush || p_apush), .addr(s_apush ? s_addr : p_addr), .len(s_apush ? 8'd1 : 8'd15),
+    .data_push(s_dpush || p_dpush), .data(s_dpush ? s_data : p_data), .data_last(s_dpush ? s_last : p_last),
+    .hold(w_hold), .quiet(w_quiet),
+    .awvalid(awvalid), .awready(awready), .awaddr(awaddr), .awlen(awlen),
+    .wvalid(wvalid), .wready(wready), .wdata(wdata), .wlast(wlast), .bvalid(bvalid), .bready(bready));
+
+  // --------------------------------------------------------------------- sort
+  wire l_idle, s_idle, draw_ok;
+  assign draw_ready = ready_for_frame && draw_ok;
+  list_reader lists (
+    .clk(clk), .reset(reset), .draw_valid(draw_valid && ready_for_frame), .draw_ready(draw_ok),
+    .draw_addr(draw_addr), .draw_count(draw_count),
+    .ask_valid(l_ask), .ask_ready(sorting && ask_ready), .ask_addr(l_addr), .ask_count(l_count), .idle(l_idle));
+
+  reg         t_start;
+  reg  [SLOG-1:0] clear_at;
+  reg  [39:0] tab_q;
+  reg  [39:0] table_mem [0:(1<<SLOG)-1];
+  wire [SLOG-1:0] s_raddr, s_waddr, q_raddr;
+  wire        s_we, q_we, ev_copy;
+  wire [39:0] s_d;
+  wire [SLOG-1:0] tab_raddr = sorting ? s_raddr : q_raddr;
+  always @(posedge clk) begin
+    tab_q <= table_mem[tab_raddr];
+    if (state == S_CLEAR || s_we || q_we)
+      table_mem[state == S_CLEAR ? clear_at : s_we ? s_waddr : q_raddr] <= s_we ? s_d : 40'd0;
+  end
+  sorter #(.COLS(COLS), .ROWS(ROWS), .SLOG(SLOG), .CHUNKS(CHUNKS)) sort (
+    .clk(clk), .reset(reset), .start(t_start), .soft_on(soft_on), .budget(budget),
+    .x_last(XLAST[9:0]), .y_last(YLAST[9:0]), .base(sort_base),
+    .rec_valid(rec_valid && sorting), .rec_ready(s_ready), .rec(rec), .idle(s_idle),
+    .out_of_room(out_of_room), .ev_copy(ev_copy),
+    .tab_raddr(s_raddr), .tab_q(tab_q), .tab_we(s_we), .tab_waddr(s_waddr), .tab_d(s_d),
+    .addr_push(s_apush), .addr(s_addr), .data_push(s_dpush), .data(s_data), .data_last(s_last), .hold(w_hold));
+
+  // --------------------------------------------------------------------- draw
+  reg          q_start;
+  wire         q_valid, q_take, q_tri, q_last;
+  wire [215:0] q_rec;
+  square_reader #(.SQUARES(COLS*ROWS), .SLOG(SLOG)) squares (
+    .clk(clk), .reset(reset), .start(q_start), .base(sort_base),
+    .tab_raddr(q_raddr), .tab_q(tab_q), .tab_we(q_we),
+    .ask_valid(q_ask), .ask_ready(!sorting && ask_ready), .ask_addr(q_addr), .ask_count(q_count),
+    .rec_valid(rec_valid && !sorting), .rec_ready(q_ready), .rec(rec),
+    .out_valid(q_valid), .out_ready(q_take), .out_triangle(q_tri), .out_last(q_last), .out_rec(q_rec));
+
+  // the square being drawn
+  reg  [3:0]  col, row;
+  wire [9:0]  x_far = {col, 6'd63}, y_far = {row, 6'd63};
+  wire        m_ready, m_tri_ready, m_done, m_valid;
+  wire [19:0] m_addr;
+  wire [23:0] m_rgb;
+  wire [8:0]  m_back;
+  wire [31:0] m_tiles, m_ztests, m_colors, m_solid, m_layers, m_merged;
+  assign q_take = q_tri ? m_tri_ready : m_ready;
+  sloppy_machine #(.WIDTH(64), .HEIGHT(64), .K(K)) machine (
+    .clk(clk), .reset(reset), .budget(budget), .use_lod(use_lod), .use_coarse(use_coarse), .use_soft(use_soft),
+    .shade_clocks(shade_clocks), .obj_err0(obj_err0), .obj_err1(obj_err1), .obj_err2(obj_err2),
+    .obj_focal_scale(obj_focal_scale), .obj_distance(obj_distance), .obj_level(obj_level),
+    .x_first({col, 6'd0}), .x_last(x_far > XLAST[9:0] ? XLAST[9:0] : x_far),
+    .y_first({row, 6'd0}), .y_last(y_far > YLAST[9:0] ? YLAST[9:0] : y_far),
+    .tri_valid(q_valid && q_tri), .tri_ready(m_tri_ready),
+    .tri_x(q_rec[47:0]), .tri_y(q_rec[95:48]), .tri_rgb(q_rec[167:96]), .tri_z(q_rec[215:168]),
+    .end_frame(q_valid && q_take && q_last), .ready_for_frame(m_ready),
+    .pix_hold(w_hold), .pix_valid(m_valid), .pix_addr(m_addr), .pix_rgb(m_rgb), .pix_back(m_back),
+    .frame_done(m_done), .n_triangles(), .n_tiles(m_tiles), .n_ztests(m_ztests), .n_colors(m_colors),
+    .n_solid(m_solid), .n_layers(m_layers), .n_merged(m_merged), .n_clocks());
+
+  wire p_idle;
+  pixel_writer #(.COLS(COLS)) pixels (
+    .clk(clk), .reset(reset), .base(picture_base), .col(col), .row(row),
+    .pix_valid(m_valid), .pix_addr(m_addr[11:0]), .pix_rgb(m_rgb), .pix_back(m_back), .idle(p_idle),
+    .addr_push(p_apush), .addr(p_addr), .data_push(p_dpush), .data(p_data), .data_last(p_last));
+
+  // ------------------------------------------------------------ taking turns
+  reg  drawn;                          // every square is done; its last pixels may not be
+  reg  fresh_frame, sort_done, all_done;
+  wire take_rec = sorting && rec_valid && s_ready;
+  wire begins   = fresh_frame && ((draw_valid && draw_ready) || (end_frame && ready_for_frame));
+  always @(posedge clk) begin
+    t_start <= 1'b0; q_start <= 1'b0; frame_done <= 1'b0;
+    sort_done <= sorting && ending && l_idle && r_quiet && s_idle;
+    all_done  <= drawn && p_idle && w_quiet;
+    if (reset) begin
+      state <= S_CLEAR; clear_at <= 0; ending <= 1'b0; drawn <= 1'b0; fresh_frame <= 1'b1;
+      sort_done <= 1'b0; all_done <= 1'b0; col <= 4'd0; row <= 4'd0;
+    end else case (state)
+      S_CLEAR: begin
+        clear_at <= clear_at + 1'b1;
+        if (&clear_at) begin state <= S_SORT; t_start <= 1'b1; end
+      end
+      S_SORT: begin
+        if (end_frame && ready_for_frame) ending <= 1'b1;
+        if (begins) fresh_frame <= 1'b0;
+        if (sort_done) state <= S_SETTLE;
+      end
+      S_SETTLE: if (w_quiet) begin
+        state <= S_DRAW; q_start <= 1'b1; col <= 4'd0; row <= 4'd0; drawn <= 1'b0;
+      end
+      default: begin
+        if (m_done) begin
+          col <= col == CLAST[3:0] ? 4'd0 : col + 4'd1;
+          if (col == CLAST[3:0]) begin
+            row <= row + 4'd1;
+            if (row == RLAST[3:0]) drawn <= 1'b1;
+          end
+        end
+        if (all_done) begin
+          state <= S_SORT; t_start <= 1'b1; frame_done <= 1'b1;
+          ending <= 1'b0; drawn <= 1'b0; all_done <= 1'b0; fresh_frame <= 1'b1;
+        end
+      end
+    endcase
+  end
+
+  always @(posedge clk)
+    if (reset || begins) begin
+      n_triangles <= 0; n_copies <= 0; n_tiles <= 0; n_ztests <= 0; n_colors <= 0;
+      n_solid <= 0; n_layers <= 0; n_merged <= 0; n_sort_clocks <= 0; n_clocks <= 0;
+    end else if (!fresh_frame) begin
+      n_triangles <= n_triangles + {31'd0, take_rec};
+      n_copies    <= n_copies    + {31'd0, ev_copy};
+      n_clocks    <= n_clocks    + 32'd1;
+      if (state != S_DRAW) n_sort_clocks <= n_sort_clocks + 32'd1;
+      if (m_done) begin
+        n_tiles  <= n_tiles  + m_tiles;  n_ztests <= n_ztests + m_ztests; n_colors <= n_colors + m_colors;
+        n_solid  <= n_solid  + m_solid;  n_layers <= n_layers + m_layers; n_merged <= n_merged + m_merged;
+      end
+    end
+endmodule

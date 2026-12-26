@@ -22,6 +22,9 @@ module sloppy_machine #(
   input      [15:0]  obj_focal_scale,
   input      [19:0]  obj_distance,
   output     [1:0]   obj_level,
+  // The part of the picture this machine draws. Use 0, WIDTH-1, 0 and HEIGHT-1 for
+  // all of it. x_first and y_first are multiples of 8.
+  input      [9:0]   x_first, x_last, y_first, y_last,
   // triangles
   input              tri_valid,
   output             tri_ready,
@@ -30,6 +33,7 @@ module sloppy_machine #(
   input              end_frame,
   output             ready_for_frame,
   // picture
+  input              pix_hold,       // stop soon: up to 16 more pixels may come
   output             pix_valid,
   output     [19:0]  pix_addr,
   output     [23:0]  pix_rgb,
@@ -66,8 +70,9 @@ module sloppy_machine #(
   wire setup_ready, setup_valid, setup_idle, q_full, q_empty, q_quiet, q_pop;
   wire [BW-1:0] setup_data, t;
   assign tri_ready = setup_ready && state == S_DRAW;
-  triangle_setup #(.WIDTH(WIDTH), .HEIGHT(HEIGHT), .EW(EW), .DW(DW), .BW(BW)) setup (
+  triangle_setup #(.EW(EW), .DW(DW), .BW(BW)) setup (
     .clk(clk), .reset(reset), .soft_on(soft_on), .budget(budget),
+    .x_first(x_first), .x_last(x_last), .y_first(y_first), .y_last(y_last),
     .in_valid(tri_valid && state == S_DRAW), .in_ready(setup_ready),
     .in_x(tri_x), .in_y(tri_y), .in_z(tri_z), .in_rgb(tri_rgb),
     .out_valid(setup_valid), .out_ready(!q_full), .out_data(setup_data), .idle(setup_idle));
@@ -113,7 +118,7 @@ module sloppy_machine #(
   wire [AW-1:0] s_raddr, s_waddr, s_addr;
   wire scan_start = state == S_FLUSH && setup_idle && q_quiet && pipe_idle;
   scan_out #(.AW(AW), .DEPTH(DEPTH), .K(K), .MEM(MEM)) scan (
-    .clk(clk), .reset(reset), .start(scan_start), .busy(s_busy),
+    .clk(clk), .reset(reset), .start(scan_start), .hold(pix_hold), .busy(s_busy),
     .raddr(s_raddr), .solid_q(solid_q), .layers_q(layers_q),
     .we(s_we), .waddr(s_waddr), .out_valid(pix_valid), .out_addr(s_addr),
     .out_rgb(pix_rgb), .out_back(pix_back), .done(frame_done));

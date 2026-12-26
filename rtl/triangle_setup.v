@@ -1,19 +1,20 @@
 // Turns three corners into everything the pixel stages need.
 //
-// The front half is a pipeline that takes a triangle every clock and drops the
-// ones that face away or touch no pixel centre. The back half works on one of
-// the remaining triangles at a time, because its dividers make one bit per clock.
+// triangle_front takes a triangle every clock and drops the ones that face away
+// or touch no pixel centre. The rest are worked on here one at a time, because
+// the dividers make one bit per clock.
 //
 // Positions are pixels with 4 fraction bits, y down. A triangle faces the viewer
 // when E(a,b,c) > 0. Edge 0 is a-b, edge 1 is b-c, edge 2 is c-a.
 module triangle_setup #(
-  parameter WIDTH = 360, parameter HEIGHT = 240,
   parameter EW = 36, parameter DW = 21,
   parameter BW = 1
 ) (
   input              clk, reset,
   input              soft_on,          // soft edges on
   input      [6:0]   budget,        // pixels, 4 fraction bits
+  // the part of the picture being drawn. x_first and y_first are multiples of 8.
+  input      [9:0]   x_first, x_last, y_first, y_last,
   input              in_valid,
   output             in_ready,
   input      [47:0]  in_x, in_y,    // {c, b, a}, 16 bits each, signed
@@ -24,91 +25,25 @@ module triangle_setup #(
   output     [BW-1:0] out_data,
   output             idle
 );
-  // ---------------------------------------------------------------- front half
-  reg  v0, v1, v2, v3, v4;
-  reg  dead4;                       // facing away, or touching nothing
-  wire back_idle;
-  wire go = !v4 || dead4 || back_idle;
-  assign in_ready = go;
+  wire        back_idle, front_valid, front_idle;
+  wire [47:0]  fx, fy;
+  wire [119:0] fc;
+  wire [50:0]  fex, fey;
+  wire signed [EW-1:0] farea;
+  wire [39:0]  fbox;
+  triangle_front #(.EW(EW)) front (
+    .clk(clk), .reset(reset), .soft_on(soft_on), .budget(budget),
+    .x_first(x_first), .x_last(x_last), .y_first(y_first), .y_last(y_last),
+    .in_valid(in_valid), .in_ready(in_ready), .in_x(in_x), .in_y(in_y), .in_corners({in_z, in_rgb}),
+    .out_valid(front_valid), .out_ready(back_idle), .out_x(fx), .out_y(fy), .out_corners(fc),
+    .out_ex(fex), .out_ey(fey), .out_area(farea), .out_box(fbox), .idle(front_idle));
 
-  // 0: the corners. Everything a later stage needs is carried along.
-  reg [47:0]  fx0, fy0, fx1, fy1, fx2, fy2, fx3, fy3, fx4, fy4;
-  reg [119:0] c0, c1, c2, c3, c4;   // {z, rgb}
-
-  // 1: edge directions, bounding box in 1/16 pixels
-  function signed [15:0] min3(input signed [15:0] a, input signed [15:0] b, input signed [15:0] c);
-    min3 = (a < b) ? ((a < c) ? a : c) : ((b < c) ? b : c);
-  endfunction
-  function signed [15:0] max3(input signed [15:0] a, input signed [15:0] b, input signed [15:0] c);
-    max3 = (a > b) ? ((a > c) ? a : c) : ((b > c) ? b : c);
-  endfunction
-  function signed [16:0] minus(input signed [15:0] a, input signed [15:0] b);
-    minus = a - b;
-  endfunction
-  reg signed [15:0] x_min, x_max, y_min, y_max;
-  reg [50:0] ex1, ey1, ex2, ey2, ex3, ey3, ex4, ey4;   // three of 17 bits
-
-  // 2: the two halves of the area, bounding box in whole pixels
-  reg signed [17:0] grow_lo, grow_hi;                  // soft edges reach further out
-  reg signed [33:0] area_p, area_q;
-  reg signed [17:0] x_lo, x_hi, y_lo, y_hi;
-  wire signed [17:0] pad = soft_on ? $signed({11'd0, budget} + 18'd1) >>> 1 : 18'sd0;
-
-  // 3: area, and the box trimmed to the picture
-  localparam [31:0] XLAST = WIDTH-1, YLAST = HEIGHT-1;
-  localparam signed [17:0] XMAX = XLAST[17:0], YMAX = YLAST[17:0];
-  reg signed [EW-1:0] area3, area4;
-  reg [39:0] box3, box4;                               // {x0, x1, y0, y1}
-  reg        empty3;
-
-  // the two edges that meet at corner a, for the area
-  wire signed [16:0] cax = ex1[34 +: 17];
-  wire signed [16:0] cay = ey1[34 +: 17];
-  wire signed [16:0] abx = ex1[0 +: 17];
-  wire signed [16:0] aby = ey1[0 +: 17];
-  wire signed [17:0] xmin_x = {{2{x_min[15]}}, x_min}, xmax_x = {{2{x_max[15]}}, x_max};
-  wire signed [17:0] ymin_x = {{2{y_min[15]}}, y_min}, ymax_x = {{2{y_max[15]}}, y_max};
-
-  integer n;
-  always @(posedge clk) begin
-    grow_lo <= 18'sd7 - pad; grow_hi <= pad - 18'sd8;
-    if (go) begin
-      fx0 <= in_x; fy0 <= in_y; c0 <= {in_z, in_rgb};
-
-      x_min <= min3(fx0[15:0], fx0[31:16], fx0[47:32]); x_max <= max3(fx0[15:0], fx0[31:16], fx0[47:32]);
-      y_min <= min3(fy0[15:0], fy0[31:16], fy0[47:32]); y_max <= max3(fy0[15:0], fy0[31:16], fy0[47:32]);
-      for (n = 0; n < 3; n = n + 1) begin
-        ex1[n*17 +: 17] <= minus(fx0[((n+1)%3)*16 +: 16], fx0[n*16 +: 16]);
-        ey1[n*17 +: 17] <= minus(fy0[((n+1)%3)*16 +: 16], fy0[n*16 +: 16]);
-      end
-      fx1 <= fx0; fy1 <= fy0; c1 <= c0;
-
-      area_p <= aby*cax; area_q <= abx*cay;
-      x_lo <= (xmin_x + grow_lo) >>> 4; x_hi <= (xmax_x + grow_hi) >>> 4;
-      y_lo <= (ymin_x + grow_lo) >>> 4; y_hi <= (ymax_x + grow_hi) >>> 4;
-      fx2 <= fx1; fy2 <= fy1; c2 <= c1; ex2 <= ex1; ey2 <= ey1;
-
-      area3 <= {{2{area_p[33]}}, area_p} - {{2{area_q[33]}}, area_q};
-      box3  <= {x_lo < 0 ? 10'd0 : x_lo[9:0], x_hi > XMAX ? XMAX[9:0] : x_hi[9:0],
-                y_lo < 0 ? 10'd0 : y_lo[9:0], y_hi > YMAX ? YMAX[9:0] : y_hi[9:0]};
-      empty3 <= x_lo > x_hi || y_lo > y_hi || x_hi < 0 || y_hi < 0 || x_lo > XMAX || y_lo > YMAX;
-      fx3 <= fx2; fy3 <= fy2; c3 <= c2; ex3 <= ex2; ey3 <= ey2;
-
-      dead4 <= area3 <= 0 || empty3;
-      area4 <= area3; box4 <= box3;
-      fx4 <= fx3; fy4 <= fy3; c4 <= c3; ex4 <= ex3; ey4 <= ey3;
-    end
-    if (reset) {v0, v1, v2, v3, v4} <= 5'd0;
-    else if (go) {v0, v1, v2, v3, v4} <= {in_valid, v0, v1, v2, v3};
-  end
-
-  // ----------------------------------------------------------------- back half
   localparam S_IDLE = 4'd0, S_FROM = 4'd1, S_MUL = 4'd2, S_SUB = 4'd3, S_SQRT = 4'd4,
              S_LEN = 4'd5, S_BAND = 4'd6, S_DIV = 4'd7, S_WAIT = 4'd8, S_OUT = 4'd9;
   reg [3:0] state;
   assign back_idle = state == S_IDLE;
   assign out_valid = state == S_OUT;
-  assign idle      = back_idle && !(v0 || v1 || v2 || v3 || v4);
+  assign idle      = back_idle && front_idle;
 
   reg [47:0]  x, y;
   reg [119:0] corners;
@@ -180,16 +115,20 @@ module triangle_setup #(
     end
   endgenerate
 
-  assign out_data = {box, e_flat, bias_flat, dex_flat, dey_flat,
+  // from here on, pixels are counted from the first one being drawn
+  reg [39:0] near_box;
+  always @(posedge clk)
+    near_box <= {box[39:30] - x_first, box[29:20] - x_first, box[19:10] - y_first, box[9:0] - y_first};
+  assign out_data = {near_box, e_flat, bias_flat, dex_flat, dey_flat,
                      area, recip, band_flat, rband_flat, corners};
 
   always @(posedge clk) begin
     if (back_idle) begin
-      x <= fx4; y <= fy4; corners <= c4; ex <= ex4; ey <= ey4; area <= area4; box <= box4;
+      x <= fx; y <= fy; corners <= fc; ex <= fex; ey <= fey; area <= farea; box <= fbox;
     end
     if (reset) state <= S_IDLE;
     else case (state)
-      S_IDLE: if (v4 && !dead4) state <= S_FROM;
+      S_IDLE: if (front_valid) state <= S_FROM;
       S_FROM: state <= S_MUL;
       S_MUL:  state <= S_SUB;
       S_SUB:  state <= soft_on ? S_SQRT : S_WAIT;

@@ -9,11 +9,21 @@ corners -> triangle_setup -> queue -> tile_walker -> pixel_pipe -> memory -> sca
                                      (8x8 testers)
 ```
 
+With outside memory, the same machine draws the picture one 64x64 square at a time:
+
+```
+triangles in memory -> sorter -> a list per square, in memory
+    -> square_reader -> sloppy_machine (one square) -> pixel_writer -> picture in memory
+```
+
 | File in `rtl/` | What it does |
 | --- | --- |
+| `tiled_machine.v` | The machine with outside memory, behind one 128-bit AXI4 port |
+| `list_reader.v`, `sorter.v`, `square_reader.v`, `pixel_writer.v` | Its stages |
+| `record_reader.v`, `burst_writer.v` | The reading and writing halves of the memory port |
 | `sloppy_machine.v` | The whole machine: settings, memory, frame control, counters |
 | `lod_select.v` | Triangle budget: picks an object's simplest version within the budget, without dividing |
-| `triangle_setup.v` | Edge values, bounding box, back-face removal, dividers |
+| `triangle_front.v`, `triangle_setup.v` | Bounding box and back-face removal, then edge values and dividers |
 | `serial_recip.v`, `serial_sqrt.v` | One-bit-per-clock divider and square root |
 | `tile_walker.v`, `tester_grid.v`, `pixel_tester.v` | 64 pixel testers that step through a triangle 8x8 pixels at a time |
 | `pixel_pipe.v` | Depth test, color, coarser shading, soft edges |
@@ -30,6 +40,8 @@ Needs Verilator, a C++17 compiler and Node.js. Tested with Verilator 5.020.
 make test    # random triangles in every mode
 make scene   # the simulator page's rocks, with pictures in build/pictures
 make scale   # bigger scenes, takes minutes
+make tiled   # random triangles with outside memory that stalls at random
+make memory  # bigger scenes at four memory speeds, takes minutes
 make lint
 make timing  # clock speed on a Lattice ECP5; needs Yosys and nextpnr, and is slow
 ```
@@ -89,6 +101,30 @@ Colors take 60 clocks, except in the last column.
 The two savings cover for each other: big triangles leave little to drop but plenty of colors to
 share, and tiny triangles the reverse. The weak case is big triangles with cheap colors, 81%.
 
+### With real memory
+
+The same settings on the machine with outside memory (`make memory`), against the exact picture at
+the same memory speed. "Board" is about what a Kria's memory port gives at 100 MHz: 16 bytes a clock,
+25 clocks away. The last column has an eighth of that, as when memory is shared with much else.
+
+| Picture | Triangles in full | Color takes | Always fast | Board | A quarter | An eighth |
+| --- | --- | --- | --- | --- | --- | --- |
+| 360x240, 51 rocks | 65,280 | 60 clocks | 25% | 25% | 24% | 24% |
+| 1008x672, 51 rocks | 65,280 | 60 clocks | 23% | 23% | 24% | 27% |
+| 720x480, 205 rocks | 1,049,600 | 60 clocks | 23% | 23% | 19% | 17% |
+| 1008x672, 810 rocks | 4,147,200 | 60 clocks | 19% | 18% | 14% | 12% |
+| 360x240, 51 rocks | 65,280 | 1 clock | 30% | 30% | 27% | 27% |
+| 1008x672, 51 rocks | 65,280 | 1 clock | 81% | 81% | 78% | 78% |
+| 720x480, 205 rocks | 1,049,600 | 1 clock | 17% | 17% | 14% | 13% |
+| 1008x672, 810 rocks | 4,147,200 | 1 clock | 11% | 11% | 9% | 8% |
+
+Fewer triangles means less to read, sort and read again: the biggest scene moves 187 MB a frame drawn
+exactly, 64 MB with triangles reduced to 1 px, and 14 MB with both savings at 4 px. Coarser shading
+alone saves no memory traffic here, because every pixel is still written.
+
+Compared with the 1 px triangles of careful software, both savings at 4 px take 23% to 29% of the
+clocks at every memory speed, with 60-clock colors.
+
 ### Two layers are enough
 
 Only soft edges use the see-through layers. When a pixel has one too many, the two closest in
@@ -114,10 +150,12 @@ and its C++ simulator, and measures it with a real shader program.
 - **Clock speed is known only for a different chip.** On a Lattice ECP5, placed and routed at 64x48,
   the machine reaches about 103 MHz. The design before it was split into short steps reached 35 MHz.
   A Kria board needs its own run in Vivado.
-- **Memory fits only small pictures.** 720x480 needs 47 million bits, twice what the Kria chip has. Bigger
-  pictures need outside memory, or drawing the picture a piece at a time. These tests give the
-  machine a memory that is always quick, whatever the size.
-- **No way in or out yet.** It still needs a connection to a processor and to a screen.
+- **On its own, `sloppy_machine` fits only small pictures.** 720x480 needs 47 million bits, twice what
+  the Kria chip has. `tiled_machine` needs 17 of the chip's 144 memory blocks at 1008x672, at the cost
+  of about 20% more clocks.
+- **Textures aren't counted.** A real game's colors read texture memory too. Here a color only takes time.
+- **Not connected to a processor or a screen yet.** Triangles and pictures are in memory where a
+  processor can reach them, but starting a frame still takes a few signals of its own.
 - **Colors are simple.** Each is a blend of the three corner colors, without the page's fine
   rock texture, which makes coarser shading look better than it would on detailed surfaces.
 - **Corners arrive ready to draw.** Moving objects and the camera is software's job. The

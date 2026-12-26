@@ -1,0 +1,96 @@
+// The rocks as the benches use them: reading the file scene.js writes, turning
+// corners into the machine's numbers, and measuring picture error.
+#pragma once
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <string>
+#include <vector>
+#include "golden.h"
+
+[[noreturn]] inline void die(const std::string& s) { printf("FAILED: %s\n", s.c_str()); exit(1); }
+struct Object { std::vector<int> err; int scale, dist; std::vector<std::vector<float>> level; };
+inline Tri quantize(const float* v, int up) {
+  Tri t;
+  for (int i = 0; i < 3; i++, v += 6) {
+    t.x[i] = int(std::lround(v[0] * 16 * up)); t.y[i] = int(std::lround(v[1] * 16 * up));
+    if (up == 1 && (std::abs(t.x[i]) > 32767 || std::abs(t.y[i]) > 32767)) die("corner is too far off screen");
+    t.z[i] = std::min(65535, std::max(1, int(std::lround(v[2] * 65535))));
+    for (int k = 0; k < 3; k++) t.c[i][k] = uint8_t(std::min(255L, std::max(0L, std::lround(v[3 + k]))));
+  }
+  return t;
+}
+inline std::vector<float> compose(const std::vector<Pixel>& p, const std::vector<float>& back, int W, int up) {
+  std::vector<float> o(p.size() * 3);
+  const int w = W * up;
+  for (size_t i = 0; i < p.size(); i++) {
+    const size_t b = ((i / w) / up * W + (i % w) / up) * 3;
+    const uint8_t c[3] = {p[i].r, p[i].g, p[i].b};
+    for (int k = 0; k < 3; k++) o[i * 3 + k] = c[k] + back[b + k] * p[i].back / 256.f;
+  }
+  return o;
+}
+inline void save(const std::string& file, const std::vector<float>& a, int W, int H) {
+  std::ofstream f(file, std::ios::binary);
+  f << "P6\n" << W << " " << H << "\n255\n";
+  for (float v : a) f.put(char(uint8_t(std::min(255.f, std::max(0.f, v)))));
+}
+struct Scene {
+  int W, H;
+  std::vector<float> back;          // the background
+  std::vector<Object> objs;
+  std::vector<float> ref;           // the reference picture
+  Scene(const char* file, int levels) {
+  std::ifstream f(file, std::ios::binary);
+  std::vector<char> raw((std::istreambuf_iterator<char>(f)), {});
+  if (raw.empty()) die("no scene file");
+  const float* p = reinterpret_cast<const float*>(raw.data());
+    W = int(*p++); H = int(*p++);
+    back.assign(p, p + W * H * 3); p += W * H * 3;
+    objs.resize(size_t(*p++));
+  for (auto& o : objs) {
+    o.err.resize(levels - 1); o.level.resize(levels);
+    for (int& e : o.err) e = int(std::ceil(*p++ * 4096));     // round the error up, never down
+    o.scale = int(std::ceil(*p++ * 16)); o.dist = int(*p++ * 4096);
+    for (auto& l : o.level) { const int n = int(*p++); l.assign(p, p + n * 18); p += n * 18; }
+  }
+  // the reference picture: nine samples per pixel, full detail
+  ref.assign(W * H * 3, 0.f);
+  {
+    Golden big(W * 3, H * 3, 1);
+    for (auto& o : objs) for (size_t i = 0; i < o.level.back().size(); i += 18) big.draw(quantize(&o.level.back()[i], 3), Config{});
+    const auto px = compose(big.finish(), back, W, 3);
+    for (int y = 0; y < H * 3; y++) for (int x = 0; x < W * 3; x++) for (int k = 0; k < 3; k++)
+      ref[(y / 3 * W + x / 3) * 3 + k] += px[(y * W * 3 + x) * 3 + k] / 9;
+  }
+  }
+};
+// average difference per color, in percent
+inline double picture_error(const std::vector<float>& a, const std::vector<float>& b) {
+  double err = 0;
+  for (size_t i = 0; i < a.size(); i++) err += std::fabs(a[i] - b[i]);
+  return err / (a.size() * 2.55);
+}
+// The simplest version of an object that stays within the budget.
+inline int right_level(const Config& c, const Object& o) {
+  const int last = int(o.err.size());
+  int want = last;
+  if (c.lod && c.budget) for (int l = last - 1; l >= 0; l--) if (int64_t(o.err[l]) * o.scale <= int64_t(c.budget) * o.dist) want = l;
+  return want;
+}
+// The circuit compares three simpler versions with the full one. With more
+// versions than that, "none of the three" means ask again about the next three.
+template <class M, class Tick> int ask_level(M* m, Tick tick, const Config& c, const Object& o) {
+  const int last = int(o.err.size());
+  int got = last;
+  for (int at = 0; at < last; at += 3) {
+    auto e = [&](int i) { return at + i < last ? o.err[at + i] : 65535; };
+    m->obj_err0 = e(0); m->obj_err1 = e(1); m->obj_err2 = e(2);
+    m->obj_focal_scale = o.scale; m->obj_distance = o.dist;
+    for (int t = 0; t < 3; t++) tick();
+    if (m->obj_level != 3) { got = std::min(last, at + int(m->obj_level)); break; }
+  }
+  if (got != right_level(c, o)) die("wrong level of detail");
+  return got;
+}
