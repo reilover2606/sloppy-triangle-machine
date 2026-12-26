@@ -49,6 +49,16 @@ almost exactly as many cycles:
 With two cores and 8 threads, 2x2 takes 60% of the per-pixel cycles at a 4 px budget in SimX,
 about the same as with one core (61%).
 
+The gains hold at 720x480, four times the pixels (SimX, `scene.js --textured --size=2`):
+
+| Cores x threads | No budget, per pixel | 4 px, per pixel | No budget, 2x2 | 4 px, 2x2 |
+| --- | --- | --- | --- | --- |
+| 1 x 4 | 72.3 million cycles | 94% | 60% | 52%, error 0.33% |
+| 4 x 8 | 10.7 million cycles | 96% | 61% | 55%, error 0.33% |
+
+Vortex draws at most 65,536 visible triangles in one go, so scenes much larger than this have to be
+split up first.
+
 Small pictures gain much less, because their triangles are smaller than a block. At 90x60 with a
 1 px budget, 2x2 saves about 2 to 5% on one core, and with two cores and 8 threads it is 11%
 slower than one color per pixel. Merely moving the shader in memory shifts cycles by 1 to 2%, so

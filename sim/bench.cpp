@@ -2,6 +2,7 @@
 // and the answer key (golden.h), and every pixel and every count must match.
 //   bench random [frames] [seed]   random triangles in every mode
 //   bench scene FILE OUTDIR        the simulator page's rocks, with the work table
+//   bench scale FILE OUTDIR LEVELS a bigger scene, exact, 1-pixel triangles, and at 4 pixels
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -145,7 +146,7 @@ static int run_random(int frames, unsigned seed) {
   return 0;
 }
 
-struct Object { int err[3], scale, dist; std::vector<float> level[4]; };
+struct Object { std::vector<int> err; int scale, dist; std::vector<std::vector<float>> level; };
 static Tri quantize(const float* v, int up) {
   Tri t;
   for (int i = 0; i < 3; i++, v += 6) {
@@ -171,7 +172,24 @@ static void save(const std::string& file, const std::vector<float>& a, int W, in
   f << "P6\n" << W << " " << H << "\n255\n";
   for (float v : a) f.put(char(uint8_t(std::min(255.f, std::max(0.f, v)))));
 }
-static int run_scene(const char* file, const std::string& dir) {
+// The circuit compares three simpler versions with the full one. With more
+// versions than that, "none of the three" means ask again about the next three.
+static int ask_level(const Config& c, const Object& o) {
+  const int last = int(o.err.size());
+  int want = last;
+  if (c.lod && c.budget) for (int l = last - 1; l >= 0; l--) if (int64_t(o.err[l]) * o.scale <= int64_t(c.budget) * o.dist) want = l;
+  int got = last;
+  for (int at = 0; at < last; at += 3) {
+    auto e = [&](int i) { return at + i < last ? o.err[at + i] : 65535; };
+    m->obj_err0 = e(0); m->obj_err1 = e(1); m->obj_err2 = e(2);
+    m->obj_focal_scale = o.scale; m->obj_distance = o.dist;
+    for (int t = 0; t < 3; t++) tick();
+    if (m->obj_level != 3) { got = std::min(last, at + int(m->obj_level)); break; }
+  }
+  if (got != want) die("wrong level of detail");
+  return got;
+}
+static int run_scene(const char* file, const std::string& dir, bool scale, int levels) {
   std::ifstream f(file, std::ios::binary);
   std::vector<char> raw((std::istreambuf_iterator<char>(f)), {});
   if (raw.empty()) die("no scene file");
@@ -181,6 +199,7 @@ static int run_scene(const char* file, const std::string& dir) {
   const std::vector<float> back(p, p + W * H * 3); p += W * H * 3;
   std::vector<Object> objs(size_t(*p++));
   for (auto& o : objs) {
+    o.err.resize(levels - 1); o.level.resize(levels);
     for (int& e : o.err) e = int(std::ceil(*p++ * 4096));     // round the error up, never down
     o.scale = int(std::ceil(*p++ * 16)); o.dist = int(*p++ * 4096);
     for (auto& l : o.level) { const int n = int(*p++); l.assign(p, p + n * 18); p += n * 18; }
@@ -189,7 +208,7 @@ static int run_scene(const char* file, const std::string& dir) {
   std::vector<float> ref(W * H * 3, 0.f);
   {
     Golden big(W * 3, H * 3, 1);
-    for (auto& o : objs) for (size_t i = 0; i < o.level[3].size(); i += 18) big.draw(quantize(&o.level[3][i], 3), Config{});
+    for (auto& o : objs) for (size_t i = 0; i < o.level.back().size(); i += 18) big.draw(quantize(&o.level.back()[i], 3), Config{});
     const auto px = compose(big.finish(), back, W, 3);
     for (int y = 0; y < H * 3; y++) for (int x = 0; x < W * 3; x++) for (int k = 0; k < 3; k++)
       ref[(y / 3 * W + x / 3) * 3 + k] += px[(y * W * 3 + x) * 3 + k] / 9;
@@ -201,7 +220,7 @@ static int run_scene(const char* file, const std::string& dir) {
                                     {"both_1px", "both_2px", "both_4px"}, {"soft_1px", "soft_2px", "soft_4px"}};
   for (int k = 0; k < 4; k++) for (int b = 0; b < 3; b++) {
     Config c; c.budget = 16 << b; c.lod = k == 0 || k == 2; c.coarse = k == 1 || k == 2; c.soft = k == 3;
-    rows.push_back({names[k][b], c});
+    if (!scale || (k < 3 && b == 2) || (k == 0 && b == 0)) rows.push_back({names[k][b], c});
   }
   // Settings are independent, so each gets its own process and its own machine.
   struct Result { bool ok; Counts n; uint32_t clocks[2]; double work, err; };
@@ -214,10 +233,7 @@ static int run_scene(const char* file, const std::string& dir) {
       settle(r.c); wait_ready();
       Golden g(W, H, LAYERS);
       for (auto& o : objs) {
-        m->obj_err0 = o.err[0]; m->obj_err1 = o.err[1]; m->obj_err2 = o.err[2];
-        m->obj_focal_scale = o.scale; m->obj_distance = o.dist; for (int t = 0; t < 3; t++) tick();
-        const int l = m->obj_level;
-        if (l != golden_level(r.c, o.err, o.scale, o.dist)) die("wrong level of detail");
+        const int l = ask_level(r.c, o);
         for (size_t i = 0; i < o.level[l].size(); i += 18) { const Tri t = quantize(&o.level[l][i], 1); send(t); g.draw(t, r.c); }
       }
       const auto px = finish(W * H);
@@ -245,6 +261,20 @@ static int run_scene(const char* file, const std::string& dir) {
     if (!pid) { measure(rows[i], res[i]); fflush(stdout); _exit(0); }
   }
   while (wait(nullptr) > 0) {}
+  if (scale) {
+    // clocks for the whole frame: drawing, then a clock per pixel to read it out
+    printf("%dx%d, %zu rocks\n", W, H, objs.size());
+    for (size_t i = 0; i < rows.size(); i++) {
+      const Result &q = res[i], &e = res[0];
+      if (!q.ok) die(std::string(rows[i].name) + " did not finish");
+      const double fast = q.clocks[0] + double(W * H), slow = q.clocks[1] + double(W * H);
+      printf("%-10s %8u triangles %8u tests %8u colors | work %4.0f%% | error %5.2f%% | %10.0f clocks %4.0f%% | 60-clock colors %10.0f %4.0f%%\n",
+             rows[i].name, q.n.triangles, q.n.ztests, q.n.colors, 100 * q.work / e.work, q.err, fast,
+             100 * fast / (e.clocks[0] + double(W * H)), slow, 100 * slow / (e.clocks[1] + double(W * H)));
+    }
+    printf("PASSED: all %zu settings match the answer key, pixel for pixel\n", rows.size());
+    return 0;
+  }
   printf("%-10s %9s %6s %8s %8s %8s %8s | %5s %6s | %9s %5s | %9s %5s\n", "", "", "", "depth", "", "", "merged", "", "",
          "1-clock", "", "60-clock", "");
   printf("%-10s %9s %6s %8s %8s %8s %8s | %5s %6s | %9s %5s | %9s %5s\n", "setting", "triangles", "tiles", "tests", "colors",
@@ -267,8 +297,9 @@ int main(int argc, char** argv) {
   for (int i = 0; i < 4; i++) tick();
   m->reset = 0; m->eval();
   const std::string mode = argc > 1 ? argv[1] : "random";
-  if (mode == "scene" && argc == 4) return run_scene(argv[2], argv[3]);
+  if (mode == "scene" && argc == 4) return run_scene(argv[2], argv[3], false, 4);
+  if (mode == "scale" && argc == 5) return run_scene(argv[2], argv[3], true, atoi(argv[4]));
   if (mode == "random") return run_random(argc > 2 ? atoi(argv[2]) : 300, argc > 3 ? strtoul(argv[3], nullptr, 10) : 1);
-  printf("usage: bench random [frames] [seed] | bench scene FILE OUTDIR\n");
+  printf("usage: bench random [frames] [seed] | bench scene FILE OUTDIR | bench scale FILE OUTDIR LEVELS\n");
   return 2;
 }
