@@ -1,76 +1,100 @@
-// Reads the finished picture out, one pixel after another, blending any layers
-// front to back over the solid surface, and clears the memory as it goes.
+// Reads the finished picture out, one pixel per clock, blending any layers front
+// to back over the solid surface, and clears the memory as it goes.
 //
 // out_rgb is the machine's own light. out_back is how much of the background
 // shows through, from 0 to 256.
-module scan_out #(parameter AW = 17, parameter DEPTH = 86400, parameter K = 8) (
+module scan_out #(
+  parameter AW = 17, parameter DEPTH = 86400, parameter K = 2,
+  parameter MEM = 4                 // clocks from raddr to solid_q and layers_q
+) (
   input                clk, reset, start,
   output reg           busy,
-  output               re,
-  output [AW-1:0]      raddr,
+  output reg [AW-1:0]  raddr,
   input  [39:0]        solid_q,
   input  [K*48-1:0]    layers_q,
-  output               we,
-  output [AW-1:0]      waddr,
+  output reg           we,
+  output reg [AW-1:0]  waddr,
   output               out_valid,
   output [AW-1:0]      out_addr,
   output [23:0]        out_rgb,
   output [8:0]         out_back,
   output               done
 );
-  reg             primed;    // the memory outputs belong to addr
-  reg [AW-1:0]    addr;
-  reg [K-1:0]     used;      // layers already blended
-  reg [8:0]       left;
-  reg [15:0]      r, g, b;
-
-  // the nearest layer not blended yet
-  reg [47:0] item;
-  integer i;
-  always @* begin
-    item = 48'd0;
-    for (i = K-1; i >= 0; i = i - 1) if (!used[i]) item = layers_q[i*48 +: 48];
-  end
-  wire more = item[31:24] != 0 && item[47:32] > solid_q[39:24] && left != 0;
-  wire [8:0] take = {1'b0, item[31:24]} > left ? left : {1'b0, item[31:24]};
-
-  wire finish = busy && primed && !more;
-  wire last   = addr == DEPTH[AW-1:0] - 1'b1;
-  assign re        = busy;
-  assign raddr     = finish ? addr + 1'b1 : addr;
-  assign we        = finish;
-  assign waddr     = addr;
-  assign out_valid = finish;
-  assign out_addr  = addr;
-  assign done      = finish && last;
-
-  wire solid = solid_q[39:24] != 0;
-  wire [8:0]  s  = solid ? left : 9'd0;
-  wire [16:0] fr = {1'b0, r} + {8'd0, s} * {9'd0, solid_q[23:16]};
-  wire [16:0] fg = {1'b0, g} + {8'd0, s} * {9'd0, solid_q[15:8]};
-  wire [16:0] fb = {1'b0, b} + {8'd0, s} * {9'd0, solid_q[7:0]};
-  assign out_rgb  = {fr[15:8], fg[15:8], fb[15:8]};
-  assign out_back = solid ? 9'd0 : left;
-
-  always @(posedge clk)
+  // clocks: memory, compare, 2 per layer, add, multiply, add
+  localparam WAIT = MEM + 1 + 2*K + 3;
+  localparam [31:0] LAST = DEPTH - 1;
+  reg            reading;
+  reg [WAIT:1]   v;
+  always @(posedge clk) begin
+    v     <= reset ? {WAIT{1'b0}} : {v[WAIT-1:1], reading};
+    we    <= !reset && reading;       // a pixel is cleared the clock after it's read
+    waddr <= raddr;
     if (reset) begin
-      busy <= 1'b0; primed <= 1'b0; addr <= 0;
-      used <= 0; left <= 9'd256; r <= 0; g <= 0; b <= 0;
+      busy <= 1'b0; reading <= 1'b0; raddr <= 0;
     end else if (start) begin
-      busy <= 1'b1; primed <= 1'b0; addr <= 0;
-      used <= 0; left <= 9'd256; r <= 0; g <= 0; b <= 0;
-    end else if (busy) begin
-      primed <= 1'b1;
-      if (finish) begin
-        addr <= addr + 1'b1;
-        used <= 0; left <= 9'd256; r <= 0; g <= 0; b <= 0;
-        if (last) busy <= 1'b0;
-      end else if (primed) begin
-        used <= {used[K-2:0], 1'b1};
-        left <= left - take;
-        r <= r + {7'd0, take} * {8'd0, item[23:16]};
-        g <= g + {7'd0, take} * {8'd0, item[15:8]};
-        b <= b + {7'd0, take} * {8'd0, item[7:0]};
+      busy <= 1'b1; reading <= 1'b1; raddr <= 0;
+    end else begin
+      if (reading) begin
+        raddr <= raddr + 1'b1;
+        if (raddr == LAST[AW-1:0]) reading <= 1'b0;
       end
+      if (done) busy <= 1'b0;
     end
+  end
+
+  // Hidden layers can't be shown, and neither can empty places.
+  reg [K-1:0]    shown;
+  reg [K*32-1:0] list;             // {coverage, rgb}
+  reg [24:0]     solid;            // {is there one, rgb}
+  integer i;
+  always @(posedge clk) begin
+    for (i = 0; i < K; i = i + 1) begin
+      shown[i] <= layers_q[i*48+24 +: 8] != 0 && layers_q[i*48+32 +: 16] > solid_q[39:24];
+      list[i*32 +: 32] <= layers_q[i*48 +: 32];
+    end
+    solid <= {solid_q[39:24] != 0, solid_q[23:0]};
+  end
+
+  // one step per layer, nearest first; farther layers wait for their turn
+  wire [8:0]  left [0:K];
+  wire [50:0] sum [0:K];
+  wire [50:0] more [0:K];
+  assign left[0] = 9'd256;
+  assign sum[0]  = 51'd0;
+  assign more[0] = 51'd0;
+  genvar g;
+  generate
+    for (g = 0; g < K; g = g + 1) begin : g_layer
+      wire [32:0] mine;
+      if (g == 0) begin : g_now assign mine = {shown[0], list[31:0]}; end
+      else begin : g_wait delay #(.DW(33), .N(2*g)) turn (.clk(clk), .d({shown[g], list[g*32 +: 32]}), .q(mine)); end
+      blend_layer step (
+        .clk(clk), .shown(mine[32]), .amount(mine[31:24]), .rgb(mine[23:0]),
+        .left_in(left[g]), .sum_in(sum[g]), .more_in(more[g]),
+        .left_out(left[g+1]), .sum_out(sum[g+1]), .more_out(more[g+1]));
+    end
+  endgenerate
+
+  // the solid surface fills whatever is left
+  wire [24:0] under;
+  delay #(.DW(25), .N(2*K)) turn_solid (.clk(clk), .d(solid), .q(under));
+  reg  [8:0]  fill1, back1, back2, back3;
+  reg  [23:0] rgb1;
+  reg  [50:0] sum1, sum2, more2, sum3;
+  always @(posedge clk) begin
+    fill1 <= under[24] ? left[K] : 9'd0;
+    back1 <= under[24] ? 9'd0 : left[K];
+    rgb1  <= under[23:0];
+    back2 <= back1; back3 <= back2; sum2 <= sum1;
+    for (i = 0; i < 3; i = i + 1) begin
+      sum1[i*17 +: 17]  <= sum[K][i*17 +: 17] + more[K][i*17 +: 17];
+      more2[i*17 +: 17] <= {8'd0, fill1} * {9'd0, rgb1[i*8 +: 8]};
+      sum3[i*17 +: 17]  <= sum2[i*17 +: 17] + more2[i*17 +: 17];
+    end
+  end
+  assign out_rgb   = {sum3[34+8 +: 8], sum3[17+8 +: 8], sum3[8 +: 8]};
+  assign out_back  = back3;
+  assign out_valid = v[WAIT];
+  delay #(.DW(AW), .N(WAIT)) hold_addr (.clk(clk), .d(raddr), .q(out_addr));
+  assign done = out_valid && !v[WAIT-1];
 endmodule

@@ -10,14 +10,14 @@
 module sloppy_machine #(
   parameter WIDTH  = 360,   // both must be multiples of 8, at most 1024
   parameter HEIGHT = 240,
-  parameter K      = 8      // see-through layers kept per pixel
+  parameter K      = 2      // see-through layers kept per pixel
 ) (
   input              clk, reset,
   // settings
   input      [6:0]   budget,         // pixels, 4 fraction bits: 16 is one pixel
   input              use_lod, use_coarse, use_soft,
   input      [7:0]   shade_clocks,   // clocks one color takes, at least 1
-  // triangle budget: ask before sending an object (answers at once)
+  // triangle budget: ask before sending an object (answers 3 clocks later)
   input      [15:0]  obj_err0, obj_err1, obj_err2,
   input      [15:0]  obj_focal_scale,
   input      [19:0]  obj_distance,
@@ -37,18 +37,24 @@ module sloppy_machine #(
   output             frame_done,
   // counts since the frame began
   output reg [31:0]  n_triangles, n_tiles, n_ztests, n_colors,
-                     n_solid, n_layers, n_dropped, n_clocks
+                     n_solid, n_layers, n_merged, n_clocks
 );
   localparam EW = 36, DW = 21;
   localparam DEPTH = WIDTH*HEIGHT;
   localparam AW = $clog2(DEPTH);
   localparam BW = 40 + 6*EW + 6*DW + EW + 41 + 72 + 99 + 48 + 72;
 
-  wire       soft_on     = use_soft && budget != 0;
-  wire [1:0] rate_log = !use_coarse ? 2'd0 : budget >= 7'd48 ? 2'd2 : budget >= 7'd16 ? 2'd1 : 2'd0;
+  localparam MEM = 4;       // clocks a memory read takes, end to end
+
+  reg       soft_on;
+  reg [1:0] rate_log;
+  always @(posedge clk) begin
+    soft_on  <= use_soft && budget != 0;
+    rate_log <= !use_coarse ? 2'd0 : budget >= 7'd48 ? 2'd2 : budget >= 7'd16 ? 2'd1 : 2'd0;
+  end
 
   lod_select lod (
-    .enable(use_lod), .budget(budget), .err0(obj_err0), .err1(obj_err1), .err2(obj_err2),
+    .clk(clk), .enable(use_lod), .budget(budget), .err0(obj_err0), .err1(obj_err1), .err2(obj_err2),
     .focal_scale(obj_focal_scale), .distance(obj_distance), .level(obj_level));
 
   // clearing after reset, drawing, finishing up, reading out
@@ -57,7 +63,7 @@ module sloppy_machine #(
   reg [AW-1:0] clear_addr;
   assign ready_for_frame = state == S_DRAW;
 
-  wire setup_ready, setup_valid, setup_idle, q_full, q_empty, q_pop;
+  wire setup_ready, setup_valid, setup_idle, q_full, q_empty, q_quiet, q_pop;
   wire [BW-1:0] setup_data, t;
   assign tri_ready = setup_ready && state == S_DRAW;
   triangle_setup #(.WIDTH(WIDTH), .HEIGHT(HEIGHT), .EW(EW), .DW(DW), .BW(BW)) setup (
@@ -67,7 +73,7 @@ module sloppy_machine #(
     .out_valid(setup_valid), .out_ready(!q_full), .out_data(setup_data), .idle(setup_idle));
   sync_fifo #(.DW(BW), .LOG(2)) queue (
     .clk(clk), .reset(reset), .push(setup_valid && !q_full), .pop(q_pop),
-    .din(setup_data), .head(t), .empty(q_empty), .full(q_full));
+    .din(setup_data), .head(t), .empty(q_empty), .quiet(q_quiet), .nearly_full(q_full));
 
   wire [9:0] x0, x1, y0, y1;
   wire [3*EW-1:0] e_first, bias;
@@ -90,39 +96,47 @@ module sloppy_machine #(
     .tile_x(tile_x), .tile_y(tile_y), .tile_e(tile_e),
     .pixels_idle(pipe_idle), .tile_tested(tile_tested));
 
-  wire p_re, p_swe, p_lwe, ev_ztest, ev_color, ev_dropped;
+  wire p_swe, p_lwe, ev_ztest, ev_color, ev_merged;
   wire [AW-1:0] p_raddr, p_waddr;
   wire [39:0] solid_q, p_solid_d;
   wire [K*48-1:0] layers_q, p_layers_d;
-  pixel_pipe #(.EW(EW), .DW(DW), .AW(AW), .WIDTH(WIDTH), .K(K)) pipe (
+  pixel_pipe #(.EW(EW), .DW(DW), .AW(AW), .WIDTH(WIDTH), .K(K), .MEM(MEM)) pipe (
     .clk(clk), .reset(reset), .soft_on(soft_on), .rate_log(rate_log), .shade_clocks(shade_clocks),
     .dex(dex), .dey(dey), .area(area), .recip(recip), .band(band), .rband(rband), .z(z), .rgb(rgb),
     .tile_valid(tile_valid), .tile_ready(tile_ready), .tile_mask(tile_mask),
     .tile_x(tile_x), .tile_y(tile_y), .tile_e(tile_e), .idle(pipe_idle),
-    .mem_re(p_re), .mem_raddr(p_raddr), .solid_q(solid_q), .layers_q(layers_q),
+    .mem_raddr(p_raddr), .solid_q(solid_q), .layers_q(layers_q),
     .solid_we(p_swe), .solid_d(p_solid_d), .layers_we(p_lwe), .layers_d(p_layers_d),
-    .mem_waddr(p_waddr), .ev_ztest(ev_ztest), .ev_color(ev_color), .ev_dropped(ev_dropped));
+    .mem_waddr(p_waddr), .ev_ztest(ev_ztest), .ev_color(ev_color), .ev_merged(ev_merged));
 
-  wire s_busy, s_re, s_we;
+  wire s_busy, s_we;
   wire [AW-1:0] s_raddr, s_waddr, s_addr;
-  wire scan_start = state == S_FLUSH && setup_idle && q_empty && pipe_idle;
-  scan_out #(.AW(AW), .DEPTH(DEPTH), .K(K)) scan (
+  wire scan_start = state == S_FLUSH && setup_idle && q_quiet && pipe_idle;
+  scan_out #(.AW(AW), .DEPTH(DEPTH), .K(K), .MEM(MEM)) scan (
     .clk(clk), .reset(reset), .start(scan_start), .busy(s_busy),
-    .re(s_re), .raddr(s_raddr), .solid_q(solid_q), .layers_q(layers_q),
+    .raddr(s_raddr), .solid_q(solid_q), .layers_q(layers_q),
     .we(s_we), .waddr(s_waddr), .out_valid(pix_valid), .out_addr(s_addr),
     .out_rgb(pix_rgb), .out_back(pix_back), .done(frame_done));
   assign pix_addr = {{(20-AW){1'b0}}, s_addr};
 
-  wire          wipe  = state == S_CLEAR || s_we;
-  wire [AW-1:0] waddr = state == S_CLEAR ? clear_addr : s_we ? s_waddr : p_waddr;
-  wire          re    = s_busy ? s_re : p_re;
-  wire [AW-1:0] raddr = s_busy ? s_raddr : p_raddr;
-  pixel_ram #(.DW(40), .AW(AW), .DEPTH(DEPTH)) solid_ram (
-    .clk(clk), .we(wipe || p_swe), .waddr(waddr), .wdata(wipe ? 40'd0 : p_solid_d),
-    .re(re), .raddr(raddr), .rdata(solid_q));
-  pixel_ram #(.DW(K*48), .AW(AW), .DEPTH(DEPTH)) layer_ram (
-    .clk(clk), .we(wipe || p_lwe), .waddr(waddr), .wdata(wipe ? {(K*48){1'b0}} : p_layers_d),
-    .re(re), .raddr(raddr), .rdata(layers_q));
+  // the memory's inputs come from registers, which takes one of MEM's clocks
+  reg            solid_we, layer_we;
+  reg [AW-1:0]   waddr, raddr;
+  reg [39:0]     solid_d;
+  reg [K*48-1:0] layers_d;
+  wire           wipe = state == S_CLEAR || s_we;
+  always @(posedge clk) begin
+    solid_we <= wipe || p_swe;
+    layer_we <= wipe || p_lwe;
+    waddr    <= state == S_CLEAR ? clear_addr : s_we ? s_waddr : p_waddr;
+    solid_d  <= wipe ? 40'd0 : p_solid_d;
+    layers_d <= wipe ? {(K*48){1'b0}} : p_layers_d;
+    raddr    <= s_busy ? s_raddr : p_raddr;
+  end
+  pixel_ram #(.DW(40), .AW(AW), .DEPTH(DEPTH), .DELAY(MEM-1)) solid_ram (
+    .clk(clk), .we(solid_we), .waddr(waddr), .wdata(solid_d), .raddr(raddr), .rdata(solid_q));
+  pixel_ram #(.DW(K*48), .AW(AW), .DEPTH(DEPTH), .DELAY(MEM-1)) layer_ram (
+    .clk(clk), .we(layer_we), .waddr(waddr), .wdata(layers_d), .raddr(raddr), .rdata(layers_q));
 
   reg fresh_frame;   // the next triangle starts the counts again
   wire take = tri_valid && tri_ready;
@@ -130,7 +144,7 @@ module sloppy_machine #(
     if (reset) begin
       state <= S_CLEAR; clear_addr <= 0; fresh_frame <= 1'b1;
       n_triangles <= 0; n_tiles <= 0; n_ztests <= 0; n_colors <= 0;
-      n_solid <= 0; n_layers <= 0; n_dropped <= 0; n_clocks <= 0;
+      n_solid <= 0; n_layers <= 0; n_merged <= 0; n_clocks <= 0;
     end else begin
       case (state)
         S_CLEAR: begin
@@ -144,7 +158,7 @@ module sloppy_machine #(
       if (fresh_frame && (take || end_frame)) begin
         fresh_frame <= 1'b0;
         n_triangles <= {31'd0, take}; n_tiles <= 0; n_ztests <= 0; n_colors <= 0;
-        n_solid <= 0; n_layers <= 0; n_dropped <= 0; n_clocks <= 32'd1;
+        n_solid <= 0; n_layers <= 0; n_merged <= 0; n_clocks <= 32'd1;
       end else if (!fresh_frame) begin
         n_triangles <= n_triangles + {31'd0, take};
         n_tiles     <= n_tiles     + {31'd0, tile_tested};
@@ -152,7 +166,7 @@ module sloppy_machine #(
         n_colors    <= n_colors    + {31'd0, ev_color};
         n_solid     <= n_solid     + {31'd0, p_swe};
         n_layers    <= n_layers    + {31'd0, p_lwe};
-        n_dropped   <= n_dropped   + {31'd0, ev_dropped};
+        n_merged   <= n_merged   + {31'd0, ev_merged};
         if (state == S_DRAW || state == S_FLUSH) n_clocks <= n_clocks + 32'd1;  // drawing only
       end
     end

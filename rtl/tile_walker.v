@@ -1,5 +1,5 @@
-// Visits every 8x8 tile in a triangle's bounding box, one per clock, and hands
-// on the tiles that have at least one covered pixel.
+// Visits every 8x8 tile in a triangle's bounding box, one per clock, and queues
+// up the tiles that have at least one covered pixel.
 module tile_walker #(parameter EW = 36, parameter DW = 21) (
   input                  clk, reset,
   input                  tri_valid,      // the triangle's data stays put until tri_done
@@ -10,79 +10,96 @@ module tile_walker #(parameter EW = 36, parameter DW = 21) (
   output                 tile_valid,
   input                  tile_ready,
   output [63:0]          tile_mask,
-  output reg [6:0]       tile_x, tile_y,
+  output [6:0]           tile_x, tile_y,
   output [3*EW-1:0]      tile_e,         // edge values at the tile's first pixel
   input                  pixels_idle,
-  output                 tile_tested
+  output reg             tile_tested
 );
-  localparam S_IDLE = 2'd0, S_RUN = 2'd1, S_DRAIN = 2'd2;
-  reg [1:0] state;
+  localparam S_IDLE = 3'd0, S_PREP = 3'd1, S_RUN = 3'd2, S_LAST = 3'd3, S_DRAIN = 3'd4;
+  reg [2:0] state;
 
-  reg  [3*EW-1:0] e_here, e_row;
-  wire [3*EW-1:0] e_right, e_down, e_load;
-  wire [3*EW-1:0] e_biased;
-  wire [63:0] covered;
+  // Which tile next. The stages below never stop, so when the queue is nearly
+  // full it's this that waits.
+  wire hold;
+  reg  [6:0] col, row;
+  reg        row_start;
+  reg  [3*EW-1:0] e_row;
+  wire       go = state == S_RUN && !hold;
+  wire       last_col = col == x1[9:3];
+  wire       last_row = row == y1[9:3];
 
-  wire last_col = tile_x == x1[9:3];
-  wire last_row = tile_y == y1[9:3];
-  wire go   = state == S_RUN && (!tile_valid || tile_ready);
-  wire load = (state == S_IDLE && tri_valid) || (go && last_col && !last_row);
-  wire step = go && !last_col;
-
-  genvar k;
-  generate
-    for (k = 0; k < 3; k = k + 1) begin : g_edge
-      wire [EW-1:0] dx8 = {{(EW-DW-3){dex[k*DW+DW-1]}}, dex[k*DW +: DW], 3'd0};
-      wire [EW-1:0] dy8 = {{(EW-DW-3){dey[k*DW+DW-1]}}, dey[k*DW +: DW], 3'd0};
-      assign e_right[k*EW +: EW]  = e_here[k*EW +: EW] + dx8;
-      assign e_down[k*EW +: EW]   = e_row[k*EW +: EW] + dy8;
-      assign e_biased[k*EW +: EW] = e_load[k*EW +: EW] + bias[k*EW +: EW];
-    end
-  endgenerate
-  assign e_load = state == S_IDLE ? e_first : e_down;
+  // 1: the tile, and the edge values if it starts a row. 2: with the bias.
+  // 3: along the top row (inside the grid). 4: in the testers.
+  reg  [6:1]      v;
+  reg  [4:1]      start;
+  reg  [6:0]      tx [1:6];
+  reg  [6:0]      ty [1:6];
+  reg  [3*EW-1:0] e1, e2, e3, e4, e5, e6, e2_biased;
+  wire [63:0]     covered;
+  // 5: only what's inside the bounding box. 6: is anything left?
+  reg  [7:0]      cols, rows;
+  reg  [63:0]     mask5, mask6;
+  reg             any6;
 
   tester_grid #(.EW(EW), .DW(DW)) grid (
-    .clk(clk), .load(load), .step(step),
-    .e_in(e_biased), .dex(dex), .dey(dey), .covered(covered));
+    .clk(clk), .load(v[2] && start[2]), .step(v[3] && !start[3]),
+    .e_in(e2_biased), .dex(dex), .dey(dey), .covered(covered));
 
-  // the bounding box trims the grid at the triangle's outer tiles
-  reg [7:0] cols, rows;
   integer i;
-  always @* begin
+  always @(posedge clk) begin
+    v <= reset ? 6'd0 : {v[5:1], go};
+    start <= {start[3:1], row_start};
+    tx[1] <= col; ty[1] <= row;
+    for (i = 2; i <= 6; i = i + 1) begin tx[i] <= tx[i-1]; ty[i] <= ty[i-1]; end
+    e1 <= e_row; e2 <= e1; e3 <= e2; e5 <= e4; e6 <= e5;
+    for (i = 0; i < 3; i = i + 1) begin
+      e2_biased[i*EW +: EW] <= e1[i*EW +: EW] + bias[i*EW +: EW];
+      // the first pixel's values step along with the testers
+      if (v[3]) e4[i*EW +: EW] <= start[3] ? e3[i*EW +: EW]
+                 : e4[i*EW +: EW] + {{(EW-DW-3){dex[i*DW+DW-1]}}, dex[i*DW +: DW], 3'd0};
+    end
     for (i = 0; i < 8; i = i + 1) begin
-      cols[i] = {tile_x, i[2:0]} >= x0 && {tile_x, i[2:0]} <= x1;
-      rows[i] = {tile_y, i[2:0]} >= y0 && {tile_y, i[2:0]} <= y1;
+      cols[i] <= {tx[3], i[2:0]} >= x0 && {tx[3], i[2:0]} <= x1;
+      rows[i] <= {ty[3], i[2:0]} >= y0 && {ty[3], i[2:0]} <= y1;
+      mask5[i*8 +: 8] <= covered[i*8 +: 8] & cols & {8{rows[i]}};
     end
+    mask6 <= mask5; any6 <= mask5 != 0;
+    tile_tested <= go;
   end
-  genvar r;
-  generate
-    for (r = 0; r < 8; r = r + 1) begin : g_trim
-      assign tile_mask[r*8 +: 8] = covered[r*8 +: 8] & cols & {8{rows[r]}};
-    end
-  endgenerate
 
-  assign tile_valid  = state == S_RUN && tile_mask != 0;
-  assign tile_e      = e_here;
-  assign tile_tested = go;
-  assign tri_done    = state == S_DRAIN && pixels_idle;
+  wire q_empty, q_quiet;
+  assign tile_valid = !q_empty;
+  // 7 more tiles can arrive after hold goes high
+  sync_fifo #(.DW(64+14+3*EW), .LOG(4), .ROOM(8)) queue (
+    .clk(clk), .reset(reset), .push(v[6] && any6), .pop(tile_valid && tile_ready),
+    .din({mask6, tx[6], ty[6], e6}), .head({tile_mask, tile_x, tile_y, tile_e}),
+    .empty(q_empty), .quiet(q_quiet), .nearly_full(hold));
+
+  // Done once nothing is left here or in the pixel pipe. S_LAST gives quiet time
+  // to notice the last tile.
+  reg quiet;
+  assign tri_done = state == S_DRAIN && quiet;
 
   always @(posedge clk) begin
-    if (load) begin
-      e_here <= e_load; e_row <= e_load;
-    end else if (step) e_here <= e_right;
+    quiet <= v == 0 && q_quiet && pixels_idle;
+    if (state == S_PREP) begin
+      col <= x0[9:3]; row <= y0[9:3]; row_start <= 1'b1; e_row <= e_first;
+    end else if (go) begin
+      row_start <= last_col;
+      col <= last_col ? x0[9:3] : col + 1'b1;
+      if (last_col) begin
+        row <= row + 1'b1;
+        for (i = 0; i < 3; i = i + 1)
+          e_row[i*EW +: EW] <= e_row[i*EW +: EW] + {{(EW-DW-3){dey[i*DW+DW-1]}}, dey[i*DW +: DW], 3'd0};
+      end
+    end
     if (reset) state <= S_IDLE;
     else case (state)
-      S_IDLE: if (tri_valid) begin
-        tile_x <= x0[9:3]; tile_y <= y0[9:3];
-        state <= S_RUN;
-      end
-      S_RUN: if (go) begin
-        if (!last_col) tile_x <= tile_x + 1'b1;
-        else if (!last_row) begin
-          tile_x <= x0[9:3]; tile_y <= tile_y + 1'b1;
-        end else state <= S_DRAIN;
-      end
-      default: if (pixels_idle) state <= S_IDLE;
+      S_IDLE:  if (tri_valid) state <= S_PREP;
+      S_PREP:  state <= S_RUN;
+      S_RUN:   if (go && last_col && last_row) state <= S_LAST;
+      S_LAST:  state <= S_DRAIN;
+      default: if (quiet) state <= S_IDLE;
     endcase
   end
 endmodule
