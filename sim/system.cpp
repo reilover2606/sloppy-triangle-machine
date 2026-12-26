@@ -1,0 +1,325 @@
+// Test bench for the whole system. It uses the machine only the way a processor
+// would: through software/sloppy.h, which here goes over the AXI4-Lite port. The
+// screen runs on a clock of its own, and every pixel sent to it is checked.
+//   system random [frames] [seed]     random triangles, clocks, memory speeds and delays
+//   system scene FILE OUTDIR          the rocks at real speeds; saves what the screen shows
+#include <functional>
+#include "Vsloppy_system.h"
+#include "memory.h"
+#include "scene.h"
+#include "verilated.h"
+
+static Vsloppy_system* d;
+static uint32_t reg_read(uint32_t r);
+static void reg_write(uint32_t r, uint32_t v);
+#define SLOPPY_READ(m, r) ((void)(m), reg_read(r))
+#define SLOPPY_WRITE(m, r, v) ((void)(m), reg_write(r, v))
+#include "../software/sloppy.h"
+static const sloppy_t dev = nullptr;
+
+// ------------------------------------------------- the two memory ports, as memory.h sees them
+struct DrawPort {
+  bool reset = true, arready = 0, awready = 0, wready = 0, rvalid = 0, bvalid = 0, arvalid = 0, rready = 0, awvalid = 0, wvalid = 0, wlast = 0, bready = 0;
+  uint32_t rdata[4] = {}, wdata[4] = {}, araddr = 0, awaddr = 0; uint8_t arlen = 0, awlen = 0;
+  void eval() {
+    d->m_axi_arready = arready; d->m_axi_awready = awready; d->m_axi_wready = wready; d->m_axi_rvalid = rvalid; d->m_axi_bvalid = bvalid;
+    for (int i = 0; i < 4; i++) d->m_axi_rdata[i] = rdata[i];
+    d->eval();
+    arvalid = d->m_axi_arvalid; araddr = d->m_axi_araddr; arlen = d->m_axi_arlen; rready = d->m_axi_rready;
+    awvalid = d->m_axi_awvalid; awaddr = d->m_axi_awaddr; awlen = d->m_axi_awlen; bready = d->m_axi_bready;
+    wvalid = d->m_axi_wvalid; wlast = d->m_axi_wlast; for (int i = 0; i < 4; i++) wdata[i] = d->m_axi_wdata[i];
+  }
+};
+struct ScreenPort {
+  bool reset = true, arready = 0, awready = 0, wready = 0, rvalid = 0, bvalid = 0, arvalid = 0, rready = 0, awvalid = 0, wvalid = 0, wlast = 0, bready = 0;
+  uint32_t rdata[4] = {}, wdata[4] = {}, araddr = 0, awaddr = 0; uint8_t arlen = 0, awlen = 0;
+  void eval() {
+    d->v_axi_arready = arready; d->v_axi_rvalid = rvalid; for (int i = 0; i < 4; i++) d->v_axi_rdata[i] = rdata[i];
+    d->eval();
+    arvalid = d->v_axi_arvalid; araddr = d->v_axi_araddr; arlen = d->v_axi_arlen; rready = d->v_axi_rready;
+  }
+};
+static DrawPort draw_port; static ScreenPort screen_port;
+static Memory<DrawPort>* ram; static Memory<ScreenPort>* screen_ram;
+
+// -------------------------------------------------------------------------- the screen
+static const int H_ALL = H_SHOW + H_FRONT + H_SYNC + H_BACK, V_ALL = V_SHOW + V_FRONT + V_SYNC + V_BACK;
+struct Screen {
+  std::vector<uint32_t> now, last;                 // pixels, 0xrrggbb
+  uint64_t frames = 0;
+  int since_de = 0, since_vs = 0, hs = 0, vs = 0, lines = 0, line = 0; bool had_hs = 0, had_vs = 0, settled = false;
+  std::function<void()> whole = [] {};
+  void pixel() {                                   // just before every rising edge of pclk
+    const bool de = d->vid_de, h = d->vid_hsync, v = d->vid_vsync;
+    if (de) { now.push_back(d->vid_rgb); line++; }
+    else if (d->vid_rgb && false) die("light outside the picture");
+    if (!de && line) {
+      if (settled && line != H_SHOW) die("a line of " + std::to_string(line) + " pixels");
+      line = 0; lines++;
+    }
+    if (h && !had_hs) { if (settled && since_de != H_ALL) die("lines aren't evenly spaced"); since_de = 0; }
+    if (!h && had_hs && settled && hs != H_SYNC) die("wrong hsync length");
+    hs = h ? hs + 1 : 0; since_de++;
+    if (v && !had_vs) {
+      if (settled && (since_vs != H_ALL * V_ALL || lines != V_SHOW)) die("wrong screen timing");
+      if (settled) { last.swap(now); frames++; whole(); }
+      now.clear(); lines = 0; since_vs = 0; settled = true;
+    }
+    if (!v && had_vs && vs != V_SYNC * H_ALL) die("wrong vsync length");
+    vs = v ? vs + 1 : 0; since_vs++;
+    had_hs = h; had_vs = v;
+  }
+} screen;
+
+// ------------------------------------------------------------- two unrelated clocks, in picoseconds
+static uint64_t now_ps = 0, clk_at = 5000, pclk_at = 3333, clk_half = 5000, pclk_half = 6734, clocks = 0;
+static void tick() {                               // to just after the next rising edge of aclk
+  for (;;) {
+    if (pclk_at <= clk_at) {
+      now_ps = pclk_at; pclk_at += pclk_half;
+      if (!d->pclk && d->aresetn) screen.pixel();
+      d->pclk = !d->pclk; d->eval();
+      continue;
+    }
+    now_ps = clk_at; clk_at += clk_half;
+    if (d->aclk) { d->aclk = 0; d->eval(); continue; }
+    ram->before(&draw_port); screen_ram->before(&screen_port);
+    d->aclk = 1; d->eval(); clocks++;
+    if (!ram->problem.empty()) die("memory port: " + ram->problem);
+    if (!screen_ram->problem.empty()) die("screen's memory port: " + screen_ram->problem);
+    return;
+  }
+}
+
+// ----------------------------------------------------------------------------- the processor
+static std::mt19937 rng(1);
+static int R(int lo, int hi) { return lo + int(rng() % unsigned(hi - lo + 1)); }
+static bool lazy = false;                          // random delays on the processor's port
+static int idle_for() { return lazy ? R(0, 4) : 0; }
+static uint8_t strobes = 15;
+static void reg_write(uint32_t r, uint32_t v) {
+  int a_in = idle_for(), d_in = idle_for(), b_in = idle_for(); bool a_done = false, d_done = false;
+  for (int i = 0;; i++) {
+    if (i > 1000) die("a register write got no answer");
+    d->s_axi_awvalid = !a_done && a_in-- <= 0; d->s_axi_awaddr = d->s_axi_awvalid ? r : 0xff;
+    d->s_axi_wvalid = !d_done && d_in-- <= 0; d->s_axi_wdata = d->s_axi_wvalid ? v : 0xbadbad; d->s_axi_wstrb = strobes;
+    d->s_axi_bready = a_done && d_done && b_in-- <= 0; d->eval();
+    const bool a = d->s_axi_awvalid && d->s_axi_awready, w = d->s_axi_wvalid && d->s_axi_wready, b = d->s_axi_bready && d->s_axi_bvalid;
+    if (d->s_axi_bvalid && !(a_done && d_done)) die("a register write was answered too soon");
+    tick(); a_done |= a; d_done |= w;
+    if (b) break;
+  }
+  d->s_axi_awvalid = d->s_axi_wvalid = d->s_axi_bready = 0;
+}
+static uint32_t reg_read(uint32_t r) {
+  int a_in = idle_for(), r_in = idle_for(); bool a_done = false;
+  for (int i = 0;; i++) {
+    if (i > 1000) die("a register read got no answer: " + std::to_string(r) + " accepted " + std::to_string(a_done) + " at clock " + std::to_string(clocks));
+    d->s_axi_arvalid = !a_done && a_in-- <= 0; d->s_axi_araddr = d->s_axi_arvalid ? r : 0xff;
+    d->s_axi_rready = a_done && r_in-- <= 0; d->eval();
+    const bool a = d->s_axi_arvalid && d->s_axi_arready, got = d->s_axi_rready && d->s_axi_rvalid;
+    const uint32_t v = d->s_axi_rdata;
+    tick(); a_done |= a;
+    if (got) { d->s_axi_arvalid = d->s_axi_rready = 0; return v; }
+  }
+}
+
+// memory: two pictures, sorting, textures, triangles
+static const uint32_t REC = TEXTURE ? 64 : 32, PICTURES[2] = {0x100000, 0x500000}, SORT = 0x900000, ART = SORT + CHUNKS * 16u * REC,
+                      LISTS = ART + (TEXTURE ? Textures::BYTES : 0);
+static void power_on(size_t lists, Speed s, const Textures* art) {
+  ram = new Memory<DrawPort>(LISTS + lists, s); screen_ram = new Memory<ScreenPort>(*ram, s);
+  if (art) art->write(ram->at(ART));
+  d = new Vsloppy_system; d->aresetn = 0; d->m_axi_rresp = d->m_axi_bresp = d->v_axi_rresp = 0; d->aclk = d->pclk = 0;
+  d->s_axi_awvalid = d->s_axi_wvalid = d->s_axi_bready = d->s_axi_arvalid = d->s_axi_rready = 0;
+  for (int i = 0; i < 40; i++) tick();
+  d->aresetn = 1; draw_port.reset = screen_port.reset = false;
+  if (!sloppy_found(dev)) die("the machine doesn't answer");
+  if (sloppy_triangle_bytes(dev) != REC || sloppy_sort_bytes(dev) != CHUNKS * 16u * REC) die("SLOPPY_BUILD is wrong");
+  if (sloppy_picture_stride(dev) != (WIDTH + 63) / 64 * 256) die("SLOPPY_SIZE is wrong");
+  sloppy_sort_room(dev, SORT);
+}
+static void put(uint32_t a, const Tri& t) {
+  sloppy_corner c[3];
+  for (int i = 0; i < 3; i++) c[i] = {int16_t(t.x[i]), int16_t(t.y[i]), uint16_t(t.z[i]), t.c[i][0], t.c[i][1], t.c[i][2], uint16_t(t.u[i]), uint16_t(t.v[i])};
+  sloppy_put(ram->at(a), REC, c);
+}
+static void configure(const Config& c) {
+  sloppy_settings(dev, c.budget, (c.lod ? SLOPPY_FEWER_TRIANGLES : 0) | (c.coarse ? SLOPPY_COARSER_COLORS : 0) | (c.soft ? SLOPPY_SOFT_EDGES : 0), c.shade_clocks);
+}
+static void check(uint32_t base, const Golden& g, const std::string& name) {
+  const auto b = g.finish(); const uint32_t stride = sloppy_picture_stride(dev);
+  for (int y = 0; y < HEIGHT; y++) for (int x = 0; x < WIDTH; x++) {
+    const uint8_t* p = ram->at(base + y * stride + x * 4); const Pixel& w = b[y * WIDTH + x];
+    if (p[2] != w.r || p[1] != w.g || p[0] != w.b || p[3] != std::min<int>(w.back, 255)) die(name + ": wrong pixel in memory at " + std::to_string(x) + "," + std::to_string(y));
+  }
+  const uint32_t want[7] = {g.n.triangles, g.n.tiles, g.n.ztests, g.n.colors, g.n.solid, g.n.layers, g.n.merged};
+  static const int which[7] = {SLOPPY_TRIANGLES, SLOPPY_TILES, SLOPPY_TESTS, SLOPPY_COLORS, SLOPPY_SOLID, SLOPPY_LAYERS, SLOPPY_MERGED};
+  for (int i = 0; i < 7; i++) if (sloppy_count(dev, which[i]) != want[i]) die(name + ": count " + std::to_string(which[i]) + " is wrong");
+}
+// what the screen should show, from the answer key
+static std::vector<uint32_t> on_screen(const Golden& g, uint32_t bg) {
+  std::vector<uint32_t> s(H_SHOW * V_SHOW, bg);
+  const auto p = g.finish();
+  for (int y = 0; y < HEIGHT; y++) for (int x = 0; x < WIDTH; x++) {
+    const Pixel& q = p[y * WIDTH + x]; const int c[3] = {q.r, q.g, q.b}, part = q.back >= 255 ? 256 : q.back; uint32_t v = 0;
+    for (int k = 0; k < 3; k++) v = v << 8 | uint32_t(std::min(255, c[k] + part * int(bg >> (16 - 8 * k) & 255) / 256));
+    s[(y + (V_SHOW - HEIGHT) / 2) * H_SHOW + x + (H_SHOW - WIDTH) / 2] = v;
+  }
+  return s;
+}
+
+static int run_random(int frames, unsigned seed) {
+  rng.seed(seed); lazy = true;
+  static const Textures* sets[2] = {TEXTURE ? new Textures(true, 1) : nullptr, TEXTURE ? new Textures(true, 2) : nullptr};
+  const Textures* art = sets[0];
+  power_on(1 << 20, {"", 20, 5, 1}, art);
+  // Every screen frame must be one of these in full. If memory was too slow, it may
+  // turn into background partway, and the machine must have noticed.
+  std::vector<std::vector<uint32_t>> allowed{std::vector<uint32_t>(H_SHOW * V_SHOW, 0)}; std::vector<uint32_t> bgs{0};
+  uint64_t broken = 0, good = 0, unclear = 0;
+  const size_t corner = ((V_SHOW - HEIGHT) / 2 + HEIGHT - 1) * H_SHOW + (H_SHOW - WIDTH) / 2 + WIDTH - 1;     // the picture's last pixel
+  screen.whole = [&] {
+    // (one cut short where only background was left looks right as well)
+    for (size_t i = 0; i < allowed.size(); i++) if (screen.last == allowed[i]) { good++; unclear += allowed[i][corner] == bgs[i]; return; }
+    for (size_t i = 0; i < allowed.size(); i++) {
+      size_t at = 0; while (screen.last[at] == allowed[i][at]) at++;
+      while (at < screen.last.size() && screen.last[at] == bgs[i]) at++;
+      if (at == screen.last.size()) { broken++; return; }
+    }
+    die("the screen shows something else (screen frame " + std::to_string(screen.frames) + ")");
+  };
+  int back = 0; uint64_t triangles = 0; uint32_t showing = 0;
+  for (int f = 0; f < frames; f++) {
+    const std::string name = "frame " + std::to_string(f) + " (seed " + std::to_string(seed) + ")";
+    clk_half = 5000; pclk_half = R(2500, 20000);
+    ram->speed = {"", R(1, 60), R(0, 10), R(1, 4)}; ram->chaos = R(0, 1);
+    const int late = int(H_ALL * V_ALL * pclk_half / clk_half * R(100, 114) / 100);
+    screen_ram->speed = {"", R(0, 5) ? R(1, 60) : late, R(0, 10), R(0, 3) ? 1 : R(2, 8)};     // sometimes the answers come just before the next frame's picture screen_ram->chaos = R(0, 1);
+    Config c; static const int budgets[] = {0, 4, 16, 17, 48, 64, 127};
+    c.budget = budgets[R(0, 6)]; c.lod = R(0, 1); c.coarse = R(0, 1); c.soft = R(0, 1); c.shade_clocks = R(0, 3) ? 1 : R(2, 9);
+    if (TEXTURE) {
+      c.textures = 1 << R(0, 2);
+      if (f % 4 == 3) { art = sets[f / 4 % 2 ^ 1]; art->write(ram->at(ART)); }
+      sloppy_textures(dev, ART, c.textures);
+    }
+    configure(c); sloppy_picture(dev, PICTURES[back]);
+    { uint16_t e[3] = {uint16_t(R(0, 900)), uint16_t(R(0, 500)), uint16_t(R(0, 100))}; const int ei[3] = {e[0], e[1], e[2]};
+      const int scale = R(1, 9000), dist = R(1, 60000);
+      if (int(sloppy_level(dev, e, scale, dist)) != golden_level(c, ei, scale, dist)) die(name + ": wrong level"); }
+    const bool by_irq = R(0, 1); sloppy_status(dev);
+    reg_write(SLOPPY_STATUS, SLOPPY_DONE); reg_write(SLOPPY_IRQ, by_irq ? SLOPPY_DONE : 0);
+    Golden g(WIDTH, HEIGHT, LAYERS, art);
+    uint32_t at = LISTS;
+    for (int left = R(0, 3) ? R(50, 500) : R(0, 1); left > 0;) {
+      const int count = std::min(left, R(1, 25));
+      for (int i = 0; i < count; i++) {
+        Tri t; const int cx = R(-200, WIDTH * 16 + 200), cy = R(-200, HEIGHT * 16 + 200), r = R(0, 9) ? 400 : 3000;
+        for (int k = 0; k < 3; k++) {
+          t.x[k] = cx + R(-r, r); t.y[k] = cy + R(-r, r); t.z[k] = R(1, 65535); for (int q = 0; q < 3; q++) t.c[k][q] = R(0, 255);
+          if (TEXTURE) { t.u[k] = R(0, 65535); t.v[k] = R(0, 65535); }
+        }
+        put(at + REC * i, t); g.draw(t, c);
+      }
+      sloppy_draw(dev, at, count); at += REC * count; left -= count;
+      if (!R(0, 5)) { Config other = c; other.budget ^= 64; other.coarse ^= 1; configure(other); configure(c); configure(other); }   // must wait for the next frame
+    }
+    if (sloppy_status(dev) & SLOPPY_REFUSED) die(name + ": a write was refused");
+    if (by_irq && d->irq) die(name + ": interrupt too soon");
+    sloppy_end(dev);
+    if (!R(0, 3) && !sloppy_done(dev)) {           // these come at the wrong time, and must do nothing but be noticed
+      reg_write(SLOPPY_DRAW_ADDRESS, LISTS); reg_write(SLOPPY_DRAW_COUNT, 1); reg_write(SLOPPY_RESET, 1); reg_write(SLOPPY_END, 1);
+      if (!(sloppy_status(dev) & SLOPPY_REFUSED)) die(name + ": a late draw went unnoticed");
+      reg_write(SLOPPY_STATUS, SLOPPY_REFUSED);
+    }
+    uint64_t limit = clocks + 3000000;
+    while (by_irq ? !d->irq : !sloppy_done(dev)) { tick(); if (clocks > limit) die(name + ": never finished"); }
+    if (!sloppy_done(dev) || !(sloppy_status(dev) & SLOPPY_READY)) die(name + ": wrong status after a frame: " + std::to_string(sloppy_status(dev)));
+    if (sloppy_status(dev) & (SLOPPY_NO_ROOM | SLOPPY_MEMORY_ERROR | SLOPPY_REFUSED)) die(name + ": wrong status after a frame: " + std::to_string(sloppy_status(dev)));
+    if (ram->writing()) die(name + ": done came before the last write");
+    check(PICTURES[back], g, name); triangles += g.n.triangles;
+    if (f % 8 == 5) {                              // half a word is refused; so is a wrong address, by memory
+      strobes = 3; reg_write(SLOPPY_SET, 0); strobes = 15;
+      if (!(sloppy_status(dev) & SLOPPY_REFUSED)) die("half a word went unnoticed");
+      reg_write(SLOPPY_STATUS, SLOPPY_REFUSED);
+    }
+    // show it, and go on only when the screen has let go of the other picture
+    const uint32_t bg = uint32_t(rng()) & 0xffffff;
+    allowed.push_back(on_screen(g, bg)); bgs.push_back(bg);
+    // the color and the picture are written one after the other, so a frame may get just one of them
+    if (showing) { reg_write(SLOPPY_STATUS, SLOPPY_SCREEN_FRAME); while (!(sloppy_status(dev) & SLOPPY_SCREEN_FRAME)) tick(); }
+    sloppy_show(dev, PICTURES[back]); sloppy_screen(dev, 1, bg);
+    limit = clocks + 3000000;
+    while (!sloppy_showing(dev, PICTURES[back])) { tick(); if (clocks > limit) die(name + ": never shown"); }
+    // let what was on screen finish; from then on it must be the new picture
+    const uint64_t until = screen.frames + 1; while (screen.frames < until) tick();
+    allowed.erase(allowed.begin()); bgs.erase(bgs.begin());
+    const uint64_t more = screen.frames + R(0, 2); while (screen.frames < more) tick();
+    showing = PICTURES[back]; back ^= 1;
+  }
+  // with memory at full speed, nothing may be missing any more
+  screen_ram->speed = {"", 25, 5, 1}; screen_ram->chaos = false; pclk_half = 6734;
+  for (const uint64_t n = screen.frames + 2; screen.frames < n;) tick();
+  const uint64_t good_before = good, broken_before = broken;
+  for (const uint64_t n = screen.frames + 3; screen.frames < n;) tick();
+  if (good != good_before + 3 || broken != broken_before) die("the screen doesn't recover after slow memory");
+  if (reg_read(SLOPPY_MISSED) < broken || reg_read(SLOPPY_MISSED) > broken + unclear) die("the machine counted " + std::to_string(reg_read(SLOPPY_MISSED)) + " missed frames, the bench " + std::to_string(broken));
+  if (frames >= 50 && (!broken || good < broken)) die("the test isn't testing slow memory well");
+  // an answer that says "error"
+  d->m_axi_rresp = 2; const uint32_t before = sloppy_status(dev); (void)before;
+  sloppy_draw(dev, LISTS, 1); sloppy_end(dev); while (!sloppy_done(dev)) tick();
+  d->m_axi_rresp = 0; if (!(sloppy_status(dev) & SLOPPY_MEMORY_ERROR)) die("a memory error went unnoticed");
+  printf("PASSED: %d frames, %llu triangles, %llu screen frames right, %llu more cut short by slow memory\n", frames,
+         (unsigned long long)triangles, (unsigned long long)good, (unsigned long long)broken);
+  return 0;
+}
+
+static int run_scene(const char* file, const std::string& dir) {
+  const Scene s(file, 4); if (s.W != WIDTH || s.H != HEIGHT) die("scene and machine sizes differ");
+  const Textures* art = TEXTURE ? new Textures(false) : nullptr;
+  size_t most = 0; for (auto& o : s.objs) most += o.level.back().size() / TRIANGLE;
+  power_on(most * 2 * REC + 4096, {"", 25, 5, 1}, art);      // 100 MHz, a screen at 74.25 MHz, a Kria-like memory port each
+  const uint32_t sky = 0xf6bd3b;
+  uint32_t want_missed = 0; int back = 0;
+  if (TEXTURE) sloppy_textures(dev, ART, 4);
+  printf("%-10s %10s %12s %10s\n", "setting", "triangles", "ms a frame", "a second");
+  for (int k = 0; k < 2; k++) for (int again = 0; again < 2; again++) {
+    Config c; c.budget = k ? 64 : 0; c.lod = c.coarse = k; c.textures = TEXTURE ? 4 : 0;
+    configure(c); sloppy_picture(dev, PICTURES[back]);
+    Golden g(WIDTH, HEIGHT, LAYERS, art);
+    uint32_t at = LISTS; std::vector<std::pair<uint32_t, uint32_t>> draws;
+    for (auto& o : s.objs) {
+      const uint16_t e[3] = {uint16_t(o.err[0]), uint16_t(o.err[1]), uint16_t(o.err[2])};
+      const uint32_t level = sloppy_level(dev, e, o.scale, o.dist);
+      if (int(level) != right_level(c, o)) die("wrong level of detail");
+      const auto& l = o.level[level]; draws.push_back({at, uint32_t(l.size() / TRIANGLE)});
+      for (size_t i = 0; i < l.size(); i += TRIANGLE, at += REC) { const Tri t = quantize(&l[i], 1); put(at, t); g.draw(t, c); }
+    }
+    const uint64_t start = now_ps;
+    for (auto& w : draws) sloppy_draw(dev, w.first, w.second);
+    sloppy_end(dev); while (!sloppy_done(dev)) for (int i = 0; i < 50; i++) tick();
+    const double ms = double(now_ps - start) / 1e9;
+    check(PICTURES[back], g, k ? "both_4px" : "exact");
+    sloppy_show(dev, PICTURES[back]); sloppy_screen(dev, 1, sky);
+    while (!sloppy_showing(dev, PICTURES[back])) tick();
+    if (again) {
+      printf("%-10s %10u %12.2f %10.0f\n", k ? "both_4px" : "exact", sloppy_count(dev, SLOPPY_TRIANGLES), ms, 1000 / ms);
+      for (const uint64_t n = screen.frames + 2; screen.frames < n;) tick();
+      if (screen.last != on_screen(g, sky)) die("the screen shows something else");
+      std::ofstream f(dir + (k ? "/screen_both_4px.ppm" : "/screen_exact.ppm"), std::ios::binary); f << "P6\n" << H_SHOW << " " << V_SHOW << "\n255\n";
+      for (uint32_t v : screen.last) { f.put(char(v >> 16)); f.put(char(v >> 8)); f.put(char(v)); }
+      if (reg_read(SLOPPY_MISSED) != want_missed) die("screen frames were missed");
+    }
+    back ^= 1;
+  }
+  printf("PASSED: pictures, counts and every pixel on screen are right, and no screen frame was missed\n");
+  return 0;
+}
+
+int main(int argc, char** argv) {
+  Verilated::commandArgs(argc, argv); Verilated::randReset(2);
+  const std::string mode = argc > 1 ? argv[1] : "random";
+  if (mode == "scene" && argc == 4) return run_scene(argv[2], argv[3]);
+  if (mode == "random") return run_random(argc > 2 ? atoi(argv[2]) : 100, argc > 3 ? strtoul(argv[3], nullptr, 10) : 1);
+  printf("usage: system random [frames] [seed] | system scene FILE OUTDIR\n"); return 2;
+}

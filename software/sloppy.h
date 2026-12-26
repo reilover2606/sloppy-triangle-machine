@@ -1,0 +1,148 @@
+/* Driver for the sloppy triangle machine (rtl/sloppy_system.v). Plain C, no
+ * libraries. The test bench runs these same functions against the circuit.
+ *
+ * One frame:
+ *
+ *   sloppy_settings(m, 64, SLOPPY_FEWER_TRIANGLES | SLOPPY_COARSER_COLORS, 1);
+ *   sloppy_picture(m, back_buffer);
+ *   for each object: sloppy_draw(m, address, count);
+ *   sloppy_end(m);
+ *   while (!sloppy_done(m)) ;         or wait for the interrupt
+ *   sloppy_show(m, back_buffer);
+ *   while (!sloppy_showing(m, back_buffer)) ;     the other buffer is free now
+ *
+ * Every address is one the machine sees: physical, below 4 GB. Memory the
+ * processor writes for the machine must be uncached, or flushed first, and the
+ * same goes the other way for reading a picture.
+ */
+#ifndef SLOPPY_H
+#define SLOPPY_H
+#include <stdint.h>
+#include <string.h>
+
+typedef volatile uint32_t *sloppy_t;      /* where the registers are */
+#ifndef SLOPPY_READ
+#define SLOPPY_READ(m, r)     ((m)[(r) / 4])
+#define SLOPPY_WRITE(m, r, v) ((m)[(r) / 4] = (v))
+#endif
+
+enum {
+  SLOPPY_ID = 0x00,            /* reads 0x534c5031 */
+  SLOPPY_SIZE = 0x04,          /* picture: width, height << 16 */
+  SLOPPY_BUILD = 0x08,         /* textures | layers << 4 | sort chunks << 8 */
+  SLOPPY_STATUS = 0x0c,        /* the bits below; writing ones clears those marked * */
+  SLOPPY_IRQ = 0x10,           /* which status bits raise the interrupt */
+  SLOPPY_SET = 0x14,           /* budget (1/16 pixel) | switches | clocks per color << 16 */
+  SLOPPY_SORT = 0x18,          /* room for sorting, see sloppy_sort_bytes */
+  SLOPPY_PICTURE = 0x1c,       /* where to draw, see sloppy_picture_bytes */
+  SLOPPY_TEXTURES = 0x20,      /* see rtl/texture_unit.v for the format */
+  SLOPPY_TEXTURE_COUNT = 0x24, /* 0, 1, 2 for 1, 2, 4 */
+  SLOPPY_RESET = 0x28,         /* any write, between frames: empties the texture cache */
+  SLOPPY_DRAW_ADDRESS = 0x30,
+  SLOPPY_DRAW_COUNT = 0x34,    /* writing this queues the draw */
+  SLOPPY_END = 0x38,           /* any write ends the frame */
+  SLOPPY_ERRORS01 = 0x40,      /* error of version 0 | version 1 << 16 */
+  SLOPPY_ERROR2 = 0x44,        /* error of version 2 | focal scale << 16 */
+  SLOPPY_DISTANCE = 0x48,
+  SLOPPY_LEVEL = 0x4c,
+  SLOPPY_SCREEN = 0x50,        /* picture to show, from the next screen frame on */
+  SLOPPY_SCREEN_ON = 0x54,
+  SLOPPY_BACKGROUND = 0x58,    /* 0xrrggbb */
+  SLOPPY_SHOWN = 0x5c,         /* picture being shown */
+  SLOPPY_MISSED = 0x60,        /* screen frames that memory was too slow for */
+  SLOPPY_COUNTS = 0x80         /* 11 words, in the order of the names below */
+};
+enum { SLOPPY_TRIANGLES, SLOPPY_COPIES, SLOPPY_TILES, SLOPPY_TESTS, SLOPPY_COLORS, SLOPPY_SOLID, SLOPPY_LAYERS,
+       SLOPPY_MERGED, SLOPPY_TEXTURE_READS, SLOPPY_SORT_CLOCKS, SLOPPY_CLOCKS };
+enum {                         /* status bits */
+  SLOPPY_READY = 1,            /* a frame can be sent */
+  SLOPPY_DONE = 2,             /* * a frame is finished */
+  SLOPPY_NO_ROOM = 4,          /* it is missing triangles: sorting ran out of room */
+  SLOPPY_SCREEN_FRAME = 8,     /* * the screen finished a frame */
+  SLOPPY_REFUSED = 16,         /* * a write came at the wrong time and was ignored */
+  SLOPPY_QUEUE_FULL = 32,      /* no room for another draw just now */
+  SLOPPY_MEMORY_ERROR = 64     /* * memory reported an error, most likely a wrong address */
+};
+enum { SLOPPY_FEWER_TRIANGLES = 1 << 8, SLOPPY_COARSER_COLORS = 1 << 9, SLOPPY_SOFT_EDGES = 1 << 10 };
+
+static inline int sloppy_found(sloppy_t m) { return SLOPPY_READ(m, SLOPPY_ID) == 0x534c5031u; }
+static inline uint32_t sloppy_status(sloppy_t m) { return SLOPPY_READ(m, SLOPPY_STATUS); }
+
+/* how much memory to set aside, and the size of one triangle in it */
+static inline uint32_t sloppy_triangle_bytes(sloppy_t m) { return SLOPPY_READ(m, SLOPPY_BUILD) & 1 ? 64 : 32; }
+static inline uint32_t sloppy_sort_bytes(sloppy_t m) {
+  return (SLOPPY_READ(m, SLOPPY_BUILD) >> 8 & 0xfffff) * 16 * sloppy_triangle_bytes(m);
+}
+static inline uint32_t sloppy_picture_stride(sloppy_t m) {      /* bytes from one row to the next */
+  return ((SLOPPY_READ(m, SLOPPY_SIZE) & 0xffff) + 63) / 64 * 256;
+}
+static inline uint32_t sloppy_picture_bytes(sloppy_t m) {
+  return ((SLOPPY_READ(m, SLOPPY_SIZE) >> 16) + 63) / 64 * 64 * sloppy_picture_stride(m);
+}
+
+/* A corner: x and y in 1/16 pixel, y down; depth 1 to 65535, nearer is larger;
+ * u and v in 1/16 texel. Corners must turn clockwise on screen to be drawn. */
+typedef struct { int16_t x, y; uint16_t z; uint8_t r, g, b; uint16_t u, v; } sloppy_corner;
+
+/* Writes one triangle in the machine's format. bytes is sloppy_triangle_bytes. */
+static inline void sloppy_put(void *to, uint32_t bytes, const sloppy_corner c[3]) {
+  uint8_t t[64];
+  int i;
+  memset(t, 0, sizeof t);
+  for (i = 0; i < 3; i++) {
+    const uint16_t x = (uint16_t)c[i].x, y = (uint16_t)c[i].y;
+    t[2*i] = (uint8_t)x;       t[2*i + 1] = (uint8_t)(x >> 8);
+    t[6 + 2*i] = (uint8_t)y;   t[7 + 2*i] = (uint8_t)(y >> 8);
+    t[12 + 3*i] = c[i].b;      t[13 + 3*i] = c[i].g;      t[14 + 3*i] = c[i].r;
+    t[21 + 2*i] = (uint8_t)c[i].z; t[22 + 2*i] = (uint8_t)(c[i].z >> 8);
+    t[32 + 2*i] = (uint8_t)c[i].u; t[33 + 2*i] = (uint8_t)(c[i].u >> 8);
+    t[38 + 2*i] = (uint8_t)c[i].v; t[39 + 2*i] = (uint8_t)(c[i].v >> 8);
+  }
+  memcpy(to, t, bytes);
+}
+
+/* Settings hold until changed. During a frame they wait for the next one. */
+static inline void sloppy_settings(sloppy_t m, uint32_t budget, uint32_t switches, uint32_t clocks_per_color) {
+  SLOPPY_WRITE(m, SLOPPY_SET, (budget & 127) | switches | clocks_per_color << 16);
+}
+static inline void sloppy_sort_room(sloppy_t m, uint32_t address) { SLOPPY_WRITE(m, SLOPPY_SORT, address); }
+static inline void sloppy_picture(sloppy_t m, uint32_t address) { SLOPPY_WRITE(m, SLOPPY_PICTURE, address); }
+
+/* count is 1, 2 or 4. Call it between frames, also when the textures themselves
+ * have changed: the machine remembers the ones it has read. */
+static inline void sloppy_textures(sloppy_t m, uint32_t address, uint32_t count) {
+  SLOPPY_WRITE(m, SLOPPY_TEXTURES, address);
+  SLOPPY_WRITE(m, SLOPPY_TEXTURE_COUNT, count >> 1);
+  SLOPPY_WRITE(m, SLOPPY_RESET, 1);
+}
+
+/* Which version of an object is good enough: 0 is the simplest, 3 the full one.
+ * errors and distance have 12 fraction bits, scale 4. Uses this frame's settings. */
+static inline uint32_t sloppy_level(sloppy_t m, const uint16_t errors[3], uint16_t scale, uint32_t distance) {
+  SLOPPY_WRITE(m, SLOPPY_ERRORS01, errors[0] | (uint32_t)errors[1] << 16);
+  SLOPPY_WRITE(m, SLOPPY_ERROR2, errors[2] | (uint32_t)scale << 16);
+  SLOPPY_WRITE(m, SLOPPY_DISTANCE, distance);
+  return SLOPPY_READ(m, SLOPPY_LEVEL);
+}
+
+/* Draws count triangles, waiting for room in the queue. address is a multiple of
+ * sloppy_triangle_bytes. */
+static inline void sloppy_draw(sloppy_t m, uint32_t address, uint32_t count) {
+  while (sloppy_status(m) & SLOPPY_QUEUE_FULL) {}
+  SLOPPY_WRITE(m, SLOPPY_DRAW_ADDRESS, address);
+  SLOPPY_WRITE(m, SLOPPY_DRAW_COUNT, count);
+}
+static inline void sloppy_end(sloppy_t m) {
+  SLOPPY_WRITE(m, SLOPPY_STATUS, SLOPPY_DONE);
+  SLOPPY_WRITE(m, SLOPPY_END, 1);
+}
+static inline int sloppy_done(sloppy_t m) { return (sloppy_status(m) & SLOPPY_DONE) != 0; }
+static inline uint32_t sloppy_count(sloppy_t m, int which) { return SLOPPY_READ(m, SLOPPY_COUNTS + 4 * (uint32_t)which); }
+
+static inline void sloppy_screen(sloppy_t m, int on, uint32_t background) {
+  SLOPPY_WRITE(m, SLOPPY_BACKGROUND, background);
+  SLOPPY_WRITE(m, SLOPPY_SCREEN_ON, on ? 1 : 0);
+}
+static inline void sloppy_show(sloppy_t m, uint32_t address) { SLOPPY_WRITE(m, SLOPPY_SCREEN, address); }
+static inline int sloppy_showing(sloppy_t m, uint32_t address) { return SLOPPY_READ(m, SLOPPY_SHOWN) == address; }
+#endif

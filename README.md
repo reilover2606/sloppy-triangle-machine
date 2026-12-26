@@ -16,8 +16,18 @@ triangles in memory -> sorter -> a list per square, in memory
     -> square_reader -> sloppy_machine (one square) -> pixel_writer -> picture in memory
 ```
 
+`sloppy_system.v` puts that machine behind a processor's registers and adds a screen:
+
+```
+processor -> control (AXI4-Lite registers, interrupt) -> tiled_machine <-> memory
+                                              memory -> screen_out -> 1280x720 video
+```
+
 | File in `rtl/` | What it does |
 | --- | --- |
+| `sloppy_system.v` | Everything, with the port names Vivado's block design recognizes |
+| `control.v` | The registers, the queue of draws and the interrupt |
+| `screen_out.v`, `crossing_fifo.v` | Reads a picture and sends it out as video, on the screen's own clock |
 | `tiled_machine.v` | The machine with outside memory, behind one 128-bit AXI4 port |
 | `list_reader.v`, `sorter.v`, `square_reader.v`, `pixel_writer.v` | Its stages |
 | `texture_unit.v` | Reads textures through a 32 KB cache, multiplies them into the colors |
@@ -46,6 +56,8 @@ make tiled   # random triangles with outside memory that stalls at random
 make memory  # bigger scenes at four memory speeds, takes minutes
 make textures       # random triangles with textures
 make texture-scale  # bigger scenes with textures, takes about 25 minutes
+make system         # everything together, run by software/sloppy.h
+make screen         # the rocks on a 1280x720 screen, with pictures of the screen
 make lint
 make timing  # clock speed on a Lattice ECP5; needs Yosys and nextpnr, and is slow
 ```
@@ -55,6 +67,31 @@ see-through layers each pixel keeps (2 unless you say otherwise).
 
 Every frame also goes through `sim/golden.h`, a whole-number answer key that works
 each pixel out directly from the formulas. Every pixel and every counter must match.
+
+## Use it from software
+
+`software/sloppy.h` is a small driver in plain C, with the list of registers. A frame looks like this:
+
+```c
+sloppy_settings(m, 64, SLOPPY_FEWER_TRIANGLES | SLOPPY_COARSER_COLORS, 1);  /* 4 pixels */
+sloppy_picture(m, back);
+sloppy_draw(m, triangles, count);
+sloppy_end(m);
+while (!sloppy_done(m)) {}                /* or wait for the interrupt */
+sloppy_show(m, back);
+while (!sloppy_showing(m, back)) {}       /* now the other picture is free to draw in */
+```
+
+`make system` runs these same functions against the circuit, with random clocks, delays and slow
+memory, and checks the picture in memory and every pixel sent to the screen.
+
+At 100 MHz, with 4 textures, 1-clock colors and memory like a Kria's, `make screen` measures the
+1008x672 picture of 51 rocks:
+
+| Setting | Triangles | One frame | Frames a second |
+| --- | --- | --- | --- |
+| Exact | 65,280 | 65.2 ms | 15 |
+| Both savings, 4 px | 38,400 | 32.0 ms | 31 |
 
 ## Results
 
@@ -179,16 +216,20 @@ and its C++ simulator, and measures it with a real shader program.
 - **Clock speed is known only for a different chip.** On a Lattice ECP5, placed and routed at 1008x672
   from two random starts, `tiled_machine` reaches 106 and 117 MHz, or 100 and 110 MHz with textures.
   What limits it now is mostly multipliers with nothing but a register on each side. The "Board" columns
-  assume 100 MHz. A Kria board needs its own run in Vivado.
+  assume 100 MHz. On their own, the registers reach 170 MHz and the screen's
+  side 107 MHz, where 1280x720 needs 74.25. A Kria board needs its own run in Vivado.
 - **On its own, `sloppy_machine` fits only small pictures.** 720x480 needs 47 million bits, twice what
   the Kria chip has. `tiled_machine` needs 17 of the chip's 144 memory blocks at 1008x672, at the cost
   of about 20% more clocks.
 - **Textures are simple.** Each is 1024x1024, uncompressed, and read one texel at a time without
   smoothing. All rocks share the same four. They are stretched flat across each triangle, without
-  correcting for distance, which only suits small triangles. With textures the machine needs about
-  30,000 LUTs, 76 multipliers and 27 of the 144 memory blocks, by Yosys's estimate.
-- **Not connected to a processor or a screen yet.** Triangles and pictures are in memory where a
-  processor can reach them, but starting a frame still takes a few signals of its own.
+  correcting for distance, which only suits small triangles. The whole system, with textures, needs about
+  31,000 LUTs, 79 multipliers and 29 of the 144 memory blocks, by Yosys's estimate.
+- **Connected in simulation only.** Nothing has been through Vivado, and there is no block design or
+  Linux driver yet. The video has no HDMI encoder: it is plain colors and sync signals, which a board's
+  video output has to take from there. Drawing and the screen each have a memory port here; on a board
+  both share one memory, which this doesn't model.
+- **The background is one color.** Anything richer has to be drawn as triangles behind the rest.
 - **Colors are simple.** Each is a blend of the three corner colors, without the page's fine
   rock texture, which makes coarser shading look better than it would on detailed surfaces.
 - **Corners arrive ready to draw.** Moving objects and the camera is software's job. The

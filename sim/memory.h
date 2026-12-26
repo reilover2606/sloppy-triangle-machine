@@ -15,13 +15,15 @@
 struct Speed { const char* name; int latency, row, beat; };
 
 template <class M> struct Memory {
-  std::vector<uint8_t> bytes;
+  std::vector<uint8_t> own;
+  std::vector<uint8_t>& bytes;        // another port to the same memory shares these
   Speed speed;
   bool chaos = false;                 // say no at random, to test the handshakes
   uint64_t read_beats = 0, write_beats = 0;
   std::string problem;                // a broken rule
 
-  Memory(size_t size, Speed s) : bytes(size), speed(s) {}
+  Memory(size_t size, Speed s) : own(size), bytes(own), speed(s) {}
+  template <class N> Memory(Memory<N>& other, Speed s) : bytes(other.bytes), speed(s) {}
   uint8_t* at(uint32_t a) { return &bytes[a]; }
   // writes the machine has sent but not had confirmed
   bool writing() const { return !write_addrs.empty() || !write_data.empty() || !answers.empty(); }

@@ -5,6 +5,8 @@
 # make memory  the bigger scenes with outside memory, at four memory speeds (takes minutes)
 # make textures      random triangles again, with textures
 # make texture-scale the bigger scenes with textures (takes minutes)
+# make system        everything, run through software/sloppy.h, with a screen on its own clock
+# make screen        the rocks at 1008x672 on a 1280x720 screen: speed, and pictures of the screen
 # make lint    warnings from Verilator
 # make timing  clock speed on a Lattice ECP5, with Yosys and nextpnr (takes a while)
 RTL    := $(wildcard rtl/*.v)
@@ -29,7 +31,7 @@ BUILD_TILED = verilator --cc --exe --build -j 0 -O3 --x-assign unique --x-initia
 TILED  := sim/tiled.cpp sim/memory.h sim/scene.h sim/golden.h sim/textures.h
 
 .PHONY: all test tiled textures texture-scale scene scale memory lint timing clean
-all: test tiled textures scene
+all: test tiled textures system scene
 build/small-$(LAYERS)/bench: $(RTL) $(SIM)
 	mkdir -p $(dir $@) && $(call BUILD,64,48,$(dir $@))
 build/full-$(LAYERS)/bench: $(RTL) $(SIM)
@@ -42,6 +44,28 @@ build/textures-$(LAYERS)/bench: $(RTL) $(TILED)
 	mkdir -p $(dir $@) && $(call BUILD_TILED,200,136,4096,$(dir $@),1)
 textures: build/textures-$(LAYERS)/bench
 	$< random $(FRAMES) $(SEED)
+# whole system: size, textures, chunks, then the screen's timing across and down
+BUILD_SYSTEM = verilator --cc --exe --build -j 0 -O3 --x-assign unique --x-initial unique $(LINT) --top-module sloppy_system \
+	-GWIDTH=$(1) -GHEIGHT=$(2) -GTEXTURE=$(3) -GCHUNKS=$(4) -GK=$(LAYERS) \
+	$(foreach t,$(5),-G$(t)) -CFLAGS "-O2 -std=c++17 -DWIDTH=$(1) -DHEIGHT=$(2) -DTEXTURE=$(3) -DCHUNKS=$(4) -DLAYERS=$(LAYERS) \
+	$(foreach t,$(5),-D$(t))" --Mdir $(6) -o bench $(RTL) $(CURDIR)/sim/system.cpp
+SMALL_SCREEN := H_SHOW=256 H_FRONT=8 H_SYNC=8 H_BACK=16 V_SHOW=160 V_FRONT=2 V_SYNC=3 V_BACK=7
+REAL_SCREEN  := H_SHOW=1280 H_FRONT=110 H_SYNC=40 H_BACK=220 V_SHOW=720 V_FRONT=5 V_SYNC=5 V_BACK=20
+SYSTEM := sim/system.cpp software/sloppy.h $(TILED)
+build/system-0/bench: $(RTL) $(SYSTEM)
+	mkdir -p $(dir $@) && $(call BUILD_SYSTEM,200,136,0,4096,$(SMALL_SCREEN),$(dir $@))
+build/system-1/bench: $(RTL) $(SYSTEM)
+	mkdir -p $(dir $@) && $(call BUILD_SYSTEM,200,136,1,4096,$(SMALL_SCREEN),$(dir $@))
+build/screen/bench: $(RTL) $(SYSTEM)
+	mkdir -p $(dir $@) && $(call BUILD_SYSTEM,1008,672,1,65536,$(REAL_SCREEN),$(dir $@))
+SYSTEM_FRAMES ?= 100
+.PHONY: system system-0 system-1 screen
+system: system-0 system-1
+system-0 system-1: system-%: build/system-%/bench
+	$< random $(SYSTEM_FRAMES) $(SEED)
+screen: build/screen/bench
+	mkdir -p build/pictures-screen && node sim/scene.js build/screen.bin --uv --size=2.8
+	$< scene build/screen.bin build/pictures-screen
 build/scene.bin: sim/scene.js
 	mkdir -p build && node sim/scene.js $@
 test: build/small-$(LAYERS)/bench
@@ -90,8 +114,8 @@ $(MEMORY:%=texture-%): texture-%: build/texture-1/bench build/texture-2/bench bu
 	node sim/scene.js build/texture-$*.bin --uv $(join --size= --crowd= --levels=,$(subst -, ,$*))
 	build/texture-$(firstword $(subst -, ,$*))/bench scale build/texture-$*.bin build/pictures-texture-$* $(lastword $(subst -, ,$*))
 lint:
-	verilator --lint-only $(LINT) --top-module tiled_machine $(RTL)
-	verilator --lint-only $(LINT) --top-module tiled_machine -GTEXTURE=1 $(RTL)
+	verilator --lint-only $(LINT) --top-module sloppy_system -GTEXTURE=0 $(RTL)
+	verilator --lint-only $(LINT) --top-module sloppy_system $(RTL)
 timing:
 	mkdir -p build
 	yosys -q -p "read_verilog $(RTL) syn/$(TOP).v; chparam -set TEXTURE $(TEXTURE) $(TOP); synth_ecp5 -abc9 -top $(TOP) -json build/$(TOP)-$(TEXTURE).json"
