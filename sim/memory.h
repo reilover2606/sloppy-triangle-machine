@@ -29,6 +29,7 @@ template <class M> struct Memory {
   // Call once a clock before the rising edge, with the machine's outputs settled.
   // It decides what the machine sees at that edge.
   void before(M* m) {
+    if (m->reset) { m->arready = m->awready = m->wready = m->rvalid = m->bvalid = 0; m->eval(); return; }   // its outputs mean nothing yet
     m->arready = reads.size() < 8 && maybe();
     m->awready = write_addrs.size() < 8 && maybe();
     m->wready  = write_data.size() < 32 && maybe();

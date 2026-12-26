@@ -4,7 +4,7 @@
 //
 // Positions are pixels with 4 fraction bits, y down. A triangle faces the viewer
 // when E(a,b,c) > 0. Edge 0 is a-b, edge 1 is b-c, edge 2 is c-a.
-module triangle_front #(parameter EW = 36) (
+module triangle_front #(parameter EW = 36, parameter CW = 120) (
   input              clk, reset,
   input              soft_on,       // soft edges on
   input      [6:0]   budget,        // pixels, 4 fraction bits
@@ -12,12 +12,12 @@ module triangle_front #(parameter EW = 36) (
   input              in_valid,
   output             in_ready,
   input      [47:0]  in_x, in_y,    // {c, b, a}, 16 bits each, signed
-  input      [119:0] in_corners,    // depth and color, passed along
+  input      [CW-1:0] in_corners,    // depth, color and so on, passed along
   // dead triangles leave by themselves, the others when out_ready is high
   output             out_valid,
   input              out_ready,
   output     [47:0]  out_x, out_y,
-  output     [119:0] out_corners,
+  output     [CW-1:0] out_corners,
   output     [50:0]  out_ex, out_ey,     // edge directions, three of 17 bits
   output signed [EW-1:0] out_area,
   output     [39:0]  out_box,            // {x0, x1, y0, y1}
@@ -30,7 +30,7 @@ module triangle_front #(parameter EW = 36) (
 
   // 0: the corners. Everything a later stage needs is carried along.
   reg [47:0]  fx0, fy0, fx1, fy1, fx2, fy2, fx3, fy3, fx4, fy4;
-  reg [119:0] c0, c1, c2, c3, c4;   // {z, rgb}
+  reg [CW-1:0] c0, c1, c2, c3, c4;   // {z, rgb}
 
   // 1: edge directions, bounding box in 1/16 pixels
   function signed [15:0] min3(input signed [15:0] a, input signed [15:0] b, input signed [15:0] c);

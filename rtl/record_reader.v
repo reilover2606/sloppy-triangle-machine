@@ -1,9 +1,9 @@
-// Fetches 32-byte records from memory over the read half of an AXI4 port, 16
-// bytes per clock. Ask for up to 16 records in a row; they must not cross a
-// 512-byte line. Records come out in the order they were asked for.
+// Fetches records of BEATS*16 bytes from memory over the read half of an AXI4
+// port, 16 bytes per clock. Ask for up to 16 records in a row, all within the same
+// aligned group of 16. Records come out in the order they were asked for.
 //
 // It only asks for what it has room for, so rready can always be high.
-module record_reader (
+module record_reader #(parameter BEATS = 2) (       // 2 or 4
   input              clk, reset,
   input              ask_valid,
   output             ask_ready,
@@ -11,7 +11,7 @@ module record_reader (
   input      [4:0]   ask_count,      // 1 to 16
   output             rec_valid,
   input              rec_ready,
-  output     [255:0] rec,
+  output     [BEATS*128-1:0] rec,
   output             quiet,          // nothing asked for that hasn't been handed over
   // AXI4
   output reg         arvalid,
@@ -30,29 +30,32 @@ module record_reader (
   assign rready    = 1'b1;
   assign quiet     = owed == 0;
 
-  // two beats make a record, low half first
-  reg          half;
-  reg  [127:0] low;
+  // the first beat ends up lowest
+  reg  [1:0]             beat;
+  reg  [BEATS*128-129:0] early;
+  localparam [31:0] LAST = BEATS - 1;
+  localparam [1:0] FINAL = LAST[1:0];
+  wire         whole = rvalid && beat == FINAL;
   wire         take = rec_valid && rec_ready;
   wire         empty;
   assign rec_valid = !empty;
-  sync_fifo #(.DW(256), .LOG(LOG)) queue (
-    .clk(clk), .reset(reset), .push(rvalid && half), .pop(take), .din({rdata, low}),
+  sync_fifo #(.DW(BEATS*128), .LOG(LOG)) queue (
+    .clk(clk), .reset(reset), .push(whole), .pop(take), .din({rdata, early}),
     .head(rec), .empty(empty), .quiet(), .nearly_full());
 
   wire [LOG:0] next = owed + (ask ? {2'd0, ask_count} : 7'd0) - {{LOG{1'b0}}, take};
   always @(posedge clk) begin
-    if (rvalid && !half) low <= rdata;
+    if (rvalid && !whole) early[beat*128 +: 128] <= rdata;
     if (ask) begin
-      araddr <= ask_addr; arlen <= {2'd0, ask_count, 1'b0} - 8'd1;
+      araddr <= ask_addr; arlen <= {3'd0, ask_count} * BEATS[7:0] - 8'd1;
     end
     if (reset) begin
-      arvalid <= 1'b0; owed <= 0; room <= 1'b0; half <= 1'b0;
+      arvalid <= 1'b0; owed <= 0; room <= 1'b0; beat <= 2'd0;
     end else begin
       if (ask) arvalid <= 1'b1; else if (arready) arvalid <= 1'b0;
       owed <= next;
       room <= next <= 7'd48;
-      if (rvalid) half <= !half;
+      if (rvalid) beat <= whole ? 2'd0 : beat + 2'd1;
     end
   end
 endmodule

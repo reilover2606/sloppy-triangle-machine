@@ -8,16 +8,22 @@
 #include <string>
 #include <vector>
 #include "golden.h"
+#ifndef TEXTURE
+#define TEXTURE 0
+#endif
+const int CORNER = TEXTURE ? 8 : 6, TRIANGLE = 3 * CORNER;     // numbers in the scene file
 
 [[noreturn]] inline void die(const std::string& s) { printf("FAILED: %s\n", s.c_str()); exit(1); }
 struct Object { std::vector<int> err; int scale, dist; std::vector<std::vector<float>> level; };
 inline Tri quantize(const float* v, int up) {
   Tri t;
-  for (int i = 0; i < 3; i++, v += 6) {
+  for (int i = 0; i < 3; i++, v += CORNER) {
     t.x[i] = int(std::lround(v[0] * 16 * up)); t.y[i] = int(std::lround(v[1] * 16 * up));
     if (up == 1 && (std::abs(t.x[i]) > 32767 || std::abs(t.y[i]) > 32767)) die("corner is too far off screen");
     t.z[i] = std::min(65535, std::max(1, int(std::lround(v[2] * 65535))));
     for (int k = 0; k < 3; k++) t.c[i][k] = uint8_t(std::min(255L, std::max(0L, std::lround(v[3 + k]))));
+    if (TEXTURE) { t.u[i] = int(std::lround(v[6] * 16)); t.v[i] = int(std::lround(v[7] * 16)); }
+    if (t.u[i] < 0 || t.u[i] > 65535 || t.v[i] < 0 || t.v[i] > 65535) die("corner is off the texture");
   }
   return t;
 }
@@ -40,7 +46,6 @@ struct Scene {
   int W, H;
   std::vector<float> back;          // the background
   std::vector<Object> objs;
-  std::vector<float> ref;           // the reference picture
   Scene(const char* file, int levels) {
   std::ifstream f(file, std::ios::binary);
   std::vector<char> raw((std::istreambuf_iterator<char>(f)), {});
@@ -53,17 +58,19 @@ struct Scene {
     o.err.resize(levels - 1); o.level.resize(levels);
     for (int& e : o.err) e = int(std::ceil(*p++ * 4096));     // round the error up, never down
     o.scale = int(std::ceil(*p++ * 16)); o.dist = int(*p++ * 4096);
-    for (auto& l : o.level) { const int n = int(*p++); l.assign(p, p + n * 18); p += n * 18; }
+    for (auto& l : o.level) { const int n = int(*p++); l.assign(p, p + n * TRIANGLE); p += n * TRIANGLE; }
+  }
   }
   // the reference picture: nine samples per pixel, full detail
-  ref.assign(W * H * 3, 0.f);
-  {
-    Golden big(W * 3, H * 3, 1);
-    for (auto& o : objs) for (size_t i = 0; i < o.level.back().size(); i += 18) big.draw(quantize(&o.level.back()[i], 3), Config{});
+  std::vector<float> reference(const Textures* art = nullptr, int textures = 0) const {
+    std::vector<float> ref(W * H * 3, 0.f);
+    Config c; c.textures = textures;
+    Golden big(W * 3, H * 3, 1, art);
+    for (auto& o : objs) for (size_t i = 0; i < o.level.back().size(); i += TRIANGLE) big.draw(quantize(&o.level.back()[i], 3), c);
     const auto px = compose(big.finish(), back, W, 3);
     for (int y = 0; y < H * 3; y++) for (int x = 0; x < W * 3; x++) for (int k = 0; k < 3; k++)
       ref[(y / 3 * W + x / 3) * 3 + k] += px[(y * W * 3 + x) * 3 + k] / 9;
-  }
+    return ref;
   }
 };
 // average difference per color, in percent

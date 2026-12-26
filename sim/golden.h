@@ -5,9 +5,10 @@
 #include <algorithm>
 #include <cstdint>
 #include <vector>
+#include "textures.h"
 
-struct Tri { int x[3], y[3], z[3]; uint8_t c[3][3]; };       // x, y in 1/16 pixel
-struct Config { int budget = 0; bool lod = false, coarse = false, soft = false; int shade_clocks = 1; };
+struct Tri { int x[3], y[3], z[3]; uint8_t c[3][3]; int u[3] = {}, v[3] = {}; };   // x, y in 1/16 pixel; u, v in 1/16 texel
+struct Config { int budget = 0; bool lod = false, coarse = false, soft = false; int shade_clocks = 1, textures = 0; };
 struct Pixel { uint8_t r, g, b; uint16_t back; bool operator==(const Pixel& o) const {
   return r == o.r && g == o.g && b == o.b && back == o.back; } };
 struct Counts { uint32_t triangles = 0, tiles = 0, ztests = 0, colors = 0, solid = 0, layers = 0, merged = 0; };
@@ -33,8 +34,8 @@ inline int golden_ramp(int64_t e, int64_t band) {
 class Golden {
  public:
   struct Layer { int z, cov; uint8_t c[3]; };
-  int W, H; size_t K; Counts n;
-  Golden(int w, int h, size_t k) : W(w), H(h), K(k), solid(w * h), layers(w * h) {}
+  int W, H; size_t K; Counts n; const Textures* art;
+  Golden(int w, int h, size_t k, const Textures* a = nullptr) : W(w), H(h), K(k), art(a), solid(w * h), layers(w * h) {}
 
   void draw(const Tri& t, const Config& cfg) {
     n.triangles++;
@@ -60,6 +61,7 @@ class Golden {
     const int64_t recip = (int64_t(1) << 40) / area;
     auto share = [&](int64_t e) { return e <= 0 ? int64_t(0) : e >= area ? int64_t(65536)
                                        : int64_t((unsigned __int128)e * recip >> 24); };
+    const int shrink = golden_shrink(int64_t(t.u[1] - t.u[0]) * (t.v[2] - t.v[0]) - int64_t(t.v[1] - t.v[0]) * (t.u[2] - t.u[0]), area, rate);
     // colors last only as long as one triangle; blocks never cross a tile
     std::vector<int> have((x1 / rate - x0 / rate + 1) * (y1 / rate - y0 / rate + 1), -1);
     for (int y = y0; y <= y1; y++) for (int x = x0; x <= x1; x++) {
@@ -79,7 +81,16 @@ class Golden {
       if (kept < 0) {
         n.colors++;
         kept = 0;
-        for (int i = 0; i < 3; i++) kept |= mix(t.c[0][i], t.c[1][i], t.c[2][i]) << (8 * i);
+        const int tx = (mix(t.u[0], t.u[1], t.u[2]) / 16 % 1024) >> shrink, ty = (mix(t.v[0], t.v[1], t.v[2]) / 16 % 1024) >> shrink;
+        for (int i = 0; i < 3; i++) {
+          int c = mix(t.c[0][i], t.c[1][i], t.c[2][i]);
+          if (cfg.textures) {
+            int sum = 0;
+            for (int q = 0; q < cfg.textures; q++) sum += art->size[q][shrink][ty * (1024 >> shrink) + tx] >> (16 - 8 * i) & 255;
+            c = std::min(255, c * (sum / cfg.textures) / 128);
+          }
+          kept |= c << (8 * i);
+        }
       }
       const Layer it{z, cov, {uint8_t(kept), uint8_t(kept >> 8), uint8_t(kept >> 16)}};
       if (cov >= 255) { s = it; n.solid++; continue; }

@@ -147,7 +147,8 @@ static int run_random(int frames, unsigned seed) {
 
 static int run_scene(const char* file, const std::string& dir, bool scale, int levels) {
   const Scene scene(file, levels);
-  const auto& [W, H, back, objs, ref] = scene;
+  const auto& [W, H, back, objs] = scene;
+  const auto ref = scene.reference();
   if (W != WIDTH || H != HEIGHT) die("scene and machine sizes differ");
   save(dir + "/reference.ppm", ref, W, H);
   struct Row { const char* name; Config c; };
@@ -170,7 +171,7 @@ static int run_scene(const char* file, const std::string& dir, bool scale, int l
       Golden g(W, H, LAYERS);
       for (auto& o : objs) {
         const int l = ask_level(m, tick, r.c, o);
-        for (size_t i = 0; i < o.level[l].size(); i += 18) { const Tri t = quantize(&o.level[l][i], 1); send(t); g.draw(t, r.c); }
+        for (size_t i = 0; i < o.level[l].size(); i += TRIANGLE) { const Tri t = quantize(&o.level[l][i], 1); send(t); g.draw(t, r.c); }
       }
       const auto px = finish(W * H);
       check(px, g, r.c, r.name);
@@ -226,9 +227,11 @@ static int run_scene(const char* file, const std::string& dir, bool scale, int l
 
 int main(int argc, char** argv) {
   Verilated::commandArgs(argc, argv);
+  Verilated::randReset(2);              // memories and registers start with random values
   m = new Vsloppy_machine;
   m->reset = 1; m->shade_clocks = 1; m->tri_valid = 0; m->end_frame = 0;
   m->x_first = 0; m->x_last = WIDTH - 1; m->y_first = 0; m->y_last = HEIGHT - 1; m->pix_hold = 0;
+  m->tex_ask_ready = 0; m->tex_rvalid = 0;
   for (int i = 0; i < 4; i++) tick();
   m->reset = 0; m->eval();
   const std::string mode = argc > 1 ? argv[1] : "random";

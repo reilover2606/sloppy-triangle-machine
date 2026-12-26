@@ -13,6 +13,7 @@
 module pixel_pipe #(
   parameter EW = 36, parameter DW = 21, parameter AW = 17,
   parameter WIDTH = 360, parameter K = 2,
+  parameter TEXTURE = 0,
   parameter MEM = 4                     // clocks from mem_raddr to solid_q and layers_q
 ) (
   input                  clk, reset,
@@ -27,6 +28,16 @@ module pixel_pipe #(
   input  [98:0]          rband,
   input  [47:0]          z,
   input  [71:0]          rgb,
+  input  [47:0]          u, v_tex,
+  input  [3:0]           level,
+  // textures: see texture_unit. Only used if TEXTURE is 1.
+  input  [31:0]          tex_base,
+  input  [1:0]           tex_count_log,
+  output                 tex_ask,
+  input                  tex_ask_ready,
+  output [31:0]          tex_addr,
+  input                  tex_rvalid,
+  input  [127:0]         tex_rdata,
   // tiles in
   input                  tile_valid,
   output                 tile_ready,
@@ -45,7 +56,7 @@ module pixel_pipe #(
   output [AW-1:0]        mem_waddr,
   // events to count
   output reg             ev_ztest, ev_color,
-  output                 ev_merged
+  output                 ev_merged, ev_miss
 );
   integer i;
   genvar  k;
@@ -144,6 +155,18 @@ module pixel_pipe #(
     end
   endgenerate
 
+  wire [31:0] uv15;
+  generate
+    if (TEXTURE != 0) begin : g_uv
+      mix3 #(.N(16)) mix_u (.clk(clk), .a(u[15:0]), .b(u[31:16]), .c(u[47:32]),
+                            .wa(wa12), .wb(wb12), .wc(wc12), .value(uv15[15:0]));
+      mix3 #(.N(16)) mix_v (.clk(clk), .a(v_tex[15:0]), .b(v_tex[31:16]), .c(v_tex[47:32]),
+                            .wa(wa12), .wb(wb12), .wc(wc12), .value(uv15[31:16]));
+    end else begin : g_no_uv
+      assign uv15 = 32'd0;
+    end
+  endgenerate
+
   // 4 to 13: coverage, the three edges' shares multiplied together
   wire [8:0] c0, c1, c2;
   edge_ramp #(.EW(EW)) ramp0 (.clk(clk), .e(edge3[0*EW +: EW]), .width(band[23:0]),  .recip(rband[32:0]),  .amount(c0));
@@ -188,6 +211,7 @@ module pixel_pipe #(
   reg [7:0]      cov16;
   reg [23:0]     rgb16;
   reg [K*48-1:0] layers16;
+  reg [31:0]     uv16;
   always @(posedge clk) begin
     visible  <= !reset && v[15] && cov15 != 0 && z15 > solid_q[39:24];
     ev_ztest <= v[15] && cov15 != 0;
@@ -196,13 +220,17 @@ module pixel_pipe #(
     else if (v[15] && first15) new_tile <= 1'b1;
     else if (visible) new_tile <= 1'b0;
     block16 <= block15; addr16 <= addr15; z16 <= z15; solid_z16 <= solid_q[39:24];
-    cov16 <= cov15[7:0]; opaque16 <= opaque15; rgb16 <= rgb15; layers16 <= layers_q;
+    cov16 <= cov15[7:0]; opaque16 <= opaque15; rgb16 <= rgb15; layers16 <= layers_q; uv16 <= uv15;
   end
 
   // ------------------------------------------------------------ queue and color
-  localparam QW = 1+1+4+AW+16+16+8+24+K*48;
-  wire            q_empty, q_quiet, q_pop;
-  wire            q_new, q_opaque;
+  localparam PW = 1+4+AW+16+16+8+K*48;       // what a pixel carries besides its color
+  wire            n_empty, n_quiet, n_take, n_new;
+  wire [23:0]     n_rgb;
+  wire [31:0]     n_uv;
+  wire [PW-1:0]   n_data;
+  wire            q_valid, q_quiet, q_pop;
+  wire            q_opaque, q_fresh;
   wire [3:0]      q_block;
   wire [AW-1:0]   q_addr;
   wire [15:0]     q_z, q_solid_z;
@@ -210,20 +238,53 @@ module pixel_pipe #(
   wire [23:0]     q_rgb;
   wire [K*48-1:0] q_layers;
   // up to 17 more pixels can arrive after hold goes high
-  sync_fifo #(.DW(QW), .LOG(5), .ROOM(18)) queue (
-    .clk(clk), .reset(reset), .push(visible), .pop(q_pop),
-    .din({new_tile, opaque16, block16, addr16, z16, solid_z16, cov16, rgb16, layers16}),
-    .head({q_new, q_opaque, q_block, q_addr, q_z, q_solid_z, q_cov, q_rgb, q_layers}),
-    .empty(q_empty), .quiet(q_quiet), .nearly_full(hold));
+  sync_fifo #(.DW(1+32+24+PW), .LOG(5), .ROOM(18)) queue (
+    .clk(clk), .reset(reset), .push(visible), .pop(n_take),
+    .din({new_tile, uv16, rgb16, opaque16, block16, addr16, z16, solid_z16, cov16, layers16}),
+    .head({n_new, n_uv, n_rgb, n_data}),
+    .empty(n_empty), .quiet(n_quiet), .nearly_full(hold));
 
-  // colors already calculated for this triangle in this tile
+  // Blocks this triangle has already colored in this tile. The first pixel of a
+  // block gets a fresh color, and the ones after it reuse that.
   reg  [15:0] have;
+  wire [3:0]  n_block = n_data[PW-2 -: 4];
+  wire        n_fresh = rate_log == 0 || n_new || !have[n_block];
+  always @(posedge clk)
+    if (reset) have <= 16'd0;
+    else if (n_take) have <= (n_new ? 16'd0 : have) | (16'd1 << n_block);
+
+  wire        t_ready;
+  assign      n_take = !n_empty && t_ready;
+  generate
+    if (TEXTURE != 0) begin : g_texture
+      texture_unit #(.PW(PW)) texture (
+        .clk(clk), .reset(reset), .base(tex_base), .count_log(tex_count_log), .level(level),
+        .in_valid(!n_empty), .in_ready(t_ready), .in_fresh(n_fresh), .in_u(n_uv[15:0]), .in_v(n_uv[31:16]),
+        .in_rgb(n_rgb), .in_data(n_data),
+        .out_valid(q_valid), .out_ready(q_pop), .out_fresh(q_fresh), .out_rgb(q_rgb),
+        .out_data({q_opaque, q_block, q_addr, q_z, q_solid_z, q_cov, q_layers}),
+        .quiet(q_quiet), .ev_miss(ev_miss),
+        .ask_valid(tex_ask), .ask_ready(tex_ask_ready), .ask_addr(tex_addr),
+        .rvalid(tex_rvalid), .rdata(tex_rdata));
+    end else begin : g_plain
+      assign q_valid = !n_empty;
+      assign t_ready = q_pop;
+      assign q_fresh = n_fresh;
+      assign q_rgb   = n_rgb;
+      assign {q_opaque, q_block, q_addr, q_z, q_solid_z, q_cov, q_layers} = n_data;
+      assign q_quiet = 1'b1;
+      assign ev_miss = 1'b0;
+      assign tex_ask = 1'b0;
+      assign tex_addr = 32'd0;
+    end
+  endgenerate
+
   reg  [23:0] kept [0:15];
   reg  [7:0]  waited;
-  wire        reuse = rate_log != 0 && !q_new && have[q_block];
-  wire        fresh = !q_empty && !reuse;
+  wire        reuse = !q_fresh;
+  wire        fresh = q_valid && q_fresh;
   wire        slow  = waited + 8'd1 < shade_clocks;
-  assign      q_pop = !q_empty && (reuse || !slow);
+  assign      q_pop = q_valid && (reuse || !slow);
 
   reg            s_valid, s_opaque;
   reg [AW-1:0]   s_addr;
@@ -238,10 +299,9 @@ module pixel_pipe #(
     ev_color <= q_pop && fresh;
     if (q_pop && fresh) kept[q_block] <= q_rgb;
     if (reset) begin
-      waited <= 8'd0; have <= 16'd0;
+      waited <= 8'd0;
     end else begin
       waited <= fresh && slow ? waited + 8'd1 : 8'd0;
-      if (q_pop) have <= (q_new ? 16'd0 : have) | (16'd1 << q_block);
     end
   end
 
@@ -263,5 +323,5 @@ module pixel_pipe #(
   assign layers_we = w[INSERT] && !w_opaque;
   assign ev_merged = layers_we && merged;
 
-  assign idle = !(t_valid || r_valid || v != 0 || !q_quiet || s_valid || w != 0);
+  assign idle = !(t_valid || r_valid || v != 0 || !n_quiet || !q_quiet || s_valid || w != 0);
 endmodule
