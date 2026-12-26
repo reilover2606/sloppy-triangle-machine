@@ -7,7 +7,7 @@
 #include "display.h"
 #include "xil_cache.h"
 #include "xparameters.h"
-#include "xtime_l.h"
+#include "xiltimer.h"
 #include "xuartps_hw.h"
 
 #define MACHINE ((sloppy_t)0x80000000u)
