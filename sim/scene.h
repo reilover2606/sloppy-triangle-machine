@@ -14,6 +14,16 @@
 const int CORNER = TEXTURE ? 8 : 6, TRIANGLE = 3 * CORNER;     // numbers in the scene file
 
 [[noreturn]] inline void die(const std::string& s) { printf("FAILED: %s\n", s.c_str()); exit(1); }
+// Some random triangles get a texture of their own, somewhere in the frame's.
+template <class R> void random_texture(Tri& t, R pick, uint32_t art) {
+  if (pick(0, 1)) {
+    static const int smaller[] = {0, 1, 2, 3, 4, 4, 5, 6, 7, 8};
+    const int s = smaller[pick(0, 9)];
+    t.texture = art + 64 * uint32_t(pick(0, int(Textures::BYTES / 64) - 87381)) + uint32_t(s);
+  }
+  t.perspective = pick(0, 1); t.holes = pick(0, 2) == 0; t.fine = pick(0, 3) == 0;
+  if (pick(0, 3) == 0) for (int& z : t.z) z = z >> 8 | 1;                     // far away
+}
 struct Object { std::vector<int> err; int scale, dist; std::vector<std::vector<float>> level; };
 inline Tri quantize(const float* v, int up) {
   Tri t;

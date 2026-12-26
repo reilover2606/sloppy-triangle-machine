@@ -19,7 +19,7 @@ module sorter #(
   input      [6:0]   budget,
   input      [9:0]   x_last, y_last,
   input      [31:0]  base,             // where the chunks go, a multiple of 4096
-  // records: {v, u, 40 unused bits, z, rgb, y, x}, without v and u if they are 32 bytes
+  // records: {texture, v, u, 40 unused bits, z, rgb, y, x}, without v and u if they are 32 bytes
   input              rec_valid,
   output             rec_ready,
   input      [(8<<SIZE_LOG)-1:0] rec,
@@ -42,14 +42,14 @@ module sorter #(
 );
   wire         f_valid, f_ready, f_idle;
   wire [47:0]  fx, fy;
-  localparam BEATS = 1 << (SIZE_LOG - 4), UW = SIZE_LOG == 6 ? 96 : 0, RW = 216 + UW;
+  localparam BEATS = 1 << (SIZE_LOG - 4), UW = SIZE_LOG == 6 ? 136 : 0, RW = 216 + UW;
   localparam [31:0] LAST = BEATS - 1;
   localparam [1:0] FINAL = LAST[1:0];
   wire [RW-97:0] fc;
   wire [RW-97:0] corners;
   generate
     if (SIZE_LOG == 6) begin : g_uv
-      assign corners = {rec[351:256], rec[215:96]};
+      assign corners = {rec[391:256], rec[215:96]};
     end else begin : g_no_uv
       assign corners = rec[215:96];
     end
@@ -108,12 +108,14 @@ module sorter #(
   assign idle      = f_idle && !n_valid && !c_valid && !v1 && !v2 && !v3 && !d1_valid && !d2_valid
                      && !addr_push && !data_push;
 
-  wire [127:0] uv;
+  wire [127:0] uv, how;
   generate
     if (SIZE_LOG == 6) begin : g_uv_beat
-      assign uv = {32'd0, c_rec[RW-1:RW-96]};
+      assign uv  = c_rec[216 +: 128];
+      assign how = {120'd0, c_rec[344 +: 8]};
     end else begin : g_no_uv_beat
-      assign uv = 128'd0;
+      assign uv  = 128'd0;
+      assign how = 128'd0;
     end
   endgenerate
 
@@ -146,7 +148,7 @@ module sorter #(
     addr      <= base + ({10'd0, chunk3, slot3} << SIZE_LOG);
     ev_copy   <= !reset && v3;
     d1_valid  <= !reset && (begin_rec || (c_valid && more));
-    d1        <= beat == 2'd0 ? c_rec[127:0] : beat == 2'd1 ? {40'd0, c_rec[215:128]} : beat == 2'd2 ? uv : 128'd0;
+    d1        <= beat == 2'd0 ? c_rec[127:0] : beat == 2'd1 ? {40'd0, c_rec[215:128]} : beat == 2'd2 ? uv : how;
     d1_last   <= beat == FINAL; d1_link <= beat == 2'd1;
     d2_valid  <= !reset && d1_valid; d2 <= d1; d2_last <= d1_last; d2_link <= d1_link;
     data_push <= !reset && d2_valid;

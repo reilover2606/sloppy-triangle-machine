@@ -145,7 +145,11 @@ static void power_on(size_t lists, Speed s, const Textures* art) {
 static void put(uint32_t a, const Tri& t) {
   sloppy_corner c[3];
   for (int i = 0; i < 3; i++) c[i] = {int16_t(t.x[i]), int16_t(t.y[i]), uint16_t(t.z[i]), t.c[i][0], t.c[i][1], t.c[i][2], uint16_t(t.u[i]), uint16_t(t.v[i])};
-  sloppy_put(ram->at(a), REC, c);
+  sloppy_look look = {t.texture, 0};
+  if (t.perspective) look.how |= SLOPPY_PERSPECTIVE;
+  if (t.holes) look.how |= SLOPPY_SEE_THROUGH;
+  if (t.fine) look.how |= SLOPPY_FINE;
+  sloppy_put_look(ram->at(a), REC, c, &look);
 }
 static void configure(const Config& c) {
   sloppy_settings(dev, c.budget, (c.lod ? SLOPPY_FEWER_TRIANGLES : 0) | (c.coarse ? SLOPPY_COARSER_COLORS : 0) | (c.soft ? SLOPPY_SOFT_EDGES : 0), c.shade_clocks);
@@ -212,7 +216,7 @@ static int run_random(int frames, unsigned seed) {
       if (int(sloppy_level(dev, e, scale, dist)) != golden_level(c, ei, scale, dist)) die(name + ": wrong level"); }
     const bool by_irq = R(0, 1); sloppy_status(dev);
     reg_write(SLOPPY_STATUS, SLOPPY_DONE); reg_write(SLOPPY_IRQ, by_irq ? SLOPPY_DONE : 0);
-    Golden g(WIDTH, HEIGHT, LAYERS, art);
+    Golden g(WIDTH, HEIGHT, LAYERS, art); g.memory = ram->at(0);
     uint32_t at = LISTS;
     for (int left = R(0, 3) ? R(50, 500) : R(0, 1); left > 0;) {
       const int count = std::min(left, R(1, 25));
@@ -222,6 +226,7 @@ static int run_random(int frames, unsigned seed) {
           t.x[k] = cx + R(-r, r); t.y[k] = cy + R(-r, r); t.z[k] = R(1, 65535); for (int q = 0; q < 3; q++) t.c[k][q] = R(0, 255);
           if (TEXTURE) { t.u[k] = R(0, 65535); t.v[k] = R(0, 65535); }
         }
+        if (TEXTURE && R(0, 1)) random_texture(t, R, ART);
         put(at + REC * i, t); g.draw(t, c);
       }
       sloppy_draw(dev, at, count); at += REC * count; left -= count;
@@ -336,11 +341,8 @@ static int run_demo(const std::string& dir, int mhz, bool print) {
   sloppy_screen(dev, 1, DEMO_SKY);
   // the textures as the answer key keeps them, read back from memory
   static Textures art(true);
-  for (int i = 0; i < 4; i++) { uint32_t start = o.textures + (uint32_t(i) << 23); for (int l = 0; l < 9; l++) { const uint32_t w = 1024 >> l;
-    for (uint32_t y = 0; y < w; y++) for (uint32_t x = 0; x < w; x++) {
-      uint32_t block = 0; for (uint32_t b = 0; b < 8; b++) block += ((x / 4 >> b & 1) + 2 * (y / 4 >> b & 1)) << (2 * b);
-      memcpy(&art.size[i][l][y * w + x], ram->at(start + block * 64 + (y % 4 * 4 + x % 4) * 4), 4); }
-    start += w * w * 4; } }
+  for (int i = 0; i < 4; i++) for (int l = 0; l < 9; l++) { const int w = 1024 >> l;
+    for (int y = 0; y < w; y++) for (int x = 0; x < w; x++) art.size[i][l][y * w + x] = texture_texel(ram->at(0), o.textures + (uint32_t(i) << 23), l, x, y); }
   printf("%-22s %9s %9s %9s  %s\n", "setting", "triangles", "ms", "a second", "checksum");
   for (int k = 0; k < DEMO_SETTINGS; k++) {
     const uint32_t picture = o.pictures[o.back], missed = reg_read(SLOPPY_MISSED);

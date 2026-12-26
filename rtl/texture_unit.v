@@ -11,23 +11,35 @@
 // its half-size version, and so on down to 4x4. Each is stored in 64-byte blocks of
 // 4x4 texels, in an order that keeps neighbours close (x and y bits interleaved).
 // Textures are 8 MB apart. A texel of 128 leaves the color as it is.
+//
+// A triangle can name a texture of its own instead of the frame's. In its record:
+//   bytes 44 to 47: where the texture starts, a multiple of 64, plus how many times
+//                   smaller than 1024x1024 it is: 0 to 8 halvings
+//   byte 48:        1: correct for distance   2: see-through   4: always color every pixel
+// A smaller texture is stored like the end of a large one. Its "start" is where the
+// large one's would have been, so usually somewhere before it: see sloppy_texture in
+// software/sloppy.h. u and v count its own texels, and it repeats after its own size.
+// Where a see-through texture's fourth byte is below 128 there is nothing at all.
 module texture_unit #(
   parameter PW = 8,                  // bits that just go along
   parameter LINES_LOG = 9            // blocks in the cache: 512 is 32 KB
 ) (
   input              clk, reset,
-  input      [31:0]  base,           // a multiple of 4096
+  input      [25:0]  start,          // in blocks
   input      [1:0]   count_log,      // 0, 1, 2: average 1, 2 or 4 textures
-  input      [3:0]   level,          // 0 is full size, up to 8
+  input      [3:0]   smaller,        // halvings from 1024x1024, 0 to 8
+  input              see_through,
   input              in_valid,
   output             in_ready,
   input              in_fresh,       // needs a color
-  input      [15:0]  in_u, in_v,     // texels, 4 fraction bits; repeats every 1024 texels
+  input      [3:0]   in_level,       // 0 is full size, up to 8 - smaller
+  input      [15:0]  in_u, in_v,     // texels, 4 fraction bits
   input      [23:0]  in_rgb,
   input      [PW-1:0] in_data,
   output             out_valid,
   input              out_ready,
   output             out_fresh,
+  output             out_hole,       // there is nothing here
   output     [23:0]  out_rgb,
   output     [PW-1:0] out_data,
   output             quiet,
@@ -52,37 +64,42 @@ module texture_unit #(
   // 1: the texel in that size of the texture
   reg         v1, v2, v3, v4, v5;
   reg  [9:0]  tu, tv;
+  reg  [3:0]  level1;                        // counted from 1024x1024
+  wire [9:0]  inside_it = 10'h3ff >> level1;
   reg  [1:0]  image1, image2;
   // 2: its block
-  reg  [16:0] first2;                        // where this size starts, in blocks
+  reg  [16:0] first1;                        // where this size starts, in blocks
+  reg  [25:0] first2;
   reg  [15:0] near2;
   reg  [3:0]  level2, inner2, inner3, inner4, inner5;
   // 3: the block's address, and its place in the cache
-  reg  [18:0] line3;
+  reg  [25:0] line3;
   reg  [LINES_LOG-1:0] place3, place4, place5;
   // 4: what is there now. 5: is it the same block?
-  reg  [18:0] line4, line5;
-  reg  [19:0] tag4;
+  reg  [25:0] line4, line5;
+  reg  [26:0] tag4;
   reg         miss5;
-  reg  [19:0] tags [0:(1<<LINES_LOG)-1];     // {valid, line}
+  reg  [26:0] tags [0:(1<<LINES_LOG)-1];     // {valid, line}
   reg  [LINES_LOG-1:0] clear_at;
   wire [LINES_LOG-1:0] near_place = near2[LINES_LOG-1:0];
-  wire [LINES_LOG-1:0] mix_place  = {image2, {(LINES_LOG-2){1'b0}}} ^ {{(LINES_LOG-8){1'b0}}, level2, 4'd0};
+  wire [LINES_LOG-1:0] mix_place  = {image2, {(LINES_LOG-2){1'b0}}} ^ {{(LINES_LOG-8){1'b0}}, level2, 4'd0}
+                                    ^ start[LINES_LOG-1:0];
   integer i;
+  always @* case (level1)
+    4'd0: first1 = 17'd0;     4'd1: first1 = 17'd65536; 4'd2: first1 = 17'd81920;
+    4'd3: first1 = 17'd86016; 4'd4: first1 = 17'd87040; 4'd5: first1 = 17'd87296;
+    4'd6: first1 = 17'd87360; 4'd7: first1 = 17'd87376; default: first1 = 17'd87380;
+  endcase
   always @(posedge clk) begin
     v1 <= !reset && look; v2 <= !reset && v1; v3 <= !reset && v2; v4 <= !reset && v3; v5 <= !reset && v4;
-    tu <= in_u[13:4] >> level; tv <= in_v[13:4] >> level; image1 <= image;
-    for (i = 0; i < 8; i = i + 1) begin near2[2*i] <= tu[i+2]; near2[2*i+1] <= tv[i+2]; end
-    case (level)
-      4'd0: first2 <= 17'd0;     4'd1: first2 <= 17'd65536; 4'd2: first2 <= 17'd81920;
-      4'd3: first2 <= 17'd86016; 4'd4: first2 <= 17'd87040; 4'd5: first2 <= 17'd87296;
-      4'd6: first2 <= 17'd87360; 4'd7: first2 <= 17'd87376; default: first2 <= 17'd87380;
-    endcase
-    inner2 <= {tv[1:0], tu[1:0]}; level2 <= level; image2 <= image1;
-    line3 <= {image2, first2 + {1'b0, near2}}; place3 <= near_place ^ mix_place; inner3 <= inner2;
+    tu <= in_u[13:4] >> in_level; tv <= in_v[13:4] >> in_level; image1 <= image; level1 <= in_level + smaller;
+    for (i = 0; i < 8; i = i + 1) begin near2[2*i] <= tu[i+2] && inside_it[i+2]; near2[2*i+1] <= tv[i+2] && inside_it[i+2]; end
+    first2 <= start + {7'd0, image1, first1};
+    inner2 <= {tv[1:0], tu[1:0]}; level2 <= level1; image2 <= image1;
+    line3 <= first2 + {10'd0, near2}; place3 <= near_place ^ mix_place; inner3 <= inner2;
     line4 <= line3; place4 <= place3; inner4 <= inner3; tag4 <= tags[place3];
     line5 <= line4; place5 <= place4; inner5 <= inner4; miss5 <= tag4 != {1'b1, line4};
-    if (clearing) tags[clear_at] <= 20'd0;
+    if (clearing) tags[clear_at] <= 27'd0;
     else if (v3) tags[place3] <= {1'b1, line3};
     if (reset) begin
       image <= 2'd0; clearing <= 1'b1; clear_at <= 0;
@@ -96,15 +113,15 @@ module texture_unit #(
   // --------------------------------------------------------------- the memory
   localparam BLOG = 7;                       // room for 32 blocks of 4 beats
   wire         ask_empty, r_empty, r_pop;
-  wire [18:0]  ask_line;
+  wire [25:0]  ask_line;
   wire [127:0] r_data;
   wire         filled_block;
   reg  [5:0]   owed;                         // blocks asked for and not in the cache yet
-  sync_fifo #(.DW(19), .LOG(5)) asks (
+  sync_fifo #(.DW(26), .LOG(5)) asks (
     .clk(clk), .reset(reset), .push(v5 && miss5), .pop(ask_valid && ask_ready), .din(line5),
     .head(ask_line), .empty(ask_empty), .quiet(), .nearly_full());
   assign ask_valid = !ask_empty;
-  assign ask_addr  = base + {7'd0, ask_line[18:17], ask_line[16:0], 6'd0};
+  assign ask_addr  = {ask_line, 6'd0};
   sync_fifo #(.DW(128), .LOG(BLOG)) answers (
     .clk(clk), .reset(reset), .push(rvalid), .pop(r_pop), .din(rdata),
     .head(r_data), .empty(r_empty), .quiet(), .nearly_full());
@@ -132,13 +149,15 @@ module texture_unit #(
   reg          w1, w2, w3;
   reg  [127:0] row1;
   reg  [1:0]   x1, seen;
-  reg  [23:0]  texel2;
+  reg  [31:0]  texel2;
+  reg          hole3;                        // decided by the first texture
   reg  [29:0]  sum3;                         // three of 10 bits
   wire         final_seen = seen == (count_log[1] ? 2'd3 : {1'b0, count_log[0]});
   always @(posedge clk) begin
     if (r_pop) cache[{l_place, beat}] <= r_data;
     row1 <= cache[{l_place, l_inner[3:2]}]; x1 <= l_inner[1:0];
-    texel2 <= row1[x1*32 +: 24];
+    texel2 <= row1[x1*32 +: 32];
+    if (w2 && seen == 2'd0) hole3 <= see_through && !texel2[31];
     if (w2) for (i = 0; i < 3; i = i + 1)
       sum3[i*10 +: 10] <= (seen == 2'd0 ? 10'd0 : sum3[i*10 +: 10]) + {2'd0, texel2[i*8 +: 8]};
     w1 <= !reset && l_pop; w2 <= !reset && w1; w3 <= !reset && w2 && final_seen;
@@ -156,6 +175,7 @@ module texture_unit #(
 
   // ------------------------------------------------- pixels, waiting for theirs
   wire         f_empty, f_quiet, f_pop, f_fresh, t_empty, o_empty, o_quiet, o_hold;
+  wire         t_hole;
   wire [23:0]  f_rgb, t_texel;
   wire [PW-1:0] f_data;
   sync_fifo #(.DW(24+PW), .LOG(6), .ROOM(2)) pixels (
@@ -165,12 +185,12 @@ module texture_unit #(
   sync_fifo #(.DW(1), .LOG(6)) kinds (
     .clk(clk), .reset(reset), .push(in_valid && in_ready), .pop(f_pop), .din(in_fresh),
     .head(f_fresh), .empty(), .quiet(), .nearly_full());
-  sync_fifo #(.DW(24), .LOG(4), .ROOM(5)) texels (
-    .clk(clk), .reset(reset), .push(w3), .pop(f_pop && f_fresh), .din(average),
-    .head(t_texel), .empty(t_empty), .quiet(), .nearly_full(t_hold));
+  sync_fifo #(.DW(25), .LOG(4), .ROOM(5)) texels (
+    .clk(clk), .reset(reset), .push(w3), .pop(f_pop && f_fresh), .din({hole3, average}),
+    .head({t_hole, t_texel}), .empty(t_empty), .quiet(), .nearly_full(t_hold));
 
   // multiply, then keep the result within 255
-  reg          p1, p2, fresh1, fresh2;
+  reg          p1, p2, fresh1, fresh2, hole1, hole2;
   reg  [23:0]  rgb1, tex1;
   reg  [47:0]  lit2;                         // three of 16 bits
   reg  [PW-1:0] data1, data2;
@@ -183,15 +203,15 @@ module texture_unit #(
   endgenerate
   assign f_pop = !f_empty && (!f_fresh || !t_empty) && !o_hold;
   always @(posedge clk) begin
-    fresh1 <= f_fresh; rgb1 <= f_rgb; tex1 <= t_texel; data1 <= f_data;
+    fresh1 <= f_fresh; hole1 <= t_hole; hole2 <= hole1; rgb1 <= f_rgb; tex1 <= t_texel; data1 <= f_data;
     fresh2 <= fresh1; data2 <= data1;
     for (i = 0; i < 3; i = i + 1) lit2[i*16 +: 16] <= {8'd0, rgb1[i*8 +: 8]} * {8'd0, tex1[i*8 +: 8]};
     p1 <= !reset && f_pop; p2 <= !reset && p1;
   end
   // the way out: two more can arrive after o_hold goes high
-  sync_fifo #(.DW(1+24+PW), .LOG(3), .ROOM(4)) finished (
-    .clk(clk), .reset(reset), .push(p2), .pop(out_valid && out_ready), .din({fresh2, rgb2, data2}),
-    .head({out_fresh, out_rgb, out_data}), .empty(o_empty), .quiet(o_quiet), .nearly_full(o_hold));
+  sync_fifo #(.DW(2+24+PW), .LOG(3), .ROOM(4)) finished (
+    .clk(clk), .reset(reset), .push(p2), .pop(out_valid && out_ready), .din({fresh2, hole2, rgb2, data2}),
+    .head({out_fresh, out_hole, out_rgb, out_data}), .empty(o_empty), .quiet(o_quiet), .nearly_full(o_hold));
   assign out_valid = !o_empty;
   // every lookup belongs to a pixel in the queue
   assign quiet     = f_quiet && !p1 && !p2 && o_quiet;

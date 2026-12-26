@@ -36,6 +36,7 @@ static void put(uint32_t a, const Tri& t) {
     if (TEXTURE) { const uint16_t u = t.u[i], v = t.v[i]; memcpy(p + 32 + 2 * i, &u, 2); memcpy(p + 38 + 2 * i, &v, 2); }
     for (int k = 0; k < 3; k++) p[12 + 3 * i + k] = t.c[i][2 - k];
   }
+  if (TEXTURE) { memcpy(p + 44, &t.texture, 4); p[48] = uint8_t(t.perspective | t.holes << 1 | t.fine << 2); }
 }
 static void draw(uint32_t a, uint32_t count) {
   m->draw_addr = a; m->draw_count = count; m->draw_valid = 1; m->clk = 0; m->eval();
@@ -101,7 +102,7 @@ static int run_random(int frames, unsigned seed) {
     while (!m->ready_for_frame) tick();
     if (TEXTURE && f % 10 == 9) { art = sets[f / 10 % 2 ^ 1]; art->write(ram->at(ART)); restart(); }     // other textures
     while (!m->ready_for_frame) tick();
-    Golden g(WIDTH, HEIGHT, LAYERS, art);
+    Golden g(WIDTH, HEIGHT, LAYERS, art); g.memory = ram->at(0);
     // a few big, many small, a long list in one place, or nothing at all
     const int style = f % 5, n = style == 0 ? R(0, 40) : style == 4 ? R(0, 1) : R(100, 900);
     const int hx = R(0, WIDTH * 16), hy = R(0, HEIGHT * 16);
@@ -119,6 +120,7 @@ static int run_random(int frames, unsigned seed) {
           for (int q = 0; q < 3; q++) t.c[k][q] = R(0, 255);
           if (TEXTURE) { t.u[k] = std::min(65535, std::max(0, tu + R(-tr, tr))); t.v[k] = std::min(65535, std::max(0, tv + R(-tr, tr))); }
         }
+        if (TEXTURE && f % 3) random_texture(t, R, ART);
         if (R(0, 4) && int64_t(t.x[1] - t.x[0]) * (t.y[2] - t.y[0]) - int64_t(t.y[1] - t.y[0]) * (t.x[2] - t.x[0]) < 0) {
           std::swap(t.x[1], t.x[2]); std::swap(t.y[1], t.y[2]); }
         put(at + REC * i, t); g.draw(t, c);
@@ -127,7 +129,8 @@ static int run_random(int frames, unsigned seed) {
       at += REC * (count + R(0, 20)); left -= count;
     }
     check(finish(5000000), g, c, "frame " + std::to_string(f) + " (seed " + std::to_string(seed) + ")");
-    triangles += g.n.triangles; copies += m->n_copies; misses += m->n_misses; lookups += uint64_t(g.n.colors) * c.textures; longest = std::max<uint64_t>(longest, n);
+    triangles += g.n.triangles; copies += m->n_copies; 
+    if (f % 3 == 0) { misses += m->n_misses; lookups += uint64_t(g.n.colors) * c.textures; } longest = std::max<uint64_t>(longest, n);
   }
   // about one in sixteen, unless the cache has stopped working
   if (TEXTURE && frames >= 50 && misses * 10 > lookups) die("too many textures were read from memory");

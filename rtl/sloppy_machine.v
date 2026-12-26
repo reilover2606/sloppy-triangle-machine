@@ -32,6 +32,7 @@ module sloppy_machine #(
   input      [47:0]  tri_x, tri_y, tri_z,
   input      [71:0]  tri_rgb,
   input      [47:0]  tri_u, tri_v,   // place on the texture: texels, 4 fraction bits
+  input      [39:0]  tri_tex,        // which texture, and how: see texture_unit
   input              end_frame,
   output             ready_for_frame,
   // textures: see texture_unit
@@ -56,7 +57,7 @@ module sloppy_machine #(
   localparam EW = 36, DW = 21;
   localparam DEPTH = WIDTH*HEIGHT;
   localparam AW = $clog2(DEPTH);
-  localparam BW = 40 + 6*EW + 6*DW + EW + 41 + 72 + 99 + 4 + 48 + 72 + 96;
+  localparam BW = 40 + 6*EW + 6*DW + EW + 41 + 72 + 99 + 4 + 12 + 40 + 192 + 48 + 72;
 
   localparam MEM = 4;       // clocks a memory read takes, end to end
 
@@ -67,7 +68,7 @@ module sloppy_machine #(
     rate_log <= !use_coarse ? 2'd0 : budget >= 7'd48 ? 2'd2 : budget >= 7'd16 ? 2'd1 : 2'd0;
   end
 
-  lod_select lod (
+  lod_select choose_level (
     .clk(clk), .enable(use_lod), .budget(budget), .err0(obj_err0), .err1(obj_err1), .err2(obj_err2),
     .focal_scale(obj_focal_scale), .distance(obj_distance), .level(obj_level));
 
@@ -85,7 +86,7 @@ module sloppy_machine #(
     .x_first(x_first), .x_last(x_last), .y_first(y_first), .y_last(y_last),
     .in_valid(tri_valid && state == S_DRAW), .in_ready(setup_ready),
     .in_x(tri_x), .in_y(tri_y), .in_z(tri_z), .in_rgb(tri_rgb),
-    .in_u(tri_u), .in_v(tri_v), .rate_log(rate_log),
+    .in_u(tri_u), .in_v(tri_v), .in_tex(tri_tex), .rate_log(rate_log),
     .out_valid(setup_valid), .out_ready(!q_full), .out_data(setup_data), .idle(setup_idle));
   // the walker first looks at a triangle a clock after it sees there is one
   sync_fifo #(.DW(BW), .LOG(2), .ROOM(1), .LATE(1)) queue (
@@ -99,9 +100,12 @@ module sloppy_machine #(
   wire [40:0] recip;
   wire [71:0] band, rgb;
   wire [98:0] rband;
-  wire [47:0] z, tex_u, tex_v;
+  wire [47:0] z;
+  wire [95:0] tex_u, tex_v;       // times z, for perspective
+  wire signed [11:0] lod;
+  wire [39:0] tex;
   wire [3:0] level;
-  assign {x0, x1, y0, y1, e_first, bias, dex, dey, area, recip, band, rband, level, tex_v, tex_u, z, rgb} = t;
+  assign {x0, x1, y0, y1, e_first, bias, dex, dey, area, recip, band, rband, level, lod, tex, tex_v, tex_u, z, rgb} = t;
 
   wire tile_valid, tile_ready, tile_tested, pipe_idle;
   wire [63:0] tile_mask;
@@ -119,9 +123,10 @@ module sloppy_machine #(
   wire [39:0] solid_q, p_solid_d;
   wire [K*48-1:0] layers_q, p_layers_d;
   pixel_pipe #(.EW(EW), .DW(DW), .AW(AW), .WIDTH(WIDTH), .K(K), .MEM(MEM), .TEXTURE(TEXTURE)) pipe (
-    .clk(clk), .reset(reset), .soft_on(soft_on), .rate_log(rate_log), .shade_clocks(shade_clocks),
+    .clk(clk), .reset(reset), .soft_on(soft_on), .coarse_log(rate_log), .shade_clocks(shade_clocks),
     .dex(dex), .dey(dey), .area(area), .recip(recip), .band(band), .rband(rband), .z(z), .rgb(rgb),
-    .u(tex_u), .v_tex(tex_v), .level(level), .tex_base(tex_base), .tex_count_log(tex_count_log),
+    .u(tex_u), .v_tex(tex_v), .level(level), .lod(lod), .tex(tex),
+    .tex_base(tex_base), .tex_count_log(tex_count_log),
     .tex_ask(tex_ask), .tex_ask_ready(tex_ask_ready), .tex_addr(tex_addr), .tex_rvalid(tex_rvalid), .tex_rdata(tex_rdata),
     .tile_valid(tile_valid), .tile_ready(tile_ready), .tile_mask(tile_mask),
     .tile_x(tile_x), .tile_y(tile_y), .tile_e(tile_e), .idle(pipe_idle),

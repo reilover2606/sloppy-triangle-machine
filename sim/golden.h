@@ -7,7 +7,8 @@
 #include <vector>
 #include "textures.h"
 
-struct Tri { int x[3], y[3], z[3]; uint8_t c[3][3]; int u[3] = {}, v[3] = {}; };   // x, y in 1/16 pixel; u, v in 1/16 texel
+// x, y in 1/16 pixel; u, v in 1/16 texel. texture: 0 for the frame's, or as in texture_unit.
+struct Tri { int x[3], y[3], z[3]; uint8_t c[3][3]; int u[3] = {}, v[3] = {}; uint32_t texture = 0; bool perspective = false, holes = false, fine = false; };
 struct Config { int budget = 0; bool lod = false, coarse = false, soft = false; int shade_clocks = 1, textures = 0; };
 struct Pixel { uint8_t r, g, b; uint16_t back; bool operator==(const Pixel& o) const {
   return r == o.r && g == o.g && b == o.b && back == o.back; } };
@@ -31,16 +32,24 @@ inline int golden_ramp(int64_t e, int64_t band) {
   return int(e < 0 ? 128 - d : 128 + d);
 }
 
+// a logarithm in steps of 1/8
+inline int golden_log(uint64_t v) {
+  int top = 0;
+  while (v >> top > 1) top++;
+  return top * 8 + int((v << 3 >> top) & 7);
+}
+
 class Golden {
  public:
   struct Layer { int z, cov; uint8_t c[3]; };
   int W, H; size_t K; Counts n; const Textures* art;
+  const uint8_t* memory = nullptr;          // where triangles with their own texture find it
   Golden(int w, int h, size_t k, const Textures* a = nullptr) : W(w), H(h), K(k), art(a), solid(w * h), layers(w * h) {}
 
   void draw(const Tri& t, const Config& cfg) {
     n.triangles++;
     const bool soft = cfg.soft && cfg.budget;
-    const int rate = !cfg.coarse ? 1 : cfg.budget >= 48 ? 4 : cfg.budget >= 16 ? 2 : 1;
+    const int rate = !cfg.coarse || t.fine ? 1 : cfg.budget >= 48 ? 4 : cfg.budget >= 16 ? 2 : 1;
     auto edge = [&](int a, int b, int64_t px, int64_t py) {
       return int64_t(t.x[b] - t.x[a]) * (py - t.y[a]) - int64_t(t.y[b] - t.y[a]) * (px - t.x[a]); };
     const int64_t area = edge(0, 1, t.x[2], t.y[2]);
@@ -61,7 +70,10 @@ class Golden {
     const int64_t recip = (int64_t(1) << 40) / area;
     auto share = [&](int64_t e) { return e <= 0 ? int64_t(0) : e >= area ? int64_t(65536)
                                        : int64_t((unsigned __int128)e * recip >> 24); };
-    const int shrink = golden_shrink(int64_t(t.u[1] - t.u[0]) * (t.v[2] - t.v[0]) - int64_t(t.v[1] - t.v[0]) * (t.u[2] - t.u[0]), area, rate);
+    const int64_t flat = int64_t(t.u[1] - t.u[0]) * (t.v[2] - t.v[0]) - int64_t(t.v[1] - t.v[0]) * (t.u[2] - t.u[0]);
+    const int smaller = t.texture & 15, count = t.texture ? 1 : cfg.textures;
+    const int even_shrink = std::min(8 - smaller, golden_shrink(flat, area, rate));
+    const int steps = golden_log(flat < 0 ? -flat : flat) - golden_log(area) + golden_log(t.z[0]) + golden_log(t.z[1]) + golden_log(t.z[2]);
     // colors last only as long as one triangle; blocks never cross a tile
     std::vector<int> have((x1 / rate - x0 / rate + 1) * (y1 / rate - y0 / rate + 1), -1);
     for (int y = y0; y <= y1; y++) for (int x = x0; x <= x1; x++) {
@@ -81,17 +93,30 @@ class Golden {
       if (kept < 0) {
         n.colors++;
         kept = 0;
-        const int tx = (mix(t.u[0], t.u[1], t.u[2]) / 16 % 1024) >> shrink, ty = (mix(t.v[0], t.v[1], t.v[2]) / 16 % 1024) >> shrink;
+        int u = mix(t.u[0], t.u[1], t.u[2]), v = mix(t.v[0], t.v[1], t.v[2]), shrink = even_shrink;
+        if (t.perspective) {                      // u*z over z, both blended
+          const uint64_t w[3] = {uint64_t(wa), uint64_t(wb), uint64_t(wc)};
+          uint64_t uz = 0, vz = 0, zs = 0;
+          for (int q = 0; q < 3; q++) { const uint64_t s = w[q] * t.z[q]; uz += s * t.u[q]; vz += s * t.v[q]; zs += s; }
+          u = int(uz / zs); v = int(vz / zs);
+          const int here = steps + 3 * 16 * 8 - 3 * golden_log(zs);
+          shrink = std::min(8 - smaller, std::min(8, (here < 0 ? 0 : here / 16) + (rate == 4 ? 2 : rate == 2 ? 1 : 0)));
+        }
+        const int side = 1024 >> (shrink + smaller), tx = (u / 16 % 1024 >> shrink) % side, ty = (v / 16 % 1024 >> shrink) % side;
+        uint32_t texel[4] = {};
+        for (int q = 0; q < count; q++) texel[q] = t.texture ? own_texel(t.texture, shrink + smaller, tx, ty) : art->size[q][shrink][ty * side + tx];
+        if (count && t.holes && !(texel[0] >> 31)) kept = 1 << 24;
         for (int i = 0; i < 3; i++) {
           int c = mix(t.c[0][i], t.c[1][i], t.c[2][i]);
-          if (cfg.textures) {
+          if (count) {
             int sum = 0;
-            for (int q = 0; q < cfg.textures; q++) sum += art->size[q][shrink][ty * (1024 >> shrink) + tx] >> (16 - 8 * i) & 255;
-            c = std::min(255, c * (sum / cfg.textures) / 128);
+            for (int q = 0; q < count; q++) sum += texel[q] >> (16 - 8 * i) & 255;
+            c = std::min(255, c * (sum / count) / 128);
           }
           kept |= c << (8 * i);
         }
       }
+      if (kept >> 24) continue;
       const Layer it{z, cov, {uint8_t(kept), uint8_t(kept >> 8), uint8_t(kept >> 16)}};
       if (cov >= 255) { s = it; n.solid++; continue; }
       n.layers++;
@@ -124,6 +149,7 @@ class Golden {
     return out;
   }
  private:
+  uint32_t own_texel(uint32_t texture, int level, int x, int y) const { return texture_texel(memory, texture & ~63u, level, x, y); }
   std::vector<Layer> solid;
   std::vector<std::vector<Layer>> layers;
 };

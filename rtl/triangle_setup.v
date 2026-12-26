@@ -21,6 +21,7 @@ module triangle_setup #(
   input      [47:0]  in_z,          // {c, b, a}, larger is nearer, never 0
   input      [71:0]  in_rgb,        // {c, b, a}
   input      [47:0]  in_u, in_v,    // {c, b, a}, texels, 4 fraction bits
+  input      [39:0]  in_tex,        // see texture_unit
   input      [1:0]   rate_log,      // coarser colors read smaller textures
   output             out_valid,
   input              out_ready,
@@ -29,14 +30,14 @@ module triangle_setup #(
 );
   wire        back_idle, front_valid, front_idle;
   wire [47:0]  fx, fy;
-  wire [215:0] fc;
+  wire [255:0] fc;
   wire [50:0]  fex, fey;
   wire signed [EW-1:0] farea;
   wire [39:0]  fbox;
-  triangle_front #(.EW(EW), .CW(216)) front (
+  triangle_front #(.EW(EW), .CW(256)) front (
     .clk(clk), .reset(reset), .soft_on(soft_on), .budget(budget),
     .x_first(x_first), .x_last(x_last), .y_first(y_first), .y_last(y_last),
-    .in_valid(in_valid), .in_ready(in_ready), .in_x(in_x), .in_y(in_y), .in_corners({in_v, in_u, in_z, in_rgb}),
+    .in_valid(in_valid), .in_ready(in_ready), .in_x(in_x), .in_y(in_y), .in_corners({in_tex, in_v, in_u, in_z, in_rgb}),
     .out_valid(front_valid), .out_ready(back_idle), .out_x(fx), .out_y(fy), .out_corners(fc),
     .out_ex(fex), .out_ey(fey), .out_area(farea), .out_box(fbox), .idle(front_idle));
 
@@ -49,7 +50,7 @@ module triangle_setup #(
   assign idle      = back_idle && front_idle;
 
   reg [47:0]  x, y;
-  reg [215:0] corners;
+  reg [255:0] corners;
   reg [50:0]  ex, ey;
   reg signed [EW-1:0] area;
   reg [39:0]  box;
@@ -122,35 +123,63 @@ module triangle_setup #(
     end
   endgenerate
 
-  // How far to shrink the texture: half the difference between the bit lengths of
-  // the triangle's area in texels and in pixels. This is ready long before the
-  // dividers are.
-  function [5:0] length(input [35:0] value);
-    integer i;
-    begin
-      length = 6'd0;
-      for (i = 0; i < 36; i = i + 1) if (value[i]) length = i[5:0] + 6'd1;
-    end
-  endfunction
+  // What the pixel stages need for textures. This is ready long before the dividers
+  // are, so one multiplier and one logarithm take the corners in turn.
+  //
+  // Far from the viewer, equal steps on screen are larger steps on the texture. What
+  // does change evenly on screen is u*z and z, so those are what's blended, and each
+  // pixel divides one by the other. Triangles that don't ask for this blend u itself.
   function signed [16:0] apart(input [15:0] a, input [15:0] b);
     apart = $signed({1'b0, a}) - $signed({1'b0, b});
   endfunction
-  wire [47:0] u = corners[167:120], v = corners[215:168];
+  wire [47:0] z = corners[119:72], u = corners[167:120], v = corners[215:168];
+  wire        perspective = corners[248], fine = corners[250];
+  reg  [5:0]  step;                          // clocks since this triangle came in
+  reg  [47:0] left_z, left_u, left_v;        // corners still to multiply, next one lowest
+  reg  [31:0] product;
+  reg  [95:0] pu, pv;
+  always @(posedge clk) begin
+    step <= back_idle ? 6'd0 : step == 6'd63 ? step : step + 6'd1;
+    if (step == 6'd0) begin left_z <= z; left_u <= u; left_v <= v; end
+    else begin
+      left_z <= {left_z[15:0], left_z[47:16]};                 // round twice
+      left_u <= {left_v[15:0], left_u[47:16]}; left_v <= {16'd0, left_v[47:16]};
+    end
+    product <= {16'd0, left_u[15:0]} * (perspective ? {16'd0, left_z[15:0]} : 32'd1);
+    if (step >= 6'd2 && step <= 6'd7) {pv, pu} <= {product, pv, pu[95:32]};
+  end
+
+  // How far to shrink the texture: half the difference between the logarithms of
+  // the triangle's area in texels and in pixels. With perspective it differs from
+  // pixel to pixel, by the cube of z: this adds up the parts that don't.
   reg signed [16:0] ub, uc, vb, vc;
   reg signed [33:0] tp1, tq1, tp, tq, twice;
-  reg        [35:0] texels;
-  reg        [5:0]  t_length, p_length;
-  reg signed [6:0]  shrink;
-  reg        [3:0]  level;
-  wire       [5:0]  wanted = (shrink < 0 ? 6'd0 : {1'b0, shrink[5:1]}) + {4'd0, rate_log};
+  reg        [35:0] texels, measured;
+  wire       [8:0]  log;
+  log_steps #(.N(36)) logarithm (.clk(clk), .value(measured), .log(log));
+  wire       [11:0] part = {3'd0, log[8:3], perspective ? log[2:0] : 3'd0};
+  reg signed [11:0] lod;
+  reg        [3:0]  level;                   // without perspective
+  wire       [5:0]  wanted = (lod < 0 ? 6'd0 : lod[9:4]) + {4'd0, fine ? 2'd0 : rate_log};
   always @(posedge clk) begin
     ub <= apart(u[31:16], u[15:0]); uc <= apart(u[47:32], u[15:0]);
     vb <= apart(v[31:16], v[15:0]); vc <= apart(v[47:32], v[15:0]);
     tp1 <= ub*vc; tq1 <= vb*uc; tp <= tp1; tq <= tq1;
     twice <= tp - tq;
     texels <= twice < 0 ? -{{2{twice[33]}}, twice} : {2'd0, twice};
-    t_length <= length(texels); p_length <= length(area);
-    shrink <= $signed({1'b0, t_length}) - $signed({1'b0, p_length});
+    case (step)
+      6'd8:    measured <= texels;
+      6'd9:    measured <= area;
+      6'd10:   measured <= {20'd0, z[15:0]};
+      6'd11:   measured <= {20'd0, z[31:16]};
+      default: measured <= {20'd0, z[47:32]};
+    endcase
+    case (step)                              // each logarithm three clocks later
+      6'd11:   lod <= $signed(part);
+      6'd12:   lod <= lod - $signed(part);
+      6'd13, 6'd14, 6'd15: if (perspective) lod <= lod + $signed(part);
+      default: ;
+    endcase
     level <= wanted > 6'd8 ? 4'd8 : wanted[3:0];
   end
 
@@ -159,8 +188,7 @@ module triangle_setup #(
   always @(posedge clk)
     near_box <= {box[39:30] - x_first, box[29:20] - x_first, box[19:10] - y_first, box[9:0] - y_first};
   assign out_data = {near_box, e_flat, bias_flat, dex_flat, dey_flat,
-                     area, recip, band_flat, rband_flat, level, corners};
-
+                     area, recip, band_flat, rband_flat, level, lod, corners[255:216], pv, pu, corners[119:0]};
 
   always @(posedge clk) begin
     if (back_idle) begin

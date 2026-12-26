@@ -12,7 +12,8 @@
 // (three of 16 bits, a first), then the colors (blue of a first, 9 bytes), then
 // the depths (three of 16 bits, a first), then zeros. With textures they are 64
 // bytes: the same 32, then u and v of the corners (three of 16 bits each, a first),
-// then zeros. See texture_unit for how textures are stored. Hand over draws while
+// then which texture to use and how (5 bytes, or zeros for the frame's), then zeros.
+// See texture_unit for that, and for how textures are stored. Hand over draws while
 // ready_for_frame is high, then raise end_frame for one clock. frame_done is high
 // for one clock once the whole picture is in memory. Settings and addresses must
 // not change in between.
@@ -154,12 +155,12 @@ module tiled_machine #(
   reg          q_start;
   wire         q_valid, q_take, q_tri, q_last;
   wire [RW-1:0] q_rec;
-  wire [95:0]  q_uv;
+  wire [135:0] q_uv;
   generate
     if (TEXTURE != 0) begin : g_uv
-      assign q_uv = q_rec[351:256];
+      assign q_uv = q_rec[391:256];
     end else begin : g_no_uv
-      assign q_uv = 96'd0;
+      assign q_uv = 136'd0;
     end
   endgenerate
   square_reader #(.SQUARES(COLS*ROWS), .SLOG(SLOG), .SIZE_LOG(SIZE_LOG)) squares (
@@ -186,7 +187,7 @@ module tiled_machine #(
     .y_first({row, 6'd0}), .y_last(y_far > YLAST[9:0] ? YLAST[9:0] : y_far),
     .tri_valid(q_valid && q_tri), .tri_ready(m_tri_ready),
     .tri_x(q_rec[47:0]), .tri_y(q_rec[95:48]), .tri_rgb(q_rec[167:96]), .tri_z(q_rec[215:168]),
-    .tri_u(q_uv[47:0]), .tri_v(q_uv[95:48]), .tex_base(tex_base), .tex_count_log(tex_count_log),
+    .tri_u(q_uv[47:0]), .tri_v(q_uv[95:48]), .tri_tex(q_uv[135:96]), .tex_base(tex_base), .tex_count_log(tex_count_log),
     .tex_ask(tex_ask), .tex_ask_ready(tex_ask_ready), .tex_addr(tex_addr), .tex_rvalid(tex_rvalid), .tex_rdata(rdata),
     .end_frame(q_valid && q_take && q_last), .ready_for_frame(m_ready),
     .pix_hold(w_hold), .pix_valid(m_valid), .pix_addr(m_addr), .pix_rgb(m_rgb), .pix_back(m_back),

@@ -84,8 +84,35 @@ static inline uint32_t sloppy_picture_bytes(sloppy_t m) {
  * u and v in 1/16 texel. Corners must turn clockwise on screen to be drawn. */
 typedef struct { int16_t x, y; uint16_t z; uint8_t r, g, b; uint16_t u, v; } sloppy_corner;
 
-/* Writes one triangle in the machine's format. bytes is sloppy_triangle_bytes. */
-static inline void sloppy_put(void *to, uint32_t bytes, const sloppy_corner c[3]) {
+/* How a triangle is textured, if not just by the frame's textures. */
+typedef struct { uint32_t texture; uint32_t how; } sloppy_look;    /* texture: 0, or from sloppy_texture */
+enum {
+  SLOPPY_PERSPECTIVE = 1,      /* correct for distance: needed unless the triangle is small or faces the viewer */
+  SLOPPY_SEE_THROUGH = 2,      /* nothing is drawn where the texture's fourth byte is below 128 */
+  SLOPPY_FINE = 4              /* a color for every pixel, even with SLOPPY_COARSER_COLORS */
+};
+
+/* A square texture, 1024 >> smaller texels wide, is stored with its smaller versions
+ * after it, down to 4x4. The texel at x, y of version level (0 is the full one) is
+ * sloppy_texel bytes from the start: blue, green, red, and 255 or 0 for see-through. */
+static inline uint32_t sloppy_level_start(uint32_t smaller, uint32_t level) {
+  const uint32_t whole = 1u << (2 * (10 - smaller));               /* texels: this, a quarter of it, ... */
+  return (whole - (whole >> (2 * level))) / 3 * 16;
+}
+static inline uint32_t sloppy_texture_bytes(uint32_t smaller) { return sloppy_level_start(smaller, 9 - smaller); }
+static inline uint32_t sloppy_texel(uint32_t smaller, uint32_t level, uint32_t x, uint32_t y) {
+  uint32_t block = 0, b;
+  for (b = 0; b < 8; b++) block |= (x >> (b + 2) & 1) << (2 * b) | (y >> (b + 2) & 1) << (2 * b + 1);
+  return sloppy_level_start(smaller, level) + block * 64 + ((y & 3) * 4 + (x & 3)) * 4;
+}
+/* What to put in sloppy_look for a texture at that address, a multiple of 64. */
+static inline uint32_t sloppy_texture(uint32_t address, uint32_t smaller) {
+  return (address - sloppy_level_start(0, smaller)) | smaller;
+}
+
+/* Writes one triangle in the machine's format. bytes is sloppy_triangle_bytes. look
+ * needs a machine with textures, and may be 0. */
+static inline void sloppy_put_look(void *to, uint32_t bytes, const sloppy_corner c[3], const sloppy_look *look) {
   uint8_t t[64];
   int i;
   memset(t, 0, sizeof t);
@@ -98,8 +125,13 @@ static inline void sloppy_put(void *to, uint32_t bytes, const sloppy_corner c[3]
     t[32 + 2*i] = (uint8_t)c[i].u; t[33 + 2*i] = (uint8_t)(c[i].u >> 8);
     t[38 + 2*i] = (uint8_t)c[i].v; t[39 + 2*i] = (uint8_t)(c[i].v >> 8);
   }
+  if (look) {
+    for (i = 0; i < 4; i++) t[44 + i] = (uint8_t)(look->texture >> (8 * i));
+    t[48] = (uint8_t)look->how;
+  }
   memcpy(to, t, bytes);
 }
+static inline void sloppy_put(void *to, uint32_t bytes, const sloppy_corner c[3]) { sloppy_put_look(to, bytes, c, 0); }
 
 /* Settings hold until changed. During a frame they wait for the next one. */
 static inline void sloppy_settings(sloppy_t m, uint32_t budget, uint32_t switches, uint32_t clocks_per_color) {

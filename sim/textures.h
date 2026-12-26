@@ -7,6 +7,20 @@
 #include <random>
 #include <vector>
 
+// Where a texel is, counted from the start of a 1024x1024 texture; level 1 is the
+// half-size version and so on.
+inline uint32_t texture_place(int level, uint32_t x, uint32_t y) {
+  uint32_t start = 0, block = 0;
+  for (int l = 0; l < level; l++) start += (1024u >> l) * (1024u >> l) * 4;
+  for (uint32_t b = 0; b < 8; b++) block += ((x / 4 >> b & 1) + 2 * (y / 4 >> b & 1)) << (2 * b);
+  return start + block * 64 + (y % 4 * 4 + x % 4) * 4;
+}
+inline uint32_t texture_texel(const uint8_t* memory, uint32_t start, int level, int x, int y) {
+  uint32_t t;
+  memcpy(&t, memory + uint32_t(start + texture_place(level, uint32_t(x), uint32_t(y))), 4);
+  return t;
+}
+
 struct Textures {
   static const uint32_t BYTES = 4u << 23;
   std::vector<uint32_t> size[4][9];         // size[image][level][y * width + x], blue lowest
@@ -41,15 +55,10 @@ struct Textures {
   }
   void write(uint8_t* to) const {
     for (int i = 0; i < 4; i++) {
-      uint32_t start = uint32_t(i) << 23;
+      const uint32_t start = uint32_t(i) << 23;
       for (int l = 0; l < 9; l++) {
         const uint32_t w = 1024 >> l;
-        for (uint32_t y = 0; y < w; y++) for (uint32_t x = 0; x < w; x++) {
-          uint32_t block = 0;
-          for (uint32_t b = 0, a = x / 4, c = y / 4; b < 8; b++) block += ((a >> b & 1) + 2 * (c >> b & 1)) << (2 * b);
-          memcpy(to + start + block * 64 + (y % 4 * 4 + x % 4) * 4, &size[i][l][y * w + x], 4);
-        }
-        start += w * w * 4;
+        for (uint32_t y = 0; y < w; y++) for (uint32_t x = 0; x < w; x++) memcpy(to + start + texture_place(l, x, y), &size[i][l][y * w + x], 4);
       }
     }
   }
