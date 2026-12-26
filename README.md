@@ -315,7 +315,8 @@ and its C++ simulator, and measures it with a real shader program.
   `ULTRARAM` when building for AMD chips.
 - **The "Board" columns assume 100 MHz.** Vivado says the whole KV260 design works at 150 MHz, and the
   machine by itself at 166. Both are from before the additions for Doom. On a Lattice ECP5,
-  from two random starts, `tiled_machine` reaches 106 and 117 MHz, or 100 and 110 MHz with textures.
+  from two random starts, `tiled_machine` with textures reaches 104 and 109 MHz with those additions,
+  against 100 and 110 before them. Without textures it reached 106 and 117 before them.
 - **On its own, `sloppy_machine` fits only small pictures.** 720x480 needs 47 million bits, twice what
   the Kria chip has. `tiled_machine` needs 17 of the chip's 144 memory blocks at 1008x672, at the cost
   of about 20% more clocks.
