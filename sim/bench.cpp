@@ -14,12 +14,11 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include "Vsloppy_machine.h"
-#include "golden.h"
+#include "scene.h"
 #include "verilated.h"
 
 static Vsloppy_machine* m;
 static void tick() { m->clk = 0; m->eval(); m->clk = 1; m->eval(); m->clk = 0; m->eval(); }
-[[noreturn]] static void die(const std::string& s) { printf("FAILED: %s\n", s.c_str()); exit(1); }
 
 static void settle(const Config& c) {
   m->budget = c.budget; m->use_lod = c.lod; m->use_coarse = c.coarse; m->use_soft = c.soft;
@@ -146,73 +145,10 @@ static int run_random(int frames, unsigned seed) {
   return 0;
 }
 
-struct Object { std::vector<int> err; int scale, dist; std::vector<std::vector<float>> level; };
-static Tri quantize(const float* v, int up) {
-  Tri t;
-  for (int i = 0; i < 3; i++, v += 6) {
-    t.x[i] = int(std::lround(v[0] * 16 * up)); t.y[i] = int(std::lround(v[1] * 16 * up));
-    if (up == 1 && (std::abs(t.x[i]) > 32767 || std::abs(t.y[i]) > 32767)) die("corner is too far off screen");
-    t.z[i] = std::min(65535, std::max(1, int(std::lround(v[2] * 65535))));
-    for (int k = 0; k < 3; k++) t.c[i][k] = uint8_t(std::min(255L, std::max(0L, std::lround(v[3 + k]))));
-  }
-  return t;
-}
-static std::vector<float> compose(const std::vector<Pixel>& p, const std::vector<float>& back, int W, int up) {
-  std::vector<float> o(p.size() * 3);
-  const int w = W * up;
-  for (size_t i = 0; i < p.size(); i++) {
-    const size_t b = ((i / w) / up * W + (i % w) / up) * 3;
-    const uint8_t c[3] = {p[i].r, p[i].g, p[i].b};
-    for (int k = 0; k < 3; k++) o[i * 3 + k] = c[k] + back[b + k] * p[i].back / 256.f;
-  }
-  return o;
-}
-static void save(const std::string& file, const std::vector<float>& a, int W, int H) {
-  std::ofstream f(file, std::ios::binary);
-  f << "P6\n" << W << " " << H << "\n255\n";
-  for (float v : a) f.put(char(uint8_t(std::min(255.f, std::max(0.f, v)))));
-}
-// The circuit compares three simpler versions with the full one. With more
-// versions than that, "none of the three" means ask again about the next three.
-static int ask_level(const Config& c, const Object& o) {
-  const int last = int(o.err.size());
-  int want = last;
-  if (c.lod && c.budget) for (int l = last - 1; l >= 0; l--) if (int64_t(o.err[l]) * o.scale <= int64_t(c.budget) * o.dist) want = l;
-  int got = last;
-  for (int at = 0; at < last; at += 3) {
-    auto e = [&](int i) { return at + i < last ? o.err[at + i] : 65535; };
-    m->obj_err0 = e(0); m->obj_err1 = e(1); m->obj_err2 = e(2);
-    m->obj_focal_scale = o.scale; m->obj_distance = o.dist;
-    for (int t = 0; t < 3; t++) tick();
-    if (m->obj_level != 3) { got = std::min(last, at + int(m->obj_level)); break; }
-  }
-  if (got != want) die("wrong level of detail");
-  return got;
-}
 static int run_scene(const char* file, const std::string& dir, bool scale, int levels) {
-  std::ifstream f(file, std::ios::binary);
-  std::vector<char> raw((std::istreambuf_iterator<char>(f)), {});
-  if (raw.empty()) die("no scene file");
-  const float* p = reinterpret_cast<const float*>(raw.data());
-  const int W = int(*p++), H = int(*p++);
+  const Scene scene(file, levels);
+  const auto& [W, H, back, objs, ref] = scene;
   if (W != WIDTH || H != HEIGHT) die("scene and machine sizes differ");
-  const std::vector<float> back(p, p + W * H * 3); p += W * H * 3;
-  std::vector<Object> objs(size_t(*p++));
-  for (auto& o : objs) {
-    o.err.resize(levels - 1); o.level.resize(levels);
-    for (int& e : o.err) e = int(std::ceil(*p++ * 4096));     // round the error up, never down
-    o.scale = int(std::ceil(*p++ * 16)); o.dist = int(*p++ * 4096);
-    for (auto& l : o.level) { const int n = int(*p++); l.assign(p, p + n * 18); p += n * 18; }
-  }
-  // the reference picture: nine samples per pixel, full detail
-  std::vector<float> ref(W * H * 3, 0.f);
-  {
-    Golden big(W * 3, H * 3, 1);
-    for (auto& o : objs) for (size_t i = 0; i < o.level.back().size(); i += 18) big.draw(quantize(&o.level.back()[i], 3), Config{});
-    const auto px = compose(big.finish(), back, W, 3);
-    for (int y = 0; y < H * 3; y++) for (int x = 0; x < W * 3; x++) for (int k = 0; k < 3; k++)
-      ref[(y / 3 * W + x / 3) * 3 + k] += px[(y * W * 3 + x) * 3 + k] / 9;
-  }
   save(dir + "/reference.ppm", ref, W, H);
   struct Row { const char* name; Config c; };
   std::vector<Row> rows = {{"exact", {}}};
@@ -233,7 +169,7 @@ static int run_scene(const char* file, const std::string& dir, bool scale, int l
       settle(r.c); wait_ready();
       Golden g(W, H, LAYERS);
       for (auto& o : objs) {
-        const int l = ask_level(r.c, o);
+        const int l = ask_level(m, tick, r.c, o);
         for (size_t i = 0; i < o.level[l].size(); i += 18) { const Tri t = quantize(&o.level[l][i], 1); send(t); g.draw(t, r.c); }
       }
       const auto px = finish(W * H);
@@ -242,9 +178,7 @@ static int run_scene(const char* file, const std::string& dir, bool scale, int l
       if (pass) continue;
       const Counts& n = out.n = g.n;
       const auto img = compose(px, back, W, 1);
-      double err = 0;
-      for (size_t i = 0; i < img.size(); i++) err += std::fabs(img[i] - ref[i]);
-      out.err = err / (img.size() * 2.55);
+      out.err = picture_error(img, ref);
       save(dir + "/" + r.name + ".ppm", img, W, H);
       // the write-up's prices: 50 a triangle, 1 a pixel check, 60 a color, 2 a byte
       out.work = 50. * n.triangles + 64. * n.tiles + 60. * n.colors + 2. * (4. * n.ztests + 8. * n.solid + 32. * n.layers);
@@ -294,6 +228,7 @@ int main(int argc, char** argv) {
   Verilated::commandArgs(argc, argv);
   m = new Vsloppy_machine;
   m->reset = 1; m->shade_clocks = 1; m->tri_valid = 0; m->end_frame = 0;
+  m->x_first = 0; m->x_last = WIDTH - 1; m->y_first = 0; m->y_last = HEIGHT - 1; m->pix_hold = 0;
   for (int i = 0; i < 4; i++) tick();
   m->reset = 0; m->eval();
   const std::string mode = argc > 1 ? argv[1] : "random";

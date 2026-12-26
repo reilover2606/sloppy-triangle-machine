@@ -1,25 +1,38 @@
 # make test    random triangles in every mode, circuit against answer key
+# make tiled   the same with outside memory: random triangles, and memory that stalls
 # make scene   the simulator page's rocks: work table, and pictures in build/pictures
 # make scale   bigger scenes: more pixels, more rocks, finer rocks (takes minutes)
+# make memory  the bigger scenes with outside memory, at four memory speeds (takes minutes)
 # make lint    warnings from Verilator
 # make timing  clock speed on a Lattice ECP5, with Yosys and nextpnr (takes a while)
 RTL    := $(wildcard rtl/*.v)
-SIM    := sim/bench.cpp sim/golden.h
+SIM    := sim/bench.cpp sim/scene.h sim/golden.h
 LAYERS ?= 2
 FRAMES ?= 600
 SEED   ?= 1
+TOP    ?= timing_tiled
 # every multiply and shift keeps only the bits it needs, so unused ones are expected
-LINT   := -Wall -Wno-UNUSEDSIGNAL
+LINT   := -Wall -Wno-UNUSEDSIGNAL -Wno-PINCONNECTEMPTY
 BUILD   = verilator --cc --exe --build -j 0 -O3 --x-assign unique --x-initial unique $(LINT) --top-module sloppy_machine \
 	-GWIDTH=$(1) -GHEIGHT=$(2) -GK=$(LAYERS) -CFLAGS "-O2 -std=c++17 -DWIDTH=$(1) -DHEIGHT=$(2) -DLAYERS=$(LAYERS)" \
 	--Mdir $(3) -o bench $(RTL) $(CURDIR)/sim/bench.cpp
 
-.PHONY: all test scene scale lint timing clean
-all: test scene
+BUILD_TILED = verilator --cc --exe --build -j 0 -O3 --x-assign unique --x-initial unique $(LINT) --top-module tiled_machine \
+	-GWIDTH=$(1) -GHEIGHT=$(2) -GK=$(LAYERS) -GCHUNKS=$(3) \
+	-CFLAGS "-O2 -std=c++17 -DWIDTH=$(1) -DHEIGHT=$(2) -DLAYERS=$(LAYERS) -DCHUNKS=$(3)" \
+	--Mdir $(4) -o bench $(RTL) $(CURDIR)/sim/tiled.cpp
+TILED  := sim/tiled.cpp sim/memory.h sim/scene.h sim/golden.h
+
+.PHONY: all test tiled scene scale memory lint timing clean
+all: test tiled scene
 build/small-$(LAYERS)/bench: $(RTL) $(SIM)
 	mkdir -p $(dir $@) && $(call BUILD,64,48,$(dir $@))
 build/full-$(LAYERS)/bench: $(RTL) $(SIM)
 	mkdir -p $(dir $@) && $(call BUILD,360,240,$(dir $@))
+build/tiled-$(LAYERS)/bench: $(RTL) $(TILED)
+	mkdir -p $(dir $@) && $(call BUILD_TILED,200,136,4096,$(dir $@))
+tiled: build/tiled-$(LAYERS)/bench
+	$< random $(FRAMES) $(SEED)
 build/scene.bin: sim/scene.js
 	mkdir -p build && node sim/scene.js $@
 test: build/small-$(LAYERS)/bench
@@ -41,13 +54,27 @@ $(SCALES:%=scale-%): scale-%: build/size-1/bench build/size-2/bench build/size-2
 	mkdir -p build/pictures-$*
 	node sim/scene.js build/scale-$*.bin $(join --size= --crowd= --levels=,$(subst -, ,$*))
 	build/size-$(firstword $(subst -, ,$*))/bench scale build/scale-$*.bin build/pictures-$* $(lastword $(subst -, ,$*))
+# the same cases with outside memory
+MEMORY := 1-1-4 2.8-1-4 2-2-5 2.8-4-5
+build/memory-1/bench: $(RTL) $(TILED)
+	mkdir -p $(dir $@) && $(call BUILD_TILED,360,240,262144,$(dir $@))
+build/memory-2/bench: $(RTL) $(TILED)
+	mkdir -p $(dir $@) && $(call BUILD_TILED,720,480,262144,$(dir $@))
+build/memory-2.8/bench: $(RTL) $(TILED)
+	mkdir -p $(dir $@) && $(call BUILD_TILED,1008,672,262144,$(dir $@))
+.PHONY: $(MEMORY:%=memory-%)
+memory: $(MEMORY:%=memory-%)
+$(MEMORY:%=memory-%): memory-%: build/memory-1/bench build/memory-2/bench build/memory-2.8/bench
+	mkdir -p build/pictures-$*
+	node sim/scene.js build/memory-$*.bin $(join --size= --crowd= --levels=,$(subst -, ,$*))
+	build/memory-$(firstword $(subst -, ,$*))/bench scale build/memory-$*.bin build/pictures-$* $(lastword $(subst -, ,$*))
 lint:
-	verilator --lint-only $(LINT) --top-module sloppy_machine $(RTL)
+	verilator --lint-only $(LINT) --top-module tiled_machine $(RTL)
 timing:
 	mkdir -p build
-	yosys -q -p "read_verilog $(RTL) syn/timing_top.v; synth_ecp5 -abc9 -top timing_top -json build/timing.json"
-	nextpnr-ecp5 --85k --package CABGA756 --speed 8 --json build/timing.json --lpf-allow-unconstrained \
-	  --freq 200 --timing-allow-fail > build/timing.log 2>&1
-	grep 'Max frequency' build/timing.log | tail -1
+	yosys -q -p "read_verilog $(RTL) syn/$(TOP).v; synth_ecp5 -abc9 -top $(TOP) -json build/$(TOP).json"
+	nextpnr-ecp5 --85k --package CABGA756 --speed 8 --json build/$(TOP).json --lpf-allow-unconstrained \
+	  --freq 200 --timing-allow-fail > build/$(TOP).log 2>&1
+	grep 'Max frequency' build/$(TOP).log | tail -1
 clean:
 	rm -rf build

@@ -8,6 +8,7 @@ module scan_out #(
   parameter MEM = 4                 // clocks from raddr to solid_q and layers_q
 ) (
   input                clk, reset, start,
+  input                hold,       // pause; pixels already on their way still come out
   output reg           busy,
   output reg [AW-1:0]  raddr,
   input  [39:0]        solid_q,
@@ -24,17 +25,19 @@ module scan_out #(
   localparam WAIT = MEM + 1 + 2*K + 3;
   localparam [31:0] LAST = DEPTH - 1;
   reg            reading;
-  reg [WAIT:1]   v;
+  reg [WAIT:1]   v, is_last;
+  wire           read = reading && !hold;
   always @(posedge clk) begin
-    v     <= reset ? {WAIT{1'b0}} : {v[WAIT-1:1], reading};
-    we    <= !reset && reading;       // a pixel is cleared the clock after it's read
+    v     <= reset ? {WAIT{1'b0}} : {v[WAIT-1:1], read};
+    is_last <= {is_last[WAIT-1:1], raddr == LAST[AW-1:0]};
+    we    <= !reset && read;       // a pixel is cleared the clock after it's read
     waddr <= raddr;
     if (reset) begin
       busy <= 1'b0; reading <= 1'b0; raddr <= 0;
     end else if (start) begin
       busy <= 1'b1; reading <= 1'b1; raddr <= 0;
     end else begin
-      if (reading) begin
+      if (read) begin
         raddr <= raddr + 1'b1;
         if (raddr == LAST[AW-1:0]) reading <= 1'b0;
       end
@@ -96,5 +99,5 @@ module scan_out #(
   assign out_back  = back3;
   assign out_valid = v[WAIT];
   delay #(.DW(AW), .N(WAIT)) hold_addr (.clk(clk), .d(raddr), .q(out_addr));
-  assign done = out_valid && !v[WAIT-1];
+  assign done = out_valid && is_last[WAIT];
 endmodule
