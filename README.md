@@ -127,7 +127,8 @@ This needs the KV260 board files, from *Tools > Vivado Store > Boards*. It makes
 `0x80000000`, and pictures, triangles and textures must be in the first 2 GB of memory. Video leaves
 through the chip's own DisplayPort circuit.
 
-**3. Make the board's program.** This one needs Vitis, which is in the same free installer:
+**3. Make the board's program.** This one needs *Vitis Embedded Development*, a separate tick in
+the same free installer (about 35 GB):
 
 ```bash
 vitis -s software/kv260/program.py
@@ -155,8 +156,8 @@ stored on the board.
 | Coarser colors, 4 px | 65,280 | 26.9 ms | 37 |
 | Both, 4 px | 38,400 | 22.1 ms | 45 |
 
-**Steps 3 and 4 have not been tried with the real tools or a board.** The program compiles against AMD's
-drivers, and its display setup was run against a pretend monitor.
+Step 3 works in Vitis 2025.2. **Step 4 has not been tried, because it needs a board.** The display setup
+has only been run against a pretend monitor.
 
 ## Results
 
