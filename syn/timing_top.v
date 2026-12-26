@@ -1,7 +1,7 @@
 // Wraps the machine for timing runs only: the machine has far more ports than a
 // chip has pins, so everything goes in and out through shift registers, and the
 // paths that get timed are the machine's own.
-module timing_top #(parameter WIDTH = 64, parameter HEIGHT = 48, parameter K = 2) (
+module timing_top #(parameter WIDTH = 64, parameter HEIGHT = 48, parameter K = 2, parameter TEXTURE = 0) (
   input clk, reset, din, output reg dout
 );
   localparam IN = 7+3+8+48+16+20+1+144+72+1+41, OUT = 2+1+1+1+20+24+9+1+256;
@@ -17,7 +17,7 @@ module timing_top #(parameter WIDTH = 64, parameter HEIGHT = 48, parameter K = 2
     held <= n == 0 ? out : {held[OUT-2:0], 1'b0};
     dout <= held[OUT-1];
   end
-  sloppy_machine #(.WIDTH(WIDTH), .HEIGHT(HEIGHT), .K(K)) machine (
+  sloppy_machine #(.WIDTH(WIDTH), .HEIGHT(HEIGHT), .K(K), .TEXTURE(TEXTURE)) machine (
     .clk(clk), .reset(rst),
     .budget(in[6:0]), .use_lod(in[7]), .use_coarse(in[8]), .use_soft(in[9]), .shade_clocks(in[17:10]),
     .obj_err0(in[33:18]), .obj_err1(in[49:34]), .obj_err2(in[65:50]), .obj_focal_scale(in[81:66]),

@@ -38,13 +38,23 @@ module record_reader #(parameter BEATS = 2) (       // 2 or 4
   localparam [1:0] FINAL = LAST[1:0];
   wire         whole = rvalid && beat == FINAL;
   wire         take = rec_valid && rec_ready;
-  wire         empty;
+  reg          taken;                // a clock later; until then it still counts as owed
+  wire         empty, big_empty, full;
+  wire         move = !big_empty && !full;
+  wire [BEATS*128-1:0] big_head;
   assign rec_valid = !empty;
   sync_fifo #(.DW(BEATS*128), .LOG(LOG)) queue (
-    .clk(clk), .reset(reset), .push(whole), .pop(take), .din({rdata, early}),
-    .head(rec), .empty(empty), .quiet(), .nearly_full());
+    .clk(clk), .reset(reset), .push(whole), .pop(move), .din({rdata, early}),
+    .head(big_head), .empty(big_empty), .quiet(), .nearly_full());
+
+  // The large queue is spread over many memory blocks, so it only ever has to fill
+  // this small one, which answers to whoever takes the records.
+  sync_fifo #(.DW(BEATS*128), .LOG(2), .ROOM(1)) way_out (
+    .clk(clk), .reset(reset), .push(move), .pop(take), .din(big_head),
+    .head(rec), .empty(empty), .quiet(), .nearly_full(full));
 
   always @(posedge clk) begin
+    taken <= !reset && take;
     if (rvalid && !whole) early[beat*128 +: 128] <= rdata;
     if (ask) begin
       araddr <= ask_addr; arlen <= {3'd0, ask_count} * BEATS[7:0] - 8'd1;
@@ -54,7 +64,7 @@ module record_reader #(parameter BEATS = 2) (       // 2 or 4
     end else begin
       if (ask) arvalid <= 1'b1; else if (arready) arvalid <= 1'b0;
       just <= ask ? ask_count : 5'd0;
-      owed <= owed + {2'd0, just} - {{LOG{1'b0}}, take};
+      owed <= owed + {2'd0, just} - {{LOG{1'b0}}, taken};
       room <= !ask && just == 0 && owed <= 7'd48;   // wait until the last request is counted
       if (rvalid) beat <= whole ? 2'd0 : beat + 2'd1;
     end

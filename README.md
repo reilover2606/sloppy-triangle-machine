@@ -65,18 +65,18 @@ with a color taking 1 clock or 60.
 | Setting | Budget | Work | Work on the page | Picture error | Clocks, 1-clock colors | Clocks, 60-clock colors |
 | --- | --- | --- | --- | --- | --- | --- |
 | Exact | none | 100% | 100% | 0.20% | 100% | 100% |
-| Fewer triangles | 1 px | 88% | 91% | 0.21% | 81% | 95% |
+| Fewer triangles | 1 px | 88% | 91% | 0.21% | 82% | 95% |
 | | 2 px | 75% | 80% | 0.28% | 57% | 89% |
-| | 4 px | 57% | 63% | 0.80% | 24% | 79% |
+| | 4 px | 57% | 63% | 0.80% | 25% | 79% |
 | Coarser shading | 1 px | 86% | 80% | 0.29% | 100% | 66% |
 | | 2 px | 86% | 80% | 0.29% | 100% | 66% |
 | | 4 px | 81% | 71% | 0.38% | 100% | 52% |
-| Both | 1 px | 74% | 71% | 0.31% | 81% | 60% |
+| Both | 1 px | 74% | 71% | 0.31% | 82% | 61% |
 | | 2 px | 60% | 59% | 0.38% | 57% | 53% |
-| | 4 px | 35% | 33% | 1.08% | 24% | 23% |
-| Soft edges | 1 px | 327% | 396% | 0.19% | 210% | 342% |
-| | 2 px | 667% | 750% | 0.42% | 212% | 721% |
-| | 4 px | 1588% | 1666% | 0.98% | 229% | 1768% |
+| | 4 px | 35% | 33% | 1.08% | 25% | 23% |
+| Soft edges | 1 px | 327% | 396% | 0.19% | 215% | 340% |
+| | 2 px | 667% | 750% | 0.42% | 217% | 715% |
+| | 4 px | 1588% | 1666% | 0.98% | 235% | 1748% |
 
 With 1-clock colors, triangle setup is the slowest stage, so coarser shading saves no time.
 
@@ -94,16 +94,16 @@ Colors take 60 clocks, except in the last column.
 
 | Picture | Rocks | Triangles in full | Clocks | Of 1 px | Picture error | Clocks, 1-clock colors |
 | --- | --- | --- | --- | --- | --- | --- |
-| 360x240 | 51 | 65,280 | 24% | 25% | 1.08% | 29% |
-| 360x240 | 51 | 1,044,480 | 16% | 28% | 0.91% | 8% |
+| 360x240 | 51 | 65,280 | 24% | 25% | 1.08% | 30% |
+| 360x240 | 51 | 1,044,480 | 16% | 28% | 0.91% | 9% |
 | 720x480 | 51 | 261,120 | 24% | 25% | 0.52% | 29% |
 | 720x480 | 205 | 1,049,600 | 23% | 29% | 1.06% | 17% |
-| 1008x672 | 51 | 65,280 | 22% | 22% | 0.29% | 81% |
+| 1008x672 | 51 | 65,280 | 22% | 22% | 0.29% | 82% |
 | 1008x672 | 205 | 1,049,600 | 23% | 26% | 0.84% | 21% |
 | 1008x672 | 810 | 4,147,200 | 20% | 28% | 1.55% | 12% |
 
 The two savings cover for each other: big triangles leave little to drop but plenty of colors to
-share, and tiny triangles the reverse. The weak case is big triangles with cheap colors, 81%.
+share, and tiny triangles the reverse. The weak case is big triangles with cheap colors, 82%.
 
 ### With real memory
 
@@ -116,11 +116,11 @@ the same memory speed. "Board" is about what a Kria's memory port gives at 100 M
 | 360x240, 51 rocks | 65,280 | 60 clocks | 25% | 25% | 24% | 24% |
 | 1008x672, 51 rocks | 65,280 | 60 clocks | 23% | 23% | 24% | 27% |
 | 720x480, 205 rocks | 1,049,600 | 60 clocks | 23% | 23% | 19% | 17% |
-| 1008x672, 810 rocks | 4,147,200 | 60 clocks | 19% | 18% | 14% | 12% |
+| 1008x672, 810 rocks | 4,147,200 | 60 clocks | 18% | 18% | 14% | 12% |
 | 360x240, 51 rocks | 65,280 | 1 clock | 30% | 30% | 27% | 27% |
 | 1008x672, 51 rocks | 65,280 | 1 clock | 81% | 81% | 78% | 78% |
 | 720x480, 205 rocks | 1,049,600 | 1 clock | 17% | 17% | 14% | 13% |
-| 1008x672, 810 rocks | 4,147,200 | 1 clock | 11% | 11% | 9% | 8% |
+| 1008x672, 810 rocks | 4,147,200 | 1 clock | 12% | 12% | 9% | 8% |
 
 Fewer triangles means less to read, sort and read again: the biggest scene moves 187 MB a frame drawn
 exactly, 64 MB with triangles reduced to 1 px, and 14 MB with both savings at 4 px. Coarser shading
@@ -137,10 +137,10 @@ savings at 4 px, against the exact picture:
 
 | Picture | Color takes | Textures | Always fast | Board | A quarter | An eighth |
 | --- | --- | --- | --- | --- | --- | --- |
-| 360x240, 51 rocks | 1 clock | 4 | 27% | 26% | 21% | 20% |
-| 1008x672, 51 rocks | 1 clock | 4 | 52% | 49% | 39% | 37% |
+| 360x240, 51 rocks | 1 clock | 4 | 27% | 26% | 22% | 21% |
+| 1008x672, 51 rocks | 1 clock | 4 | 53% | 49% | 39% | 37% |
 | 720x480, 205 rocks | 1 clock | 4 | 17% | 17% | 13% | 12% |
-| 1008x672, 810 rocks | 1 clock | 4 | 11% | 12% | 9% | 8% |
+| 1008x672, 810 rocks | 1 clock | 4 | 12% | 12% | 9% | 8% |
 | 360x240, 51 rocks | 60 clocks | 4 | 25% | 24% | 23% | 22% |
 | 1008x672, 51 rocks | 60 clocks | 4 | 24% | 24% | 26% | 29% |
 | 720x480, 205 rocks | 60 clocks | 4 | 21% | 21% | 17% | 15% |
@@ -148,8 +148,8 @@ savings at 4 px, against the exact picture:
 
 - Texture traffic falls to 10% to 15% of what the exact picture reads.
 - The 1008x672 picture of 51 rocks with 1-clock colors, the weakest case, goes from 81% without
-  textures to 72% with one and 49% with four.
-- Against the 1 px triangles of careful software, with four textures, both savings take 20% to 49% of
+  textures to 73% with one and 49% with four.
+- Against the 1 px triangles of careful software, with four textures, both savings take 20% to 53% of
   the clocks. With 60-clock colors it is 22% to 29%.
 - The cost shows more. The average error goes from about 0.4% to 0.6% for the exact picture to 0.8% to
   1.9%, and up close the 4x4 blocks of color visibly blur the surface.
@@ -176,18 +176,17 @@ and its C++ simulator, and measures it with a real shader program.
 - **Not run on a chip yet.** It has only been simulated. Yosys estimates that at 360x240 it needs
   about 25,000 LUTs, 60 multipliers and 43 of the 64 UltraRAM blocks in an AMD Kria K26. Define
   `ULTRARAM` when building for AMD chips.
-- **Clock speed is known only for a different chip.** On a Lattice ECP5, placed and routed at 64x48,
-  `sloppy_machine` reaches about 103 MHz. The design before it was split into short steps reached
-  35 MHz. `tiled_machine` at 1008x672 reaches only 76 MHz, held back by the table of lists in
-  `sorter.v`. With textures it hasn't been timed. The "Board" columns assume 100 MHz.
-  A Kria board needs its own run in Vivado.
+- **Clock speed is known only for a different chip.** On a Lattice ECP5, placed and routed at 1008x672
+  from two random starts, `tiled_machine` reaches 106 and 117 MHz, or 100 and 110 MHz with textures.
+  What limits it now is mostly multipliers with nothing but a register on each side. The "Board" columns
+  assume 100 MHz. A Kria board needs its own run in Vivado.
 - **On its own, `sloppy_machine` fits only small pictures.** 720x480 needs 47 million bits, twice what
   the Kria chip has. `tiled_machine` needs 17 of the chip's 144 memory blocks at 1008x672, at the cost
   of about 20% more clocks.
 - **Textures are simple.** Each is 1024x1024, uncompressed, and read one texel at a time without
   smoothing. All rocks share the same four. They are stretched flat across each triangle, without
   correcting for distance, which only suits small triangles. With textures the machine needs about
-  29,000 LUTs, 72 multipliers and 27 of the 144 memory blocks, by Yosys's estimate.
+  30,000 LUTs, 76 multipliers and 27 of the 144 memory blocks, by Yosys's estimate.
 - **Not connected to a processor or a screen yet.** Triangles and pictures are in memory where a
   processor can reach them, but starting a frame still takes a few signals of its own.
 - **Colors are simple.** Each is a blend of the three corner colors, without the page's fine

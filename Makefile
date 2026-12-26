@@ -12,6 +12,9 @@ SIM    := sim/bench.cpp sim/scene.h sim/golden.h sim/textures.h
 LAYERS ?= 2
 FRAMES ?= 600
 SEED   ?= 1
+# make timing: with textures or not, and the random start for placing
+TEXTURE ?= 0
+START   ?= 1
 TOP    ?= timing_tiled
 # every multiply and shift keeps only the bits it needs, so unused ones are expected
 LINT   := -Wall -Wno-UNUSEDSIGNAL -Wno-PINCONNECTEMPTY
@@ -91,9 +94,9 @@ lint:
 	verilator --lint-only $(LINT) --top-module tiled_machine -GTEXTURE=1 $(RTL)
 timing:
 	mkdir -p build
-	yosys -q -p "read_verilog $(RTL) syn/$(TOP).v; synth_ecp5 -abc9 -top $(TOP) -json build/$(TOP).json"
-	nextpnr-ecp5 --85k --package CABGA756 --speed 8 --json build/$(TOP).json --lpf-allow-unconstrained \
-	  --freq 200 --timing-allow-fail > build/$(TOP).log 2>&1
-	grep 'Max frequency' build/$(TOP).log | tail -1
+	yosys -q -p "read_verilog $(RTL) syn/$(TOP).v; chparam -set TEXTURE $(TEXTURE) $(TOP); synth_ecp5 -abc9 -top $(TOP) -json build/$(TOP)-$(TEXTURE).json"
+	nextpnr-ecp5 --85k --package CABGA756 --speed 8 --json build/$(TOP)-$(TEXTURE).json --lpf-allow-unconstrained \
+	  --freq 200 --timing-allow-fail --seed $(START) --placer-heap-timingweight 40 > build/$(TOP)-$(TEXTURE)-$(START).log 2>&1
+	grep 'Max frequency' build/$(TOP)-$(TEXTURE)-$(START).log | tail -1
 clean:
 	rm -rf build

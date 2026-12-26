@@ -23,14 +23,25 @@ module triangle_front #(parameter EW = 36, parameter CW = 120) (
   output     [39:0]  out_box,            // {x0, x1, y0, y1}
   output             idle
 );
-  reg  v0, v1, v2, v3, v4;
+  reg  v1, v2, v3, v4;
   reg  dead4;                       // facing away, or touching nothing
   wire go = !v4 || dead4 || out_ready;
-  assign in_ready = go;
 
-  // 0: the corners. Everything a later stage needs is carried along.
-  reg [47:0]  fx0, fy0, fx1, fy1, fx2, fy2, fx3, fy3, fx4, fy4;
-  reg [CW-1:0] c0, c1, c2, c3, c4;   // {z, rgb}
+  // 0: the corners, in a short queue. When the pipeline stops, only the queue
+  // notices; in_ready follows from its register, so the stop doesn't ripple back
+  // through everything before this in the same clock.
+  wire          full, empty0, quiet0;
+  wire [47:0]   fx0, fy0;
+  wire [CW-1:0] c0;
+  wire          v0 = !empty0;
+  assign in_ready = !full;
+  sync_fifo #(.DW(CW+96), .LOG(2), .ROOM(1)) entrance (
+    .clk(clk), .reset(reset), .push(in_valid && in_ready), .pop(v0 && go),
+    .din({in_corners, in_y, in_x}), .head({c0, fy0, fx0}), .empty(empty0), .quiet(quiet0), .nearly_full(full));
+
+  // Everything a later stage needs is carried along.
+  reg [47:0]  fx1, fy1, fx2, fy2, fx3, fy3, fx4, fy4;
+  reg [CW-1:0] c1, c2, c3, c4;   // {z, rgb}
 
   // 1: edge directions, bounding box in 1/16 pixels
   function signed [15:0] min3(input signed [15:0] a, input signed [15:0] b, input signed [15:0] c);
@@ -70,8 +81,6 @@ module triangle_front #(parameter EW = 36, parameter CW = 120) (
   always @(posedge clk) begin
     grow_lo <= 18'sd7 - pad; grow_hi <= pad - 18'sd8;
     if (go) begin
-      fx0 <= in_x; fy0 <= in_y; c0 <= in_corners;
-
       x_min <= min3(fx0[15:0], fx0[31:16], fx0[47:32]); x_max <= max3(fx0[15:0], fx0[31:16], fx0[47:32]);
       y_min <= min3(fy0[15:0], fy0[31:16], fy0[47:32]); y_max <= max3(fy0[15:0], fy0[31:16], fy0[47:32]);
       for (n = 0; n < 3; n = n + 1) begin
@@ -95,8 +104,8 @@ module triangle_front #(parameter EW = 36, parameter CW = 120) (
       area4 <= area3; box4 <= box3;
       fx4 <= fx3; fy4 <= fy3; c4 <= c3; ex4 <= ex3; ey4 <= ey3;
     end
-    if (reset) {v0, v1, v2, v3, v4} <= 5'd0;
-    else if (go) {v0, v1, v2, v3, v4} <= {in_valid, v0, v1, v2, v3};
+    if (reset) {v1, v2, v3, v4} <= 4'd0;
+    else if (go) {v1, v2, v3, v4} <= {v0, v1, v2, v3};
   end
 
   assign out_valid   = v4 && !dead4;
@@ -107,5 +116,5 @@ module triangle_front #(parameter EW = 36, parameter CW = 120) (
   assign out_ey      = ey4;
   assign out_area    = area4;
   assign out_box     = box4;
-  assign idle        = !(v0 || v1 || v2 || v3 || v4);
+  assign idle        = !(!quiet0 || v1 || v2 || v3 || v4);
 endmodule
