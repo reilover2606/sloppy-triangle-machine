@@ -93,10 +93,14 @@ At 100 MHz, with 4 textures, 1-clock colors and memory like a Kria's, `make scre
 | Exact | 65,280 | 65.2 ms | 15 |
 | Both savings, 4 px | 38,400 | 32.0 ms | 31 |
 
+At 150 MHz, which Vivado says a Kria allows, `make screen MHZ=150` gives 49.1 ms (20 a second) and
+22.1 ms (45 a second). That is less than 1.5 times as fast, because memory answers no sooner.
+
 ## Vivado and the KV260
 
-**These scripts have not been run in Vivado yet.** They were checked against a small stand-in that
-knows the commands and the wires, so expect the first real run to turn something up.
+`timing.tcl` works in Vivado 2025.2. Aiming for 150 MHz, with textures, at 1008x672, it found 166 MHz for
+the machine and 199 MHz for the screen side, by itself on a K26. **`build.tcl` has not been run in Vivado
+yet.** It was only checked against a small stand-in that knows the commands and the wires.
 
 You need Vivado's free Standard edition, with *Zynq UltraScale+ MPSoCs* ticked in the installer (and
 *Kria SOMs*, if it is listed). Open a terminal in this folder. On Linux, first run
@@ -246,11 +250,9 @@ and its C++ simulator, and measures it with a real shader program.
 - **Not run on a chip yet.** It has only been simulated. Yosys estimates that at 360x240 it needs
   about 25,000 LUTs, 60 multipliers and 43 of the 64 UltraRAM blocks in an AMD Kria K26. Define
   `ULTRARAM` when building for AMD chips.
-- **Clock speed is known only for a different chip.** On a Lattice ECP5, placed and routed at 1008x672
+- **Clock speed is known for the machine by itself.** Vivado gives 166 MHz on a Kria K26. With the rest of
+  a board's design around it, it may be lower. The "Board" columns assume 100 MHz. On a Lattice ECP5,
   from two random starts, `tiled_machine` reaches 106 and 117 MHz, or 100 and 110 MHz with textures.
-  What limits it now is mostly multipliers with nothing but a register on each side. The "Board" columns
-  assume 100 MHz. On their own, the registers reach 170 MHz and the screen's
-  side 107 MHz, where 1280x720 needs 74.25. For a Kria, run `vivado/timing.tcl`.
 - **On its own, `sloppy_machine` fits only small pictures.** 720x480 needs 47 million bits, twice what
   the Kria chip has. `tiled_machine` needs 17 of the chip's 144 memory blocks at 1008x672, at the cost
   of about 20% more clocks.
@@ -258,7 +260,7 @@ and its C++ simulator, and measures it with a real shader program.
   smoothing. All rocks share the same four. They are stretched flat across each triangle, without
   correcting for distance, which only suits small triangles. The whole system, with textures, needs about
   31,000 LUTs, 79 multipliers and 29 of the 144 memory blocks, by Yosys's estimate.
-- **Connected in simulation only.** The Vivado scripts have not been run in Vivado, and there is
+- **Connected in simulation only.** The board design has not been built in Vivado, and there is
   no Linux driver yet. The video has no HDMI encoder: it is plain colors and sync signals, which a board's
   video output has to take from there. Drawing and the screen each have a memory port here; on a board
   both share one memory, which this doesn't model.

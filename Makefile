@@ -63,9 +63,10 @@ SYSTEM_FRAMES ?= 100
 system: system-0 system-1
 system-0 system-1: system-%: build/system-%/bench
 	$< random $(SYSTEM_FRAMES) $(SEED)
+MHZ := 100
 screen: build/screen/bench
 	mkdir -p build/pictures-screen && node sim/scene.js build/screen.bin --uv --size=2.8
-	$< scene build/screen.bin build/pictures-screen
+	$< scene build/screen.bin build/pictures-screen $(MHZ)
 build/scene.bin: sim/scene.js
 	mkdir -p build && node sim/scene.js $@
 test: build/small-$(LAYERS)/bench

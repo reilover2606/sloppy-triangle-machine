@@ -274,11 +274,14 @@ static int run_random(int frames, unsigned seed) {
   return 0;
 }
 
-static int run_scene(const char* file, const std::string& dir) {
+static int run_scene(const char* file, const std::string& dir, int mhz) {
   const Scene s(file, 4); if (s.W != WIDTH || s.H != HEIGHT) die("scene and machine sizes differ");
   const Textures* art = TEXTURE ? new Textures(false) : nullptr;
   size_t most = 0; for (auto& o : s.objs) most += o.level.back().size() / TRIANGLE;
-  power_on(most * 2 * REC + 4096, {"", 25, 5, 1}, art);      // 100 MHz, a screen at 74.25 MHz, a Kria-like memory port each
+  // A screen at 74.25 MHz and a Kria-like memory port each. Memory's delays are
+  // times, 250 and 50 ns, so a faster machine waits more clocks for them.
+  clk_half = 500000 / mhz;
+  power_on(most * 2 * REC + 4096, {"", (mhz * 250 + 999) / 1000, (mhz * 50 + 999) / 1000, 1}, art);
   const uint32_t sky = 0xf6bd3b;
   uint32_t want_missed = 0; int back = 0;
   if (TEXTURE) sloppy_textures(dev, ART, 4);
@@ -319,7 +322,7 @@ static int run_scene(const char* file, const std::string& dir) {
 int main(int argc, char** argv) {
   Verilated::commandArgs(argc, argv); Verilated::randReset(2);
   const std::string mode = argc > 1 ? argv[1] : "random";
-  if (mode == "scene" && argc == 4) return run_scene(argv[2], argv[3]);
+  if (mode == "scene" && argc >= 4) return run_scene(argv[2], argv[3], argc > 4 ? std::max(50, atoi(argv[4])) : 100);
   if (mode == "random") return run_random(argc > 2 ? atoi(argv[2]) : 100, argc > 3 ? strtoul(argv[3], nullptr, 10) : 1);
-  printf("usage: system random [frames] [seed] | system scene FILE OUTDIR\n"); return 2;
+  printf("usage: system random [frames] [seed] | system scene FILE OUTDIR [mhz]\n"); return 2;
 }
