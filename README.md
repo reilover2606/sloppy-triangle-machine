@@ -29,6 +29,7 @@ Needs Verilator, a C++17 compiler and Node.js. Tested with Verilator 5.020.
 ```bash
 make test    # random triangles in every mode
 make scene   # the simulator page's rocks, with pictures in build/pictures
+make scale   # bigger scenes, takes minutes
 make lint
 make timing  # clock speed on a Lattice ECP5; needs Yosys and nextpnr, and is slow
 ```
@@ -69,6 +70,25 @@ With 1-clock colors, triangle setup is the slowest stage, so coarser shading sav
 - Only visible pixels calculate colors. The page always shades in 2x2 groups, as real
   graphics cards do.
 
+### At scale
+
+Clocks for a whole frame, read-out included, with both savings on at 4 px. "Of 1 px" compares
+with triangles reduced to 1 px, closer to what careful software already does.
+Colors take 60 clocks, except in the last column.
+
+| Picture | Rocks | Triangles in full | Clocks | Of 1 px | Picture error | Clocks, 1-clock colors |
+| --- | --- | --- | --- | --- | --- | --- |
+| 360x240 | 51 | 65,280 | 24% | 25% | 1.08% | 29% |
+| 360x240 | 51 | 1,044,480 | 16% | 28% | 0.91% | 8% |
+| 720x480 | 51 | 261,120 | 24% | 25% | 0.52% | 29% |
+| 720x480 | 205 | 1,049,600 | 23% | 29% | 1.06% | 17% |
+| 1008x672 | 51 | 65,280 | 22% | 22% | 0.29% | 81% |
+| 1008x672 | 205 | 1,049,600 | 23% | 26% | 0.84% | 21% |
+| 1008x672 | 810 | 4,147,200 | 20% | 28% | 1.55% | 12% |
+
+The two savings cover for each other: big triangles leave little to drop but plenty of colors to
+share, and tiny triangles the reverse. The weak case is big triangles with cheap colors, 81%.
+
 ### Two layers are enough
 
 Only soft edges use the see-through layers. When a pixel has one too many, the two closest in
@@ -92,8 +112,11 @@ and its C++ simulator, and measures it with a real shader program.
   about 25,000 LUTs, 60 multipliers and 43 of the 64 UltraRAM blocks in an AMD Kria K26. Define
   `ULTRARAM` when building for AMD chips.
 - **Clock speed is known only for a different chip.** On a Lattice ECP5, placed and routed at 64x48,
-  the machine reaches about 95 MHz. The design before it was split into short steps reached 35 MHz.
+  the machine reaches about 103 MHz. The design before it was split into short steps reached 35 MHz.
   A Kria board needs its own run in Vivado.
+- **Memory fits only small pictures.** 720x480 needs 47 million bits, twice what the Kria chip has. Bigger
+  pictures need outside memory, or drawing the picture a piece at a time. These tests give the
+  machine a memory that is always quick, whatever the size.
 - **No way in or out yet.** It still needs a connection to a processor and to a screen.
 - **Colors are simple.** Each is a blend of the three corner colors, without the page's fine
   rock texture, which makes coarser shading look better than it would on detailed surfaces.

@@ -1,5 +1,6 @@
 # make test    random triangles in every mode, circuit against answer key
 # make scene   the simulator page's rocks: work table, and pictures in build/pictures
+# make scale   bigger scenes: more pixels, more rocks, finer rocks (takes minutes)
 # make lint    warnings from Verilator
 # make timing  clock speed on a Lattice ECP5, with Yosys and nextpnr (takes a while)
 RTL    := $(wildcard rtl/*.v)
@@ -13,7 +14,7 @@ BUILD   = verilator --cc --exe --build -j 0 -O3 --x-assign unique --x-initial un
 	-GWIDTH=$(1) -GHEIGHT=$(2) -GK=$(LAYERS) -CFLAGS "-O2 -std=c++17 -DWIDTH=$(1) -DHEIGHT=$(2) -DLAYERS=$(LAYERS)" \
 	--Mdir $(3) -o bench $(RTL) $(CURDIR)/sim/bench.cpp
 
-.PHONY: all test scene lint timing clean
+.PHONY: all test scene scale lint timing clean
 all: test scene
 build/small-$(LAYERS)/bench: $(RTL) $(SIM)
 	mkdir -p $(dir $@) && $(call BUILD,64,48,$(dir $@))
@@ -25,6 +26,21 @@ test: build/small-$(LAYERS)/bench
 	$< random $(FRAMES) $(SEED)
 scene: build/full-$(LAYERS)/bench build/scene.bin
 	mkdir -p build/pictures && $< scene build/scene.bin build/pictures
+# each case is size, crowd, levels: see sim/scene.js. The third size is 2.8, not 3,
+# because the machine draws at most 1024 pixels across.
+SCALES := 1-1-4 1-1-6 2-1-5 2-2-5 2.8-1-4 2.8-2-5 2.8-4-5
+build/size-1/bench: $(RTL) $(SIM)
+	mkdir -p $(dir $@) && $(call BUILD,360,240,$(dir $@))
+build/size-2/bench: $(RTL) $(SIM)
+	mkdir -p $(dir $@) && $(call BUILD,720,480,$(dir $@))
+build/size-2.8/bench: $(RTL) $(SIM)
+	mkdir -p $(dir $@) && $(call BUILD,1008,672,$(dir $@))
+.PHONY: $(SCALES:%=scale-%)
+scale: $(SCALES:%=scale-%)
+$(SCALES:%=scale-%): scale-%: build/size-1/bench build/size-2/bench build/size-2.8/bench
+	mkdir -p build/pictures-$*
+	node sim/scene.js build/scale-$*.bin $(join --size= --crowd= --levels=,$(subst -, ,$*))
+	build/size-$(firstword $(subst -, ,$*))/bench scale build/scale-$*.bin build/pictures-$* $(lastword $(subst -, ,$*))
 lint:
 	verilator --lint-only $(LINT) --top-module sloppy_machine $(RTL)
 timing:
