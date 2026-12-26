@@ -136,7 +136,8 @@ module triangle_setup #(
   wire        perspective = corners[248], fine = corners[250];
   reg  [5:0]  step;                          // clocks since this triangle came in
   reg  [47:0] left_z, left_u, left_v;        // corners still to multiply, next one lowest
-  reg  [31:0] product;
+  reg  [15:0] times_a, times_b;
+  reg  [31:0] product1, product;             // the product gets a clock to travel
   reg  [95:0] pu, pv;
   always @(posedge clk) begin
     step <= back_idle ? 6'd0 : step == 6'd63 ? step : step + 6'd1;
@@ -145,8 +146,10 @@ module triangle_setup #(
       left_z <= {left_z[15:0], left_z[47:16]};                 // round twice
       left_u <= {left_v[15:0], left_u[47:16]}; left_v <= {16'd0, left_v[47:16]};
     end
-    product <= {16'd0, left_u[15:0]} * (perspective ? {16'd0, left_z[15:0]} : 32'd1);
-    if (step >= 6'd2 && step <= 6'd7) {pv, pu} <= {product, pv, pu[95:32]};
+    times_a  <= left_u[15:0]; times_b <= perspective ? left_z[15:0] : 16'd1;
+    product1 <= times_a * times_b;
+    product  <= product1;
+    if (step >= 6'd4 && step <= 6'd9) {pv, pu} <= {product, pv, pu[95:32]};
   end
 
   // How far to shrink the texture: half the difference between the logarithms of
