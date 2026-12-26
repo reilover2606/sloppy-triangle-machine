@@ -127,8 +127,36 @@ This needs the KV260 board files, from *Tools > Vivado Store > Boards*. It makes
 `0x80000000`, and pictures, triangles and textures must be in the first 2 GB of memory. Video leaves
 through the chip's own DisplayPort circuit.
 
-**Still missing for a picture on a board:** a program for its processor that sets aside memory, switches
-the DisplayPort to this video, and calls `software/sloppy.h`.
+**3. Make the board's program.** This one needs Vitis, which is in the same free installer:
+
+```bash
+vitis -s software/kv260/program.py
+```
+
+**4. Run it.** Give the board power, connect its micro-USB socket to the computer and a monitor to its
+HDMI or DisplayPort socket, and open a serial terminal at 115200 baud on the board's console port. Then:
+
+```bash
+xsdb software/kv260/run.tcl
+```
+
+The program draws the rocks four ways, 20 frames each, and prints the real times next to the simulated
+ones. It compares a checksum of every picture with the simulation, so it can tell whether the chip draws
+exactly the right pixels. After that it switches between exact and sloppy every 4 seconds. If the colors
+on the monitor are wrong, press `c` until the sky is orange-yellow and the rocks are purple. Nothing is
+stored on the board.
+
+`make demo` runs the drawing part in simulation, at 150 MHz:
+
+| Setting | Triangles | One frame | Frames a second |
+| --- | --- | --- | --- |
+| Exact | 65,280 | 49.1 ms | 20 |
+| Fewer triangles, 4 px | 38,400 | 43.9 ms | 23 |
+| Coarser colors, 4 px | 65,280 | 26.9 ms | 37 |
+| Both, 4 px | 38,400 | 22.1 ms | 45 |
+
+**Steps 3 and 4 have not been tried with the real tools or a board.** The program compiles against AMD's
+drivers, and its display setup was run against a pretend monitor.
 
 ## Results
 
