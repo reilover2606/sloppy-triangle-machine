@@ -1,7 +1,9 @@
 // Writes the simulator page's field of rocks as triangles for the test bench.
 // The rocks, their placement and the camera are the page's own code. Colors are
 // worked out at each corner, without the page's fine surface texture.
-// Usage: node scene.js out.bin
+// Usage: node scene.js out.bin [--textured]
+// --textured writes {x, y, depth, light, fog, texture strength, rock position}
+// per corner instead of a color, for a shader that works the texture out itself.
 const W=360,H=240,FOC=330,HOR=78,CAMY=2.1;
 const hsh=(x,y,z)=>{let n=Math.imul(x,374761393)^Math.imul(y,668265263)^Math.imul(z,2147483647-1274126177);n=Math.imul(n^n>>>13,1274126177);return((n^n>>>16)>>>0)/4294967295};
 const noise=(x,y,z)=>{const X=Math.floor(x),Y=Math.floor(y),Z=Math.floor(z);x-=X;y-=Y;z-=Z;x*=x*(3-2*x);y*=y*(3-2*y);z*=z*(3-2*z);
@@ -22,6 +24,7 @@ const kinds=[rock(1),rock(2),rock(5)],scene=[];
 {let seed=7;const R=()=>(seed=Math.imul(seed,48271)%2147483647,(seed>>>0)%1000/1000);
  for(let r=0;r<8;r++){const z=5.2*1.36**r,n=3+r;for(let i=0;i<n;i++){const s=.62+.5*R();scene.push({k:kinds[(i+r)%3],z:z+(R()-.5)*z*.18,x:((i+.5)/n-.5)*z*1.25+(R()-.5)*z*.1,s,a:R()*6.28})}}}
 const LX=-.5,LY=.72,LZ=-.48,out=[];
+const textured=process.argv.includes('--textured');
 let count=0;
 for(const o of[...scene].sort((a,b)=>a.z-b.z)){
  const ppu=FOC/o.z*o.s;if(Math.abs(o.x)*FOC/o.z>W/2+2.2*ppu)continue;
@@ -29,7 +32,9 @@ for(const o of[...scene].sort((a,b)=>a.z-b.z)){
  const c=Math.cos(o.a),s=Math.sin(o.a),{P,N,F,err}=o.k;
  const V=P.map(([a,b,d],i)=>{const z=o.z+(c*d-s*a)*o.s,[nx,ny,nz]=N[i];
   const v=.2+.95*Math.max(0,(c*nx+s*nz)*LX+ny*LY+(c*nz-s*nx)*LZ),fog=Math.min(.5,Math.max(0,(o.z-8)/90));
-  return[W/2+FOC*(o.x+(c*a+s*d)*o.s)/z,HOR+FOC*(CAMY-b*o.s)/z,3/z,(34+165*v)*(1-fog)+236*fog,(18+100*v)*(1-fog)+160*fog,(46+122*v)*(1-fog)+84*fog]});
+  const at=[W/2+FOC*(o.x+(c*a+s*d)*o.s)/z,HOR+FOC*(CAMY-b*o.s)/z,3/z];
+  if(textured)return[...at,v,fog,.55*Math.min(1,ppu/26),a,b,d];
+  return[...at,(34+165*v)*(1-fog)+236*fog,(18+100*v)*(1-fog)+160*fog,(46+122*v)*(1-fog)+84*fog]});
  out.push(...err,FOC*o.s,o.z);
  for(const f of F){out.push(f.length);for(const[i,j,k]of f)for(const q of[i,k,j])out.push(...V[q])}   // k before j: y points down
 }

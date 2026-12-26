@@ -67,6 +67,11 @@ With 1-clock colors, triangle setup is the slowest stage, so coarser shading sav
 - Only visible pixels calculate colors. The page always shades in 2x2 groups, as real
   graphics cards do.
 
+## In Vortex
+
+[`vortex/`](vortex/README.md) adds coarser shading to SimX, the C++ simulator of the Vortex
+open-source GPU, and measures it with a real shader program.
+
 ## Limits
 
 - **Not built for a chip yet.** It has only been simulated. Some stages do several

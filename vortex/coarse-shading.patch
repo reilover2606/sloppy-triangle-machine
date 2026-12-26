@@ -1,0 +1,654 @@
+diff --git a/VX_types.toml b/VX_types.toml
+index d985be9..b784df8 100644
+--- a/VX_types.toml
++++ b/VX_types.toml
+@@ -664,7 +664,13 @@ VX_DCR_RASTER_FRAG_PARAM_HI = 0x069
+ # 4-bit sample mask (VX_CSR_FRAG_MASK); a quad is emitted when any sample is
+ # covered. Other values are reserved.
+ VX_DCR_RASTER_SAMPLES       = 0x06A
+-VX_DCR_RASTER_STATE_END     = 0x06B
++# Coarse shading: 0 = one lane shades one pixel, 1 = one lane shades a 2x2 block
++# of pixels. At 1, FRAG_POS counts in blocks and FRAG_MASK carries the block's
++# pixel coverage in place of sample coverage: bit k = pixel (k & 1, k >> 1) of
++# the block. Needs RASTER_SAMPLES = 1 (ignored under multisampling). SimX only:
++# the RTL does not implement it yet. Persists across draws; resets to 0.
++VX_DCR_RASTER_SHADE_RATE    = 0x06B
++VX_DCR_RASTER_STATE_END     = 0x06C
+ 
+ [dcr_geom]
+ # Geometry front end (VX_CFG_EXT_GEOM_ENABLE): the device address of the draw
+diff --git a/sim/simx/raster/raster_core.cpp b/sim/simx/raster/raster_core.cpp
+index de35af4..a8212e7 100644
+--- a/sim/simx/raster/raster_core.cpp
++++ b/sim/simx/raster/raster_core.cpp
+@@ -963,6 +963,7 @@ private:
+     scissor_top_ = dcrs_.read(VX_DCR_RASTER_SCISSOR_Y) & 0xffff;
+     scissor_bottom_ = dcrs_.read(VX_DCR_RASTER_SCISSOR_Y) >> 16;
+     msaa_ = dcrs_.read(VX_DCR_RASTER_SAMPLES) == gfx_rast::RAST_MSAA_SAMPLES;
++    coarse_ = !msaa_ && dcrs_.read(VX_DCR_RASTER_SHADE_RATE) == 1;
+ 
+ #ifdef VX_CFG_EXT_GEOM_ENABLE
+     if (geom_arg_set_[0] || geom_arg_set_[1]) {
+@@ -1616,6 +1617,15 @@ private:
+ 
+   // Round-robin the slices' quad batches onto the shared output buffer, one
+   // batch per cycle.
++  // Coarse shading merges a block's quads on their way to the packer, after
++  // early-Z, so every pixel is still covered and depth-tested on its own.
++  QuadBatch coarsened(QuadBatch batch) const {
++    if (coarse_) {
++      frag_stamp::merge_coarse(batch.stamps);
++    }
++    return batch;
++  }
++
+   void drain_slices() {
+     if (!out_buf_.ready()) {
+       return;
+@@ -1626,7 +1636,7 @@ private:
+       if (ez_mode().enabled) {
+         auto &ez = slices_.at(s).ez;
+         if (ez.state == EzState::SEND && !ez_wave_empty(ez)) {
+-          out_buf_.push(ez_narrowed_wave(ez), cycle_);
++          out_buf_.push(coarsened(ez_narrowed_wave(ez)), cycle_);
+           ez.sent = true;
+           out_slice_rr_ = (s + 1) % kNumSlices;
+           break;
+@@ -1636,7 +1646,7 @@ private:
+ #endif
+       auto &quads = slices_.at(s).quads;
+       if (quads.valid(cycle_)) {
+-        out_buf_.push(quads.front(), cycle_);
++        out_buf_.push(coarsened(quads.front()), cycle_);
+         quads.pop();
+         out_slice_rr_ = (s + 1) % kNumSlices;
+         break;
+@@ -2225,6 +2235,8 @@ private:
+   uint64_t pids_base_ = 0;
+   // 4x multisampling (VX_DCR_RASTER_SAMPLES).
+   bool msaa_ = false;
++  // One lane shades a 2x2-pixel block (VX_DCR_RASTER_SHADE_RATE).
++  bool coarse_ = false;
+   // Draw-wide scissor; every primitive narrows it to its record's own rectangle.
+   uint32_t scissor_left_ = 0;
+   uint32_t scissor_top_ = 0;
+diff --git a/sim/simx/raster/raster_unit.h b/sim/simx/raster/raster_unit.h
+index fbe8db2..87b412b 100644
+--- a/sim/simx/raster/raster_unit.h
++++ b/sim/simx/raster/raster_unit.h
+@@ -104,6 +104,36 @@ inline uint32_t frag_pid(Stamp stamp) {
+   return uint32_t(stamp) & ((uint32_t(1) << kPidBits) - 1);
+ }
+ 
++// Coarse shading (VX_DCR_RASTER_SHADE_RATE = 1). The four quads of a 4x4-pixel
++// block become one quad of 2x2-pixel blocks: quad p of the block turns into lane
++// p, and its four pixels' coverage takes the place of lane p's sample coverage.
++// The stamp keeps its size and layout; positions count in units of two pixels.
++template <size_t N>
++void merge_coarse(std::array<RasterStamp, N> &stamps) {
++  static_assert(N >= 4, "a batch must hold a whole 4x4-pixel block");
++  constexpr uint32_t pos_mask = (1u << kPosBits) - 1u;
++  RasterStamp out;
++  for (const auto &s : stamps) {
++    const uint32_t cover = s.pos_mask & 0xfu;
++    if (cover == 0) {
++      continue; // a filler, or culled whole
++    }
++    const uint32_t qx = (s.pos_mask >> 4) & pos_mask;
++    const uint32_t qy = (s.pos_mask >> (4 + kPosBits)) & pos_mask;
++    const uint32_t p = (qy & 1) * 2 + (qx & 1);
++    uint32_t zcover = 0; // pixels past early-Z: sample 0 of each
++    for (uint32_t i = 0; i < 4; ++i) {
++      zcover |= ((s.zmask >> (4 * i)) & 1u) << i;
++    }
++    out.pid = s.pid;
++    out.pos_mask |= ((qy >> 1) << (4 + kPosBits)) | ((qx >> 1) << 4) | (1u << p);
++    out.smask |= cover << (4 * p);
++    out.zmask |= zcover << (4 * p);
++  }
++  stamps.fill(RasterStamp{});
++  stamps[0] = out;
++}
++
+ } // namespace frag_stamp
+ 
+ class RasterCore;
+diff --git a/sw/kernel/include/vx_graphics.h b/sw/kernel/include/vx_graphics.h
+index 232f845..b4a71aa 100644
+--- a/sw/kernel/include/vx_graphics.h
++++ b/sw/kernel/include/vx_graphics.h
+@@ -188,6 +188,13 @@ inline void vx_frag_order_release() {
+ #define vx_frag_y(p)       VX_FRAG_POS_Y((p).pos)
+ #define vx_frag_covered(p) VX_FRAG_POS_COVERED((p).pos)
+ 
++// Coarse shading (VX_DCR_RASTER_SHADE_RATE = 1): the lane stands for a 2x2 block
++// of pixels, and vx_frag_x/y count in blocks. Pixel k (0..3) of the block is at
++// (vx_frag_coarse_x(p, k), vx_frag_coarse_y(p, k)), and the primitive covers it
++// when bit k of vx_frag_mask() is set. Shade once, then export each covered pixel.
++#define vx_frag_coarse_x(p, k) ((vx_frag_x(p) << 1) | ((k) & 1))
++#define vx_frag_coarse_y(p, k) ((vx_frag_y(p) << 1) | ((k) >> 1))
++
+ // Load this lane's fragment stamp {pos, pid} into `p`.
+ //
+ // The stamp arrives with the launch — the raster engine packs it into the launch
+diff --git a/tests/graphics/Makefile b/tests/graphics/Makefile
+index 175990f..ee8c389 100644
+--- a/tests/graphics/Makefile
++++ b/tests/graphics/Makefile
+@@ -8,7 +8,7 @@ include $(ROOT_DIR)/config.mk
+ # ci/blackbox.sh (per-image args + PNG refs); this aggregator covers the
+ # build/clean sweep and manual use.
+ TESTS := gfx_tex gfx_tex4 gfx_om gfx_raster gfx_draw3d gfx_frag_order \
+-         gfx_pipeline_tex gfx_pipeline_om gfx_pipeline_raster gfx_om_fixed
++         gfx_pipeline_tex gfx_pipeline_om gfx_pipeline_raster gfx_om_fixed gfx_coarse
+ 
+ BACKENDS := simx rtlsim opae xrt
+ 
+diff --git a/tests/graphics/gfx_coarse/Makefile b/tests/graphics/gfx_coarse/Makefile
+new file mode 100644
+index 0000000..1416859
+--- /dev/null
++++ b/tests/graphics/gfx_coarse/Makefile
+@@ -0,0 +1,23 @@
++ROOT_DIR := $(realpath ../../..)
++include $(ROOT_DIR)/config.mk
++
++# RASTER for the shading rate, OM for depth, color and early-Z.
++CONFIGS := $(if $(findstring -DVX_CFG_EXT_RASTER_ENABLE,$(CONFIGS)),$(CONFIGS),$(CONFIGS) -DVX_CFG_EXT_RASTER_ENABLE)
++CONFIGS := $(if $(findstring -DVX_CFG_EXT_OM_ENABLE,$(CONFIGS)),$(CONFIGS),$(CONFIGS) -DVX_CFG_EXT_OM_ENABLE)
++
++PROJECT := gfx_coarse
++
++SRC_DIR := $(VORTEX_HOME)/tests/graphics/$(PROJECT)
++
++SRCS := $(SRC_DIR)/main.cpp
++
++VX_SRCS := $(SRC_DIR)/kernel.cpp
++
++VX_CFLAGS += -I$(VORTEX_HOME)/sw/common -I$(THIRD_PARTY_DIR) -ffp-contract=off
++CXXFLAGS += -I$(VORTEX_HOME)/sw/common -I$(THIRD_PARTY_DIR) -ffp-contract=off
++
++KERNEL_LIB := vortex2
++
++OPTS ?= -s rocks.bin
++
++include ../common.mk
+diff --git a/tests/graphics/gfx_coarse/common.h b/tests/graphics/gfx_coarse/common.h
+new file mode 100644
+index 0000000..eacfead
+--- /dev/null
++++ b/tests/graphics/gfx_coarse/common.h
+@@ -0,0 +1,52 @@
++#ifndef _COMMON_H_
++#define _COMMON_H_
++
++#include <stdint.h>
++
++struct kernel_arg_t {
++  uint64_t prim_addr;
++  uint32_t aperture_xbits;
++  uint32_t aperture_record_shift;
++  uint32_t flat_ids; // color = primitive id, to check coverage and depth exactly
++};
++
++// The rocks' surface, shared by the shader and the host's reference picture.
++// Everything here runs once per color, so it is what coarse shading saves.
++inline float rock_hash(int32_t x, int32_t y, int32_t z) {
++  uint32_t n = ((uint32_t)x * 374761393u) ^ ((uint32_t)y * 668265263u) ^ ((uint32_t)z * 873357470u);
++  n = (n ^ (uint32_t)((int32_t)n >> 13)) * 1274126177u;
++  n ^= (uint32_t)((int32_t)n >> 16);
++  return (float)n * (1.0f / 4294967295.0f);
++}
++
++inline float rock_mix(float a, float b, float t) { return a + (b - a) * t; }
++
++inline float rock_noise(float x, float y, float z) {
++  int32_t X = (int32_t)x, Y = (int32_t)y, Z = (int32_t)z;
++  X -= (x < (float)X); // floor
++  Y -= (y < (float)Y);
++  Z -= (z < (float)Z);
++  x -= (float)X;
++  y -= (float)Y;
++  z -= (float)Z;
++  x *= x * (3.0f - 2.0f * x);
++  y *= y * (3.0f - 2.0f * y);
++  z *= z * (3.0f - 2.0f * z);
++  float near = rock_mix(rock_mix(rock_hash(X, Y, Z), rock_hash(X + 1, Y, Z), x),
++                        rock_mix(rock_hash(X, Y + 1, Z), rock_hash(X + 1, Y + 1, Z), x), y);
++  float far = rock_mix(rock_mix(rock_hash(X, Y, Z + 1), rock_hash(X + 1, Y, Z + 1), x),
++                       rock_mix(rock_hash(X, Y + 1, Z + 1), rock_hash(X + 1, Y + 1, Z + 1), x), y);
++  return rock_mix(near, far, z);
++}
++
++inline uint32_t rock_byte(float c) { return c <= 0.0f ? 0u : c >= 255.0f ? 255u : (uint32_t)c; }
++
++inline uint32_t rock_color(float light, float fog, float strength, float ox, float oy, float oz) {
++  float n = rock_noise(ox * 9.0f, oy * 9.0f, oz * 9.0f) + 0.6f * rock_noise(ox * 21.0f, oy * 21.0f, oz * 21.0f);
++  float v = light * (1.0f + strength * (n - 0.8f));
++  float k = 1.0f - fog;
++  return 0xff000000u | (rock_byte((34.0f + 165.0f * v) * k + 236.0f * fog) << 16)
++       | (rock_byte((18.0f + 100.0f * v) * k + 160.0f * fog) << 8) | rock_byte((46.0f + 122.0f * v) * k + 84.0f * fog);
++}
++
++#endif
+diff --git a/tests/graphics/gfx_coarse/kernel.cpp b/tests/graphics/gfx_coarse/kernel.cpp
+new file mode 100644
+index 0000000..732c028
+--- /dev/null
++++ b/tests/graphics/gfx_coarse/kernel.cpp
+@@ -0,0 +1,67 @@
++// Fragment shaders for the coarse shading test: one color per pixel, or one
++// color per 2x2 block written to each pixel of the block the triangle covers.
++// Coverage and depth are per pixel in both.
++#include <vx_spawn2.h>
++#include <vx_graphics.h>
++#include "common.h"
++
++using namespace vortex::graphics;
++
++static inline uint32_t shade(const kernel_arg_t* arg, const rast_prim_t& prim, uint32_t pid, int32_t x, int32_t y) {
++    if (arg->flat_ids) {
++        return 0xff000000u | (pid + 1);
++    }
++    auto edge = [&](int k) {
++        return (float)fixed16_t::make(prim.edges[k].x.data() * x + prim.edges[k].y.data() * y + prim.edges[k].z.data());
++    };
++    const float f0 = edge(0), f1 = edge(1), f2 = edge(2);
++    const float recip = 1.0f / (f0 + f1 + f2);
++    const float dx = f0 * recip, dy = f1 * recip;
++    auto mix = [&](const rast_attrib_t& a) { return (float)a.x * dx + (float)a.y * dy + (float)a.z; };
++    return rock_color(mix(prim.attribs.r), mix(prim.attribs.g), mix(prim.attribs.b), mix(prim.attribs.u),
++                      mix(prim.attribs.v), mix(prim.attribs.w0));
++}
++
++// The depth plane early-Z evaluates, bit for bit, held to the 24-bit range.
++static inline uint32_t depth_at(const rast_prim_t& prim, int32_t x, int32_t y) {
++    const int32_t z = prim.attribs.z.x.data() * x + prim.attribs.z.y.data() * y + prim.attribs.z.z.data();
++    return z < 0 ? 0u : (z > (int32_t)OM_DEPTH_MASK ? (uint32_t)OM_DEPTH_MASK : (uint32_t)z);
++}
++
++static inline void put(const kernel_arg_t* arg, uint32_t x, uint32_t y, uint32_t color, uint32_t depth) {
++    vx_om_export_both(VX_OM_APERTURE_ADDR_PAIR(arg->aperture_xbits, arg->aperture_record_shift, x, y), color,
++                      VX_OM_DEPTH_WORD(depth, 0, 0));
++}
++
++__kernel void kernel_main(kernel_arg_t* __UNIFORM__ arg) {
++    frag_payload_t p;
++    vx_frag_load(p);
++    const uint32_t x = vx_frag_x(p), y = vx_frag_y(p);
++    const rast_prim_t& prim = ((const rast_prim_t*)arg->prim_addr)[p.pid];
++    const uint32_t color = shade(arg, prim, p.pid, x, y);
++    const uint32_t depth = depth_at(prim, x, y);
++    vx_frag_order_wait();
++    if (vx_frag_covered(p)) {
++        put(arg, x, y, color, depth);
++    }
++    vx_frag_order_release();
++}
++
++__kernel void kernel_coarse(kernel_arg_t* __UNIFORM__ arg) {
++    frag_payload_t p;
++    vx_frag_load(p);
++    const uint32_t mask = (vx_frag_mask() >> 4) & 0xf; // the block's pixels past early-Z
++    const rast_prim_t& prim = ((const rast_prim_t*)arg->prim_addr)[p.pid];
++    // The first covered pixel, so the color never comes from outside the triangle.
++    const uint32_t first = (mask & 1) ? 0 : (mask & 2) ? 1 : (mask & 4) ? 2 : 3;
++    const uint32_t color = shade(arg, prim, p.pid, vx_frag_coarse_x(p, first), vx_frag_coarse_y(p, first));
++    vx_frag_order_wait();
++    #pragma unroll
++    for (uint32_t k = 0; k < 4; ++k) {
++        if ((mask >> k) & 1) {
++            const uint32_t x = vx_frag_coarse_x(p, k), y = vx_frag_coarse_y(p, k);
++            put(arg, x, y, color, depth_at(prim, x, y));
++        }
++    }
++    vx_frag_order_release();
++}
+diff --git a/tests/graphics/gfx_coarse/main.cpp b/tests/graphics/gfx_coarse/main.cpp
+new file mode 100644
+index 0000000..78a6257
+--- /dev/null
++++ b/tests/graphics/gfx_coarse/main.cpp
+@@ -0,0 +1,342 @@
++// Coarse shading test and benchmark. Draws a field of rocks at one color per
++// pixel and at one color per 2x2 block, with an optional triangle budget.
++//
++// Check: with a flat color per triangle the two rates must give the same color
++// and depth in every pixel, because coarse shading changes only how often the
++// color is calculated.
++#include <algorithm>
++#include <cmath>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <fstream>
++#include <string>
++#include <unistd.h>
++#include <unordered_map>
++#include <vector>
++#include <VX_types.h>
++#include <gfx_setup.h>
++#include <graphics.h>
++#include <util.h>
++#include <vortex2.h>
++#include "common.h"
++
++using namespace vortex;
++
++#define RT_CHECK(_expr)                                      \
++  do {                                                       \
++    int _ret = _expr;                                        \
++    if (0 == _ret)                                           \
++      break;                                                 \
++    printf("Error: '%s' returned %d!\n", #_expr, (int)_ret); \
++    exit(1);                                                 \
++  } while (false)
++
++static vx_device_h device;
++static vx_queue_h queue;
++static vx_module_h module_;
++static int W, H;
++
++struct Corner { float x, y, z, light, fog, strength, ox, oy, oz; };
++struct Object { float err[3], scale, dist; std::vector<Corner> level[4]; };
++struct Picture { std::vector<uint32_t> color, depth; uint64_t cycles, instrs; };
++
++static uint64_t counter(uint32_t csr, bool sum) {
++  uint64_t cores = 0, total = 0;
++  RT_CHECK(vx_device_query(device, VX_CAPS_NUM_CORES, &cores));
++  for (uint32_t c = 0; c < cores; ++c) {
++    uint64_t v = 0;
++    RT_CHECK(vx_device_mpm_query(device, VX_DCR_MPM_CLASS_BASE, csr, c, &v));
++    total = sum ? total + v : std::max(total, v);
++  }
++  return total;
++}
++
++static vx_buffer_h upload(const void* data, size_t size, uint32_t flags, uint64_t* addr) {
++  vx_buffer_h buf = nullptr;
++  RT_CHECK(vx_buffer_create(device, size, flags, &buf));
++  RT_CHECK(vx_buffer_address(buf, addr));
++  vx_event_h ev = nullptr;
++  RT_CHECK(vx_enqueue_write(queue, buf, 0, data, size, 0, nullptr, &ev));
++  RT_CHECK(vx_event_wait_value(ev, 1, VX_TIMEOUT_INFINITE));
++  vx_event_release(ev);
++  return buf;
++}
++
++static std::vector<uint32_t> download(vx_buffer_h buf, size_t words) {
++  std::vector<uint32_t> out(words);
++  vx_event_h ev = nullptr;
++  RT_CHECK(vx_enqueue_read(queue, out.data(), buf, 0, words * 4, 0, nullptr, &ev));
++  RT_CHECK(vx_event_wait_value(ev, 1, VX_TIMEOUT_INFINITE));
++  vx_event_release(ev);
++  return out;
++}
++
++static void dcr(uint32_t addr, uint32_t value) {
++  RT_CHECK(vx_enqueue_dcr_write(queue, addr, value, 0, nullptr, nullptr));
++}
++
++struct Draw {
++  std::vector<uint8_t> tiles, prims;
++  uint32_t num_tiles = 0, sent = 0, kept = 0;
++};
++
++static Draw build(const std::vector<Object>& objects, float budget) {
++  Draw d;
++  std::unordered_map<uint32_t, graphics::vertex_t> verts;
++  std::vector<graphics::primitive_t> prims;
++  std::vector<const Corner*> corners;
++  for (auto& o : objects) {
++    int l = 3;
++    if (budget > 0) {
++      for (l = 0; l < 3 && o.err[l] * o.scale > budget * o.dist; ++l) {}
++    }
++    for (size_t i = 0; i < o.level[l].size(); i += 3) {
++      const Corner* c = &o.level[l][i];
++      ++d.sent;
++      if ((c[1].x - c[0].x) * (c[2].y - c[0].y) - (c[1].y - c[0].y) * (c[2].x - c[0].x) <= 0) {
++        continue; // faces away
++      }
++      const uint32_t base = verts.size();
++      for (int k = 0; k < 3; ++k) {
++        graphics::vertex_t v{};
++        v.pos[0] = 2 * c[k].x / W - 1;
++        v.pos[1] = 2 * c[k].y / H - 1;
++        v.pos[2] = 1 - 2 * std::min(c[k].z, 1.0f); // 1/distance is straight across the screen
++        v.pos[3] = 1;
++        v.color[0] = c[k].light;
++        v.color[1] = c[k].fog;
++        v.color[2] = c[k].strength;
++        v.color[3] = float(prims.size()) / 1024; // finds this triangle again below
++        v.texcoord[0] = c[k].ox;
++        v.texcoord[1] = c[k].oy;
++        v.varying2[0] = c[k].oz;
++        verts[base + k] = v;
++      }
++      prims.push_back({base, base + 1, base + 2});
++      corners.push_back(c);
++    }
++  }
++  d.num_tiles = graphics::Binning(d.tiles, d.prims, verts, prims, W, H, 0.0f, 1.0f, VX_CFG_RASTER_BIN_LOG_SIZE);
++  // Binning() rounds every triangle's edges on their own, which leaves pinholes
++  // between neighbours. Replace them with exact edges through corners on a 1/16
++  // pixel grid. Edge k faces corner k; all three are scaled by 1/16 to fit Q15.16.
++  auto* recs = (graphics::rast_prim_t*)d.prims.data();
++  for (size_t i = 0; i < d.prims.size() / sizeof(*recs); ++i) {
++    const Corner* c = corners.at(size_t(std::lround((float)recs[i].attribs.a.z * 1024)));
++    int64_t x[3], y[3];
++    for (int k = 0; k < 3; ++k) {
++      x[k] = std::lround(c[k].x * 16);
++      y[k] = std::lround(c[k].y * 16);
++    }
++    for (int k = 0; k < 3; ++k) {
++      const int a = (k + 1) % 3, b = (k + 2) % 3;
++      const int64_t ex = -(y[b] - y[a]), ey = x[b] - x[a];
++      const int64_t ec = -(ex * x[a] + ey * y[a]) + 8 * ex + 8 * ey; // at the pixel's centre
++      if (std::llabs(ec) >= (int64_t(1) << 27)) {
++        printf("Error: a triangle is too large for its edges!\n");
++        exit(1);
++      }
++      recs[i].edges[k].x = graphics::FloatE::make(int32_t(ex * 256));
++      recs[i].edges[k].y = graphics::FloatE::make(int32_t(ey * 256));
++      recs[i].edges[k].z = graphics::FloatE::make(int32_t(ec * 16));
++    }
++  }
++  d.kept = d.prims.size() / sizeof(graphics::rast_prim_t);
++  if (d.kept > 65536) {
++    printf("Error: %u triangles are more than one pass holds!\n", d.kept);
++    exit(1);
++  }
++  return d;
++}
++
++static Picture render(const Draw& d, bool coarse, bool flat_ids) {
++  const size_t words = size_t(W) * H;
++  uint64_t tile_addr, prim_addr, color_addr, depth_addr, arg_addr;
++  const std::vector<uint32_t> color(words, 0), depth(words, OM_DEPTH_MASK);
++  vx_buffer_h bufs[] = {
++    upload(d.tiles.data(), d.tiles.size(), VX_MEM_READ, &tile_addr),
++    upload(d.prims.data(), d.prims.size(), VX_MEM_READ, &prim_addr),
++    upload(color.data(), words * 4, VX_MEM_READ_WRITE, &color_addr),
++    upload(depth.data(), words * 4, VX_MEM_READ_WRITE, &depth_addr),
++    nullptr,
++  };
++  kernel_arg_t arg{};
++  arg.prim_addr = prim_addr;
++  arg.aperture_xbits = log2ceil(W);
++  arg.aperture_record_shift = 3; // color and depth
++  arg.flat_ids = flat_ids;
++  bufs[4] = upload(&arg, sizeof(arg), VX_MEM_READ, &arg_addr);
++
++  vx_kernel_h kernel = nullptr;
++  uint64_t entry = 0;
++  RT_CHECK(vx_module_get_kernel(module_, coarse ? "kernel_coarse" : "main", &kernel));
++  RT_CHECK(vx_kernel_address(kernel, &entry));
++
++  dcr(VX_DCR_RASTER_TBUF_ADDR, tile_addr / 64);
++  dcr(VX_DCR_RASTER_TILE_COUNT, d.num_tiles);
++  dcr(VX_DCR_RASTER_PBUF_ADDR, prim_addr / 64);
++  dcr(VX_DCR_RASTER_PBUF_STRIDE, sizeof(graphics::rast_prim_t));
++  dcr(VX_DCR_RASTER_SCISSOR_X, uint32_t(W) << 16);
++  dcr(VX_DCR_RASTER_SCISSOR_Y, uint32_t(H) << 16);
++  dcr(VX_DCR_RASTER_FRAG_ENTRY_LO, uint32_t(entry));
++  dcr(VX_DCR_RASTER_FRAG_ENTRY_HI, uint32_t(entry >> 32));
++  dcr(VX_DCR_RASTER_FRAG_PARAM_LO, uint32_t(arg_addr));
++  dcr(VX_DCR_RASTER_FRAG_PARAM_HI, uint32_t(arg_addr >> 32));
++  dcr(VX_DCR_RASTER_SAMPLES, 1);
++  dcr(VX_DCR_RASTER_SHADE_RATE, coarse ? 1 : 0);
++
++  dcr(VX_DCR_OM_CBUF_ADDR, color_addr / 64);
++  dcr(VX_DCR_OM_CBUF_PITCH, W * 4);
++  dcr(VX_DCR_OM_CBUF_WRITEMASK, 0xf);
++  dcr(VX_DCR_OM_ZBUF_ADDR, depth_addr / 64);
++  dcr(VX_DCR_OM_ZBUF_PITCH, W * 4);
++  dcr(VX_DCR_OM_DEPTH_FUNC, VX_OM_DEPTH_FUNC_LESS);
++  dcr(VX_DCR_OM_DEPTH_WRITEMASK, 1);
++  dcr(VX_DCR_OM_EARLYZ_SAFE, VX_OM_EARLYZ_OWNED_ORDERED);
++  dcr(VX_DCR_OM_APERTURE_XBITS, arg.aperture_xbits);
++  dcr(VX_DCR_OM_APERTURE_YBITS, log2ceil(H));
++  dcr(VX_DCR_OM_APERTURE_RECORD_SHIFT, arg.aperture_record_shift);
++  dcr(VX_DCR_OM_APERTURE_DEPTH_ONLY, 0);
++  dcr(VX_DCR_OM_STENCIL_FUNC, VX_OM_DEPTH_FUNC_ALWAYS);
++  dcr(VX_DCR_OM_STENCIL_ZPASS, VX_OM_STENCIL_OP_KEEP);
++  dcr(VX_DCR_OM_STENCIL_ZFAIL, VX_OM_STENCIL_OP_KEEP);
++  dcr(VX_DCR_OM_STENCIL_FAIL, VX_OM_STENCIL_OP_KEEP);
++  dcr(VX_DCR_OM_STENCIL_REF, 0);
++  dcr(VX_DCR_OM_STENCIL_MASK, OM_STENCIL_MASK);
++  dcr(VX_DCR_OM_STENCIL_WRITEMASK, 0);
++  dcr(VX_DCR_OM_BLEND_MODE, (VX_OM_BLEND_MODE_ADD << 16) | VX_OM_BLEND_MODE_ADD);
++  dcr(VX_DCR_OM_BLEND_FUNC, (VX_OM_BLEND_FUNC_ZERO << 24) | (VX_OM_BLEND_FUNC_ZERO << 16)
++                              | (VX_OM_BLEND_FUNC_ONE << 8) | VX_OM_BLEND_FUNC_ONE);
++  RT_CHECK(vx_queue_finish(queue, VX_TIMEOUT_INFINITE));
++
++  Picture p;
++  const uint64_t cycles = counter(VX_CSR_MCYCLE, false), instrs = counter(VX_CSR_MINSTRET, true);
++  vx_launch_info_t li = {};
++  li.struct_size = sizeof(li);
++  li.kernel = kernel;
++  li.args_host = &arg;
++  li.args_size = sizeof(arg);
++  li.ndim = 1;
++  li.grid_dim[0] = 0; // the raster engine launches the shaders
++  li.block_dim[0] = 1;
++  vx_event_h ev = nullptr;
++  RT_CHECK(vx_enqueue_launch(queue, &li, 0, nullptr, &ev));
++  RT_CHECK(vx_event_wait_value(ev, 1, VX_TIMEOUT_INFINITE));
++  vx_event_release(ev);
++  p.cycles = counter(VX_CSR_MCYCLE, false) - cycles;
++  p.instrs = counter(VX_CSR_MINSTRET, true) - instrs;
++  p.color = download(bufs[2], words);
++  p.depth = download(bufs[3], words);
++  for (auto b : bufs) {
++    vx_buffer_release(b);
++  }
++  return p;
++}
++
++// Nine samples per pixel at full detail, drawn by the host.
++static std::vector<float> reference(const std::vector<Object>& objects, const std::vector<float>& back) {
++  const int w = W * 3, h = H * 3;
++  std::vector<float> zb(size_t(w) * h, 0.0f), out(size_t(W) * H * 3, 0.0f);
++  std::vector<uint32_t> px(size_t(w) * h, 0);
++  for (auto& o : objects) {
++    for (size_t i = 0; i < o.level[3].size(); i += 3) {
++      Corner c[3] = {o.level[3][i], o.level[3][i + 1], o.level[3][i + 2]};
++      for (auto& v : c) { v.x *= 3; v.y *= 3; }
++      auto edge = [&](int a, int b, float x, float y) {
++        return (c[b].x - c[a].x) * (y - c[a].y) - (c[b].y - c[a].y) * (x - c[a].x); };
++      const float area = edge(0, 1, c[2].x, c[2].y);
++      if (area <= 0) continue;
++      const int x0 = std::max(0, int(std::floor(std::min({c[0].x, c[1].x, c[2].x})))), y0 = std::max(0, int(std::floor(std::min({c[0].y, c[1].y, c[2].y}))));
++      const int x1 = std::min(w - 1, int(std::ceil(std::max({c[0].x, c[1].x, c[2].x})))), y1 = std::min(h - 1, int(std::ceil(std::max({c[0].y, c[1].y, c[2].y}))));
++      for (int y = y0; y <= y1; ++y) for (int x = x0; x <= x1; ++x) {
++        const float e2 = edge(0, 1, x + .5f, y + .5f) / area, e0 = edge(1, 2, x + .5f, y + .5f) / area, e1 = edge(2, 0, x + .5f, y + .5f) / area;
++        if (e0 < 0 || e1 < 0 || e2 < 0) continue;
++        auto mix = [&](float Corner::*m) { return e0 * c[0].*m + e1 * c[1].*m + e2 * c[2].*m; };
++        const float z = mix(&Corner::z);
++        if (z <= zb[size_t(y) * w + x]) continue;
++        zb[size_t(y) * w + x] = z;
++        px[size_t(y) * w + x] = rock_color(mix(&Corner::light), mix(&Corner::fog), mix(&Corner::strength), mix(&Corner::ox), mix(&Corner::oy), mix(&Corner::oz));
++      }
++    }
++  }
++  for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) {
++    const size_t p = size_t(y / 3) * W + x / 3;
++    const uint32_t c = px[size_t(y) * w + x];
++    for (int k = 0; k < 3; ++k) out[p * 3 + k] += (c ? float((c >> (16 - 8 * k)) & 255) : back[p * 3 + k]) / 9;
++  }
++  return out;
++}
++
++int main(int argc, char** argv) {
++  const char *scene = "rocks.bin", *prefix = nullptr;
++  float budget = 0;
++  for (int c; (c = getopt(argc, argv, "s:b:o:")) != -1;) {
++    if (c == 's') scene = optarg;
++    else if (c == 'b') budget = std::atof(optarg);
++    else if (c == 'o') prefix = optarg;
++    else { printf("Usage: [-s scene] [-b triangle budget in pixels] [-o picture prefix]\n"); return 1; }
++  }
++  std::ifstream f(scene, std::ios::binary);
++  std::vector<char> raw((std::istreambuf_iterator<char>(f)), {});
++  if (raw.empty()) { printf("Error: cannot read %s\n", scene); return 1; }
++  const float* p = (const float*)raw.data();
++  W = int(*p++); H = int(*p++);
++  const std::vector<float> back(p, p + size_t(W) * H * 3); p += size_t(W) * H * 3;
++  std::vector<Object> objects(size_t(*p++));
++  for (auto& o : objects) {
++    for (float& e : o.err) e = *p++;
++    o.scale = *p++; o.dist = *p++;
++    for (auto& l : o.level) {
++      l.resize(size_t(*p++) * 3);
++      std::memcpy(l.data(), p, l.size() * sizeof(Corner)); p += l.size() * 9;
++    }
++  }
++
++  RT_CHECK(vx_device_open(0, &device));
++  vx_queue_info_t qi = { sizeof(qi), nullptr, VX_QUEUE_PRIORITY_NORMAL, 0 };
++  RT_CHECK(vx_queue_create(device, &qi, &queue));
++  uint64_t isa = 0;
++  RT_CHECK(vx_device_query(device, VX_CAPS_ISA_FLAGS, &isa));
++  if (!(isa & VX_ISA_EXT_RASTER) || !(isa & VX_ISA_EXT_OM)) { printf("RASTER and OM are needed!\n"); return 1; }
++  RT_CHECK(vx_module_load_file(device, "kernel.vxbin", &module_));
++
++  const Draw d = build(objects, budget);
++  const auto ref = reference(objects, back);
++
++  const Picture id1 = render(d, false, true), id2 = render(d, true, true);
++  size_t bad_color = 0, bad_depth = 0, covered = 0;
++  for (size_t i = 0; i < id1.color.size(); ++i) {
++    bad_color += id1.color[i] != id2.color[i];
++    bad_depth += id1.depth[i] != id2.depth[i];
++    covered += id1.color[i] != 0;
++  }
++  printf("check: %zu covered pixels, %zu differ in triangle, %zu differ in depth\n", covered, bad_color, bad_depth);
++
++  uint64_t base = 0;
++  for (int coarse = 0; coarse < 2; ++coarse) {
++    const Picture q = render(d, coarse, false);
++    double err = 0;
++    std::vector<uint8_t> img;
++    for (size_t i = 0; i < q.color.size(); ++i) for (int k = 0; k < 3; ++k) {
++      const float v = q.color[i] ? float((q.color[i] >> (16 - 8 * k)) & 255) : back[i * 3 + k];
++      err += std::fabs(v - ref[i * 3 + k]);
++      img.push_back(uint8_t(v));
++    }
++    if (!coarse) base = q.cycles;
++    printf("RESULT budget=%g rate=%s sent=%u drawn=%u cycles=%lu instrs=%lu relative=%.1f%% error=%.2f%%\n", budget,
++           coarse ? "2x2" : "1x1", d.sent, d.kept, (unsigned long)q.cycles, (unsigned long)q.instrs, 100.0 * q.cycles / base,
++           err / (img.size() * 2.55));
++    if (prefix) {
++      std::ofstream o(std::string(prefix) + (coarse ? "_2x2.ppm" : "_1x1.ppm"), std::ios::binary);
++      o << "P6\n" << W << " " << H << "\n255\n";
++      o.write((const char*)img.data(), img.size());
++    }
++  }
++  vx_module_release(module_);
++  vx_queue_release(queue);
++  vx_device_release(device);
++  if (bad_color || bad_depth || !covered) { printf("FAILED!\n"); return 1; }
++  printf("PASSED!\n");
++  return 0;
++}
