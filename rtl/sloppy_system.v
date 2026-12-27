@@ -114,7 +114,7 @@ module sloppy_system #(
     memory_error <= !reset && ((m_axi_rvalid && m_axi_rready && m_axi_rresp[1]) || (m_axi_bvalid && m_axi_bready && m_axi_bresp[1])
                                || (v_axi_rvalid && v_axi_rready && v_axi_rresp[1]));
 
-  wire         machine_reset, use_lod, use_coarse, use_soft, draw_valid, draw_ready, end_frame, ready, done, no_room;
+  wire         machine_reset, use_lod, use_coarse, use_soft, use_coarse_light, draw_valid, draw_ready, end_frame, ready, done, no_room;
   wire [6:0]   budget;
   wire [7:0]   shade_clocks;
   wire [31:0]  sort_base, picture_base, tex_base, draw_addr, screen_base, shown, missed;
@@ -131,7 +131,7 @@ module sloppy_system #(
     .bvalid(s_axi_bvalid), .bready(s_axi_bready),
     .arvalid(s_axi_arvalid), .arready(s_axi_arready), .araddr(s_axi_araddr[7:0]),
     .rvalid(s_axi_rvalid), .rready(s_axi_rready), .rdata(s_axi_rdata), .irq(irq),
-    .machine_reset(machine_reset), .budget(budget), .use_lod(use_lod), .use_coarse(use_coarse), .use_soft(use_soft),
+    .machine_reset(machine_reset), .budget(budget), .use_lod(use_lod), .use_coarse(use_coarse), .use_soft(use_soft), .use_coarse_light(use_coarse_light),
     .shade_clocks(shade_clocks), .sort_base(sort_base), .picture_base(picture_base), .tex_base(tex_base),
     .tex_count_log(tex_count_log), .obj_err0(err0), .obj_err1(err1), .obj_err2(err2),
     .obj_focal_scale(scale), .obj_distance(distance), .obj_level(level),
@@ -142,7 +142,7 @@ module sloppy_system #(
     .shown(shown), .missed(missed), .between(between));
 
   tiled_machine #(.WIDTH(WIDTH), .HEIGHT(HEIGHT), .K(K), .TEXTURE(TEXTURE), .CHUNKS(CHUNKS)) machine (
-    .clk(aclk), .reset(machine_reset), .budget(budget), .use_lod(use_lod), .use_coarse(use_coarse), .use_soft(use_soft),
+    .clk(aclk), .reset(machine_reset), .budget(budget), .use_lod(use_lod), .use_coarse(use_coarse), .use_soft(use_soft), .use_coarse_light(use_coarse_light),
     .shade_clocks(shade_clocks), .obj_err0(err0), .obj_err1(err1), .obj_err2(err2), .obj_focal_scale(scale),
     .obj_distance(distance), .obj_level(level), .sort_base(sort_base), .picture_base(picture_base),
     .tex_base(tex_base), .tex_count_log(tex_count_log),

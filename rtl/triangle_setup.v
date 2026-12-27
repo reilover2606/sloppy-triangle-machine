@@ -22,6 +22,7 @@ module triangle_setup #(
   input      [71:0]  in_rgb,        // {c, b, a}
   input      [47:0]  in_u, in_v,    // {c, b, a}, texels, 4 fraction bits
   input      [39:0]  in_tex,        // see texture_unit
+  input      [67:0]  in_light,      // see light_unit
   input      [1:0]   rate_log,      // coarser colors read smaller textures
   output             out_valid,
   input              out_ready,
@@ -30,14 +31,14 @@ module triangle_setup #(
 );
   wire        back_idle, front_valid, front_idle;
   wire [47:0]  fx, fy;
-  wire [255:0] fc;
+  wire [323:0] fc;
   wire [50:0]  fex, fey;
   wire signed [EW-1:0] farea;
   wire [39:0]  fbox;
-  triangle_front #(.EW(EW), .CW(256)) front (
+  triangle_front #(.EW(EW), .CW(324)) front (
     .clk(clk), .reset(reset), .soft_on(soft_on), .budget(budget),
     .x_first(x_first), .x_last(x_last), .y_first(y_first), .y_last(y_last),
-    .in_valid(in_valid), .in_ready(in_ready), .in_x(in_x), .in_y(in_y), .in_corners({in_tex, in_v, in_u, in_z, in_rgb}),
+    .in_valid(in_valid), .in_ready(in_ready), .in_x(in_x), .in_y(in_y), .in_corners({in_light, in_tex, in_v, in_u, in_z, in_rgb}),
     .out_valid(front_valid), .out_ready(back_idle), .out_x(fx), .out_y(fy), .out_corners(fc),
     .out_ex(fex), .out_ey(fey), .out_area(farea), .out_box(fbox), .idle(front_idle));
 
@@ -50,7 +51,7 @@ module triangle_setup #(
   assign idle      = back_idle && front_idle;
 
   reg [47:0]  x, y;
-  reg [255:0] corners;
+  reg [323:0] corners;
   reg [50:0]  ex, ey;
   reg signed [EW-1:0] area;
   reg [39:0]  box;
@@ -191,7 +192,7 @@ module triangle_setup #(
   always @(posedge clk)
     near_box <= {box[39:30] - x_first, box[29:20] - x_first, box[19:10] - y_first, box[9:0] - y_first};
   assign out_data = {near_box, e_flat, bias_flat, dex_flat, dey_flat,
-                     area, recip, band_flat, rband_flat, level, lod, corners[255:216], pv, pu, corners[119:0]};
+                     area, recip, band_flat, rband_flat, level, lod, corners[323:256], corners[255:216], pv, pu, corners[119:0]};
 
   always @(posedge clk) begin
     if (back_idle) begin

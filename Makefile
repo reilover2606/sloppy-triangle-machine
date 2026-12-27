@@ -110,6 +110,42 @@ DOOM_RUN ?= frames 3 skip 200 every 400
 doom: build/doom/bench | $(WAD)
 	mkdir -p build/pictures-doom
 	$< $(WAD) build/pictures-doom $(DOOM_RUN) -- -playdemo demo1
+# Quake, the same way: its code, and LibreQuake's levels. To use your own, name them with
+# QUAKE_CODE= and QUAKE_DATA=, the directory that has id1 in it.
+QUAKE_COMMIT := 13052102577c629650cf07a46151a4b6e1b19c3c
+QUAKE_CODE ?= build/quakegeneric/source
+QUAKE_DATA ?= build/librequake-0.09/lite
+LIBREQUAKE := 428e736b2f01d953e09a08c60bee975bdc4a0ac2219e97fa095c8af41754da83
+build/quakegeneric/source:
+	mkdir -p build/quakegeneric
+	cd build/quakegeneric && git init -q && git fetch -q --depth 1 https://github.com/erysdren/quakegeneric $(QUAKE_COMMIT) && git checkout -q FETCH_HEAD
+build/librequake-0.09/lite:
+	mkdir -p build
+	curl -fsSL -o build/librequake.zip https://github.com/lavenderdotpet/LibreQuake/releases/download/v0.09-beta/lite.zip
+	echo "$(LIBREQUAKE)  build/librequake.zip" | sha256sum -c
+	unzip -qo build/librequake.zip -d build/librequake-0.09
+QUAKE_FILES = $(filter-out $(QUAKE_CODE)/quakegeneric%,$(wildcard $(QUAKE_CODE)/*.c))
+QUAKE_FLAGS := -O2 -std=gnu99
+build/quake/quake.a: quake/card.c quake/host.c quake/card.h software/sloppy.h | $(QUAKE_CODE)
+	mkdir -p build/quake
+	+$(MAKE) quake-objects
+	$(CC) $(QUAKE_FLAGS) -Wall -Wextra -isystem $(QUAKE_CODE) -c quake/card.c -o build/quake/card.o
+	$(CC) $(QUAKE_FLAGS) -Wall -Wextra -isystem $(QUAKE_CODE) -c quake/host.c -o build/quake/quake_host.o
+	ar rcs $@ build/quake/*.o
+.PHONY: quake-objects
+quake-objects: $(patsubst $(QUAKE_CODE)/%.c,build/quake/%.o,$(QUAKE_FILES))
+build/quake/r_main.o: QUAKE_FLAGS += -DR_RenderView=R_NotThisOne
+build/quake/%.o: $(QUAKE_CODE)/%.c
+	$(CC) $(QUAKE_FLAGS) -w -c $< -o $@
+build/quake/bench: $(RTL) $(SYSTEM) sim/quake.cpp build/quake/quake.a
+	mkdir -p build/quake-circuit
+	$(subst /sim/system.cpp,/sim/quake.cpp $(CURDIR)/build/quake/quake.a -MAKEFLAGS "-W $(CURDIR)/sim/quake.cpp",$(call BUILD_SYSTEM,1008,672,1,65536,$(REAL_SCREEN),build/quake-circuit))
+	cp build/quake-circuit/bench $@
+.PHONY: quake
+QUAKE_RUN ?= frames 3 skip 30 every 300
+quake: build/quake/bench | $(QUAKE_DATA)
+	mkdir -p build/pictures-quake
+	$< $(QUAKE_DATA) build/pictures-quake $(QUAKE_RUN) -- playdemo demo1
 build/scene.bin: sim/scene.js
 	mkdir -p build && node sim/scene.js $@
 test: build/small-$(LAYERS)/bench

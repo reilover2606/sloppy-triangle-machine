@@ -21,7 +21,7 @@ static Vsloppy_machine* m;
 static void tick() { m->clk = 0; m->eval(); m->clk = 1; m->eval(); m->clk = 0; m->eval(); }
 
 static void settle(const Config& c) {
-  m->budget = c.budget; m->use_lod = c.lod; m->use_coarse = c.coarse; m->use_soft = c.soft;
+  m->budget = c.budget; m->use_lod = c.lod; m->use_coarse = c.coarse; m->use_soft = c.soft; m->use_coarse_light = 0;
   m->shade_clocks = c.shade_clocks; m->eval();
 }
 static void wait_ready() {
@@ -33,7 +33,7 @@ static void send(const Tri& t) {
     x |= uint64_t(uint16_t(t.x[i])) << (16 * i); y |= uint64_t(uint16_t(t.y[i])) << (16 * i);
     z |= uint64_t(uint16_t(t.z[i])) << (16 * i);
   }
-  m->tri_x = x; m->tri_y = y; m->tri_z = z; m->tri_tex = 0;
+  m->tri_x = x; m->tri_y = y; m->tri_z = z; m->tri_tex = 0; for (int i = 0; i < 3; i++) m->tri_light[i] = 0;
   uint32_t w[3] = {0, 0, 0};                    // {c, b, a}, each {r, g, b}
   for (int i = 0; i < 3; i++) for (int k = 0; k < 3; k++) {
     const int bit = 24 * i + 8 * (2 - k);

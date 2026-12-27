@@ -16,6 +16,9 @@
 //   bytes 44 to 47: where the texture starts, a multiple of 64, plus how many times
 //                   smaller than 1024x1024 it is: 0 to 8 halvings
 //   byte 48:        1: correct for distance   2: see-through   4: always color every pixel
+//                   8: glows where a texel's fourth byte is even: drawn as it is
+//   bytes 52 to 63: a light map, see light_unit: its address, plus how far apart its texels
+//                   are; then the place on it where u is 0, and where v is
 // A smaller texture is stored like the end of a large one. Its "start" is where the
 // large one's would have been, so usually somewhere before it: see sloppy_texture in
 // software/sloppy.h. u and v count its own texels, and it repeats after its own size.
@@ -28,7 +31,7 @@ module texture_unit #(
   input      [25:0]  start,          // in blocks
   input      [1:0]   count_log,      // 0, 1, 2: average 1, 2 or 4 textures
   input      [3:0]   smaller,        // halvings from 1024x1024, 0 to 8
-  input              see_through,
+  input              see_through, glows,
   input              in_valid,
   output             in_ready,
   input              in_fresh,       // needs a color
@@ -40,6 +43,7 @@ module texture_unit #(
   input              out_ready,
   output             out_fresh,
   output             out_hole,       // there is nothing here
+  output             out_glow,       // light doesn't change it
   output     [23:0]  out_rgb,
   output     [PW-1:0] out_data,
   output             quiet,
@@ -150,14 +154,14 @@ module texture_unit #(
   reg  [127:0] row1;
   reg  [1:0]   x1, seen;
   reg  [31:0]  texel2;
-  reg          hole3;                        // decided by the first texture
+  reg          hole3, glow3;                 // decided by the first texture
   reg  [29:0]  sum3;                         // three of 10 bits
   wire         final_seen = seen == (count_log[1] ? 2'd3 : {1'b0, count_log[0]});
   always @(posedge clk) begin
     if (r_pop) cache[{l_place, beat}] <= r_data;
     row1 <= cache[{l_place, l_inner[3:2]}]; x1 <= l_inner[1:0];
     texel2 <= row1[x1*32 +: 32];
-    if (w2 && seen == 2'd0) hole3 <= see_through && !texel2[31];
+    if (w2 && seen == 2'd0) begin hole3 <= see_through && !texel2[31]; glow3 <= glows && !texel2[24]; end
     if (w2) for (i = 0; i < 3; i = i + 1)
       sum3[i*10 +: 10] <= (seen == 2'd0 ? 10'd0 : sum3[i*10 +: 10]) + {2'd0, texel2[i*8 +: 8]};
     w1 <= !reset && l_pop; w2 <= !reset && w1; w3 <= !reset && w2 && final_seen;
@@ -175,7 +179,7 @@ module texture_unit #(
 
   // ------------------------------------------------- pixels, waiting for theirs
   wire         f_empty, f_quiet, f_pop, f_fresh, t_empty, o_empty, o_quiet, o_hold;
-  wire         t_hole;
+  wire         t_hole, t_glow;
   wire [23:0]  f_rgb, t_texel;
   wire [PW-1:0] f_data;
   sync_fifo #(.DW(24+PW), .LOG(6), .ROOM(2)) pixels (
@@ -185,12 +189,12 @@ module texture_unit #(
   sync_fifo #(.DW(1), .LOG(6)) kinds (
     .clk(clk), .reset(reset), .push(in_valid && in_ready), .pop(f_pop), .din(in_fresh),
     .head(f_fresh), .empty(), .quiet(), .nearly_full());
-  sync_fifo #(.DW(25), .LOG(4), .ROOM(5)) texels (
-    .clk(clk), .reset(reset), .push(w3), .pop(f_pop && f_fresh), .din({hole3, average}),
-    .head({t_hole, t_texel}), .empty(t_empty), .quiet(), .nearly_full(t_hold));
+  sync_fifo #(.DW(26), .LOG(4), .ROOM(5)) texels (
+    .clk(clk), .reset(reset), .push(w3), .pop(f_pop && f_fresh), .din({glow3, hole3, average}),
+    .head({t_glow, t_hole, t_texel}), .empty(t_empty), .quiet(), .nearly_full(t_hold));
 
   // multiply, then keep the result within 255
-  reg          p1, p2, fresh1, fresh2, hole1, hole2;
+  reg          p1, p2, fresh1, fresh2, hole1, hole2, glow1, glow2;
   reg  [23:0]  rgb1, tex1;
   reg  [47:0]  lit2;                         // three of 16 bits
   reg  [PW-1:0] data1, data2;
@@ -203,15 +207,15 @@ module texture_unit #(
   endgenerate
   assign f_pop = !f_empty && (!f_fresh || !t_empty) && !o_hold;
   always @(posedge clk) begin
-    fresh1 <= f_fresh; hole1 <= t_hole; hole2 <= hole1; rgb1 <= f_rgb; tex1 <= t_texel; data1 <= f_data;
+    fresh1 <= f_fresh; hole1 <= t_hole; hole2 <= hole1; glow1 <= t_glow; glow2 <= glow1; rgb1 <= f_fresh && t_glow ? {3{8'd128}} : f_rgb; tex1 <= t_texel; data1 <= f_data;
     fresh2 <= fresh1; data2 <= data1;
     for (i = 0; i < 3; i = i + 1) lit2[i*16 +: 16] <= {8'd0, rgb1[i*8 +: 8]} * {8'd0, tex1[i*8 +: 8]};
     p1 <= !reset && f_pop; p2 <= !reset && p1;
   end
   // the way out: two more can arrive after o_hold goes high
-  sync_fifo #(.DW(2+24+PW), .LOG(3), .ROOM(4)) finished (
-    .clk(clk), .reset(reset), .push(p2), .pop(out_valid && out_ready), .din({fresh2, hole2, rgb2, data2}),
-    .head({out_fresh, out_hole, out_rgb, out_data}), .empty(o_empty), .quiet(o_quiet), .nearly_full(o_hold));
+  sync_fifo #(.DW(3+24+PW), .LOG(3), .ROOM(4)) finished (
+    .clk(clk), .reset(reset), .push(p2), .pop(out_valid && out_ready), .din({fresh2, glow2, hole2, rgb2, data2}),
+    .head({out_fresh, out_glow, out_hole, out_rgb, out_data}), .empty(o_empty), .quiet(o_quiet), .nearly_full(o_hold));
   assign out_valid = !o_empty;
   // every lookup belongs to a pixel in the queue
   assign quiet     = f_quiet && !p1 && !p2 && o_quiet;

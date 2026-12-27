@@ -29,7 +29,7 @@ module control #(
   // the machine
   output reg         machine_reset,
   output reg [6:0]   budget,
-  output reg         use_lod, use_coarse, use_soft,
+  output reg         use_lod, use_coarse, use_soft, use_coarse_light,
   output reg [7:0]   shade_clocks,
   output reg [31:0]  sort_base, picture_base, tex_base,
   output reg [1:0]   tex_count_log,
@@ -86,7 +86,7 @@ module control #(
   reg         sent;                    // the machine knows about the end
 
   // {budget and switches, addresses}: as written, before the frame takes them
-  reg  [17:0] set;
+  reg  [18:0] set;
   reg  [31:0] set_sort, set_picture, set_tex;
   reg  [1:0]  set_count;
   reg         was_done, was_between, was_refused, was_error, was_full;
@@ -97,14 +97,14 @@ module control #(
 
   always @(posedge clk) begin
     if (!started) begin
-      {shade_clocks, use_soft, use_coarse, use_lod, budget} <= set;
+      {shade_clocks, use_coarse_light, use_soft, use_coarse, use_lod, budget} <= set;
       sort_base <= set_sort; picture_base <= set_picture; tex_base <= set_tex; tex_count_log <= set_count;
     end
     end_frame <= 1'b0;
     if (reset) begin
       started <= 1'b0; ending <= 1'b0; sent <= 1'b0; irq_on <= 7'd0; resetting <= 4'd15; machine_reset <= 1'b1;
       was_done <= 1'b0; was_between <= 1'b0; was_refused <= 1'b0; was_error <= 1'b0; was_full <= 1'b0;
-      set <= {8'd1, 10'd0}; set_sort <= 32'd0; set_picture <= 32'd0; set_tex <= 32'd0; set_count <= 2'd0;
+      set <= {8'd1, 11'd0}; set_sort <= 32'd0; set_picture <= 32'd0; set_tex <= 32'd0; set_count <= 2'd0;
       screen_on <= 1'b0; screen_base <= 32'd0; background <= 24'd0; list <= 32'd0;
       obj_err0 <= 16'd0; obj_err1 <= 16'd0; obj_err2 <= 16'd0; obj_focal_scale <= 16'd0; obj_distance <= 20'd0;
     end else begin
@@ -124,7 +124,7 @@ module control #(
           if (d[6]) was_error <= 1'b0;
         end
         6'h04: irq_on <= d[6:0];
-        6'h05: set <= {d[23:16], d[10:8], d[6:0]};
+        6'h05: set <= {d[23:16], d[11:8], d[6:0]};
         6'h06: set_sort <= {d[31:12], 12'd0};
         6'h07: set_picture <= {d[31:12], 12'd0};
         6'h08: set_tex <= {d[31:12], 12'd0};
@@ -168,7 +168,7 @@ module control #(
           6'h02: rdata <= {4'd0, C32[19:0], K32[3:0], 3'd0, T32[0]};
           6'h03: rdata <= {25'd0, status};
           6'h04: rdata <= {25'd0, irq_on};
-          6'h05: rdata <= {8'd0, set[17:10], 5'd0, set[9:7], 1'b0, set[6:0]};
+          6'h05: rdata <= {8'd0, set[18:11], 4'd0, set[10:7], 1'b0, set[6:0]};
           6'h06: rdata <= set_sort;
           6'h07: rdata <= set_picture;
           6'h08: rdata <= set_tex;

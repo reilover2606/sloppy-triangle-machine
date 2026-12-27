@@ -167,7 +167,7 @@ typedef struct { double x, y, z, r, g, b, u, v; } corner;       /* on screen; u 
 /* A convex shape. how: see sloppy_look. */
 static void put_shape(const corner *c, int n, uint32_t texture, uint32_t how) {
   int i, k;
-  const sloppy_look look = {texture, how};
+  const sloppy_look look = {texture, how, 0, 0, 0};
   for (i = 1; i + 1 < n; i++) {
     const corner *t[3];
     sloppy_corner out[3];

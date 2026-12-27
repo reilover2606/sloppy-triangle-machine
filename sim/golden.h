@@ -8,11 +8,12 @@
 #include "textures.h"
 
 // x, y in 1/16 pixel; u, v in 1/16 texel. texture: 0 for the frame's, or as in texture_unit.
-struct Tri { int x[3], y[3], z[3]; uint8_t c[3][3]; int u[3] = {}, v[3] = {}; uint32_t texture = 0; bool perspective = false, holes = false, fine = false; };
-struct Config { int budget = 0; bool lod = false, coarse = false, soft = false; int shade_clocks = 1, textures = 0; };
+struct Tri { int x[3], y[3], z[3]; uint8_t c[3][3]; int u[3] = {}, v[3] = {}; uint32_t texture = 0; bool perspective = false, holes = false, fine = false, glow = false;
+             uint32_t light = 0; int lu = 0, lv = 0; };      // light: 0 for none, or as in light_unit
+struct Config { int budget = 0; bool lod = false, coarse = false, soft = false, coarse_light = false; int shade_clocks = 1, textures = 0; };
 struct Pixel { uint8_t r, g, b; uint16_t back; bool operator==(const Pixel& o) const {
   return r == o.r && g == o.g && b == o.b && back == o.back; } };
-struct Counts { uint32_t triangles = 0, tiles = 0, ztests = 0, colors = 0, solid = 0, layers = 0, merged = 0; };
+struct Counts { uint32_t triangles = 0, tiles = 0, ztests = 0, colors = 0, solid = 0, layers = 0, merged = 0, lights = 0; };
 
 inline int64_t isqrt(int64_t v) {
   int64_t r = 0;
@@ -52,6 +53,7 @@ class Golden {
     const int rate = !cfg.coarse || t.fine ? 1 : cfg.budget >= 48 ? 4 : cfg.budget >= 16 ? 2 : 1;
     auto edge = [&](int a, int b, int64_t px, int64_t py) {
       return int64_t(t.x[b] - t.x[a]) * (py - t.y[a]) - int64_t(t.y[b] - t.y[a]) * (px - t.x[a]); };
+    const int light_rate = !cfg.coarse_light ? 1 : cfg.budget >= 96 ? 8 : cfg.budget >= 48 ? 4 : cfg.budget >= 16 ? 2 : 1;
     const int64_t area = edge(0, 1, t.x[2], t.y[2]);
     if (area <= 0) return;
     const int pad = soft ? (cfg.budget + 1) / 2 : 0;
@@ -76,6 +78,7 @@ class Golden {
     const int steps = golden_log(flat < 0 ? -flat : flat) - golden_log(area) + golden_log(t.z[0]) + golden_log(t.z[1]) + golden_log(t.z[2]);
     // colors last only as long as one triangle; blocks never cross a tile
     std::vector<int> have((x1 / rate - x0 / rate + 1) * (y1 / rate - y0 / rate + 1), -1);
+    std::vector<int> cells(t.light ? (x1 / light_rate - x0 / light_rate + 1) * (y1 / light_rate - y0 / light_rate + 1) : 0, -1);
     for (int y = y0; y <= y1; y++) for (int x = x0; x <= x1; x++) {
       const int64_t e0 = edge(0, 1, x * 16 + 8, y * 16 + 8), e1 = edge(1, 2, x * 16 + 8, y * 16 + 8),
                     e2 = edge(2, 0, x * 16 + 8, y * 16 + 8);
@@ -90,15 +93,34 @@ class Golden {
       Layer& s = solid[y * W + x];
       if (z <= s.z) continue;
       int& kept = have[(y / rate - y0 / rate) * (x1 / rate - x0 / rate + 1) + x / rate - x0 / rate];
+      int u = mix(t.u[0], t.u[1], t.u[2]), v = mix(t.v[0], t.v[1], t.v[2]);
+      uint64_t zs = 0;
+      if (t.perspective) {                        // u*z over z, both blended
+        const uint64_t w[3] = {uint64_t(wa), uint64_t(wb), uint64_t(wc)};
+        uint64_t uz = 0, vz = 0;
+        for (int q = 0; q < 3; q++) { const uint64_t s = w[q] * t.z[q]; uz += s * t.u[q]; vz += s * t.v[q]; zs += s; }
+        u = int(uz / zs); v = int(vz / zs);
+      }
+      int light[3] = {128, 128, 128};
+      if (t.light) {                              // blended from the four around it, which a block shares
+        const int pu = ((u << 4 >> (t.light & 15)) + t.lu) & 0x3ffff, pv = ((v << 4 >> (t.light & 15)) + t.lv) & 0x3ffff;
+        int& cell = cells[(y / light_rate - y0 / light_rate) * (x1 / light_rate - x0 / light_rate + 1) + x / light_rate - x0 / light_rate];
+        if (cell < 0) { cell = pv >> 8 << 10 | pu >> 8; n.lights++; }
+        const int cu = cell & 1023, cv = cell >> 10;
+        auto past = [](int p, int c) { const int d = (p - (c << 8)) & 0x3ffff; return d >= 0x20000 ? 0 : std::min(d, 256); };
+        const int fu = past(pu, cu), fv = past(pv, cv);
+        uint32_t s[4];
+        for (int q = 0; q < 4; q++) s[q] = texture_texel(memory, t.light & ~63u, 0, (cu + q % 2) & 1023, (cv + q / 2) & 1023);
+        for (int i = 0; i < 3; i++) {
+          auto of = [&](int q) { return int(s[q] >> (16 - 8 * i) & 255); };
+          light[i] = ((of(0) * (256 - fu) + of(1) * fu) * (256 - fv) + (of(2) * (256 - fu) + of(3) * fu) * fv) >> 16;
+        }
+      }
       if (kept < 0) {
         n.colors++;
         kept = 0;
-        int u = mix(t.u[0], t.u[1], t.u[2]), v = mix(t.v[0], t.v[1], t.v[2]), shrink = even_shrink;
-        if (t.perspective) {                      // u*z over z, both blended
-          const uint64_t w[3] = {uint64_t(wa), uint64_t(wb), uint64_t(wc)};
-          uint64_t uz = 0, vz = 0, zs = 0;
-          for (int q = 0; q < 3; q++) { const uint64_t s = w[q] * t.z[q]; uz += s * t.u[q]; vz += s * t.v[q]; zs += s; }
-          u = int(uz / zs); v = int(vz / zs);
+        int shrink = even_shrink;
+        if (t.perspective) {
           const int here = steps + 3 * 16 * 8 - 3 * golden_log(zs);
           shrink = std::min(8 - smaller, std::min(8, (here < 0 ? 0 : here / 16) + (rate == 4 ? 2 : rate == 2 ? 1 : 0)));
         }
@@ -106,8 +128,10 @@ class Golden {
         uint32_t texel[4] = {};
         for (int q = 0; q < count; q++) texel[q] = t.texture ? own_texel(t.texture, shrink + smaller, tx, ty) : art->size[q][shrink][ty * side + tx];
         if (count && t.holes && !(texel[0] >> 31)) kept = 1 << 24;
+        const bool glows = count && t.glow && !(texel[0] >> 24 & 1);
+        if (glows) kept |= 1 << 25;
         for (int i = 0; i < 3; i++) {
-          int c = mix(t.c[0][i], t.c[1][i], t.c[2][i]);
+          int c = glows ? 128 : mix(t.c[0][i], t.c[1][i], t.c[2][i]);
           if (count) {
             int sum = 0;
             for (int q = 0; q < count; q++) sum += texel[q] >> (16 - 8 * i) & 255;
@@ -116,8 +140,9 @@ class Golden {
           kept |= c << (8 * i);
         }
       }
-      if (kept >> 24) continue;
-      const Layer it{z, cov, {uint8_t(kept), uint8_t(kept >> 8), uint8_t(kept >> 16)}};
+      if (kept >> 24 & 1) continue;
+      Layer it{z, cov, {uint8_t(kept), uint8_t(kept >> 8), uint8_t(kept >> 16)}};
+      if (t.light && !(kept >> 25)) for (int i = 0; i < 3; i++) it.c[i] = uint8_t(std::min(255, it.c[i] * light[i] >> 7));
       if (cov >= 255) { s = it; n.solid++; continue; }
       n.layers++;
       auto& l = layers[y * W + x];

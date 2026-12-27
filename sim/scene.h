@@ -22,6 +22,10 @@ template <class R> void random_texture(Tri& t, R pick, uint32_t art) {
     t.texture = art + 64 * uint32_t(pick(0, int(Textures::BYTES / 64) - 87381)) + uint32_t(s);
   }
   t.perspective = pick(0, 1); t.holes = pick(0, 2) == 0; t.fine = pick(0, 3) == 0;
+  t.glow = pick(0, 2) == 0;
+  if (pick(0, 3)) {
+    t.light = art + 64 * uint32_t(pick(0, 3) * 7) + uint32_t(pick(0, 7)); t.lu = pick(0, 0x3ffff); t.lv = pick(0, 0x3ffff);
+  }
   if (pick(0, 3) == 0) for (int& z : t.z) z = z >> 8 | 1;                     // far away
 }
 struct Object { std::vector<int> err; int scale, dist; std::vector<std::vector<float>> level; };

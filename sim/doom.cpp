@@ -58,16 +58,7 @@ extern "C" void DG_DrawFrame() {
   if (!draw && !film) return;
   const Config c = config();
   Golden g(WIDTH, HEIGHT, LAYERS); g.memory = ram->at(0);
-  for (int i = 0; i < n; i++) {
-    const uint8_t* p = ram->at(LIST + uint32_t(i) * 64); auto half = [&](int a) { return p[a] | p[a + 1] << 8; };
-    Tri t;
-    for (int q = 0; q < 3; q++) {
-      t.x[q] = int16_t(half(2 * q)); t.y[q] = int16_t(half(6 + 2 * q)); t.z[q] = half(21 + 2 * q); t.u[q] = half(32 + 2 * q); t.v[q] = half(38 + 2 * q);
-      for (int j = 0; j < 3; j++) t.c[q][j] = p[14 + 3 * q - j];
-    }
-    memcpy(&t.texture, p + 44, 4); t.perspective = p[48] & 1; t.holes = p[48] & 2; t.fine = p[48] & 4;
-    g.draw(t, c);
-  }
+  for (int i = 0; i < n; i++) g.draw(get(LIST + uint32_t(i) * 64), c);
   char name[64];
   if (film) { snprintf(name, sizeof name, "movie_%05d.ppm", movie_frames++); picture(name, g.finish()); }
   if (!draw) return;

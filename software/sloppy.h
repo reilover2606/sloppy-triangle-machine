@@ -63,7 +63,8 @@ enum {                         /* status bits */
   SLOPPY_QUEUE_FULL = 32,      /* no room for another draw just now */
   SLOPPY_MEMORY_ERROR = 64     /* * memory reported an error, most likely a wrong address */
 };
-enum { SLOPPY_FEWER_TRIANGLES = 1 << 8, SLOPPY_COARSER_COLORS = 1 << 9, SLOPPY_SOFT_EDGES = 1 << 10 };
+enum { SLOPPY_FEWER_TRIANGLES = 1 << 8, SLOPPY_COARSER_COLORS = 1 << 9, SLOPPY_SOFT_EDGES = 1 << 10,
+       SLOPPY_COARSER_LIGHT = 1 << 11 };
 
 static inline int sloppy_found(sloppy_t m) { return SLOPPY_READ(m, SLOPPY_ID) == 0x534c5031u; }
 static inline uint32_t sloppy_status(sloppy_t m) { return SLOPPY_READ(m, SLOPPY_STATUS); }
@@ -85,11 +86,17 @@ static inline uint32_t sloppy_picture_bytes(sloppy_t m) {
 typedef struct { int16_t x, y; uint16_t z; uint8_t r, g, b; uint16_t u, v; } sloppy_corner;
 
 /* How a triangle is textured, if not just by the frame's textures. */
-typedef struct { uint32_t texture; uint32_t how; } sloppy_look;    /* texture: 0, or from sloppy_texture */
+typedef struct {
+  uint32_t texture;            /* 0, or from sloppy_texture */
+  uint32_t how;                /* the bits below */
+  uint32_t light;              /* 0, or from sloppy_light */
+  uint32_t light_u, light_v;   /* where the light map has u = 0, v = 0, in 1/256 of its texels */
+} sloppy_look;
 enum {
   SLOPPY_PERSPECTIVE = 1,      /* correct for distance: needed unless the triangle is small or faces the viewer */
   SLOPPY_SEE_THROUGH = 2,      /* nothing is drawn where the texture's fourth byte is below 128 */
-  SLOPPY_FINE = 4              /* a color for every pixel, even with SLOPPY_COARSER_COLORS */
+  SLOPPY_FINE = 4,             /* a color for every pixel, even with SLOPPY_COARSER_COLORS */
+  SLOPPY_GLOW = 8              /* where the fourth byte is even, the texture is drawn as it is: no color, no light */
 };
 
 /* A square texture, 1024 >> smaller texels wide, is stored with its smaller versions
@@ -110,6 +117,12 @@ static inline uint32_t sloppy_texture(uint32_t address, uint32_t smaller) {
   return (address - sloppy_level_start(0, smaller)) | smaller;
 }
 
+/* Light kept apart from the texture: what's drawn is multiplied by it, and 128 leaves
+ * it as it is. A light map is stored like the largest version of a 1024x1024 texture,
+ * so many surfaces can share one. One of its texels covers 1 << spacing_log of the
+ * triangle's own, both ways, and the machine blends smoothly between them. */
+static inline uint32_t sloppy_light(uint32_t address, uint32_t spacing_log) { return address | spacing_log; }
+
 /* Writes one triangle in the machine's format. bytes is sloppy_triangle_bytes. look
  * needs a machine with textures, and may be 0. */
 static inline void sloppy_put_look(void *to, uint32_t bytes, const sloppy_corner c[3], const sloppy_look *look) {
@@ -128,6 +141,10 @@ static inline void sloppy_put_look(void *to, uint32_t bytes, const sloppy_corner
   if (look) {
     for (i = 0; i < 4; i++) t[44 + i] = (uint8_t)(look->texture >> (8 * i));
     t[48] = (uint8_t)look->how;
+    for (i = 0; i < 4; i++) {
+      t[52 + i] = (uint8_t)(look->light >> (8 * i));
+      t[56 + i] = (uint8_t)(look->light_u >> (8 * i)); t[60 + i] = (uint8_t)(look->light_v >> (8 * i));
+    }
   }
   memcpy(to, t, bytes);
 }

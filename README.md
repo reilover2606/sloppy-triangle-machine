@@ -31,8 +31,9 @@ processor -> control (AXI4-Lite registers, interrupt) -> tiled_machine <-> memor
 | `tiled_machine.v` | The machine with outside memory, behind one 128-bit AXI4 port |
 | `list_reader.v`, `sorter.v`, `square_reader.v`, `pixel_writer.v` | Its stages |
 | `texture_unit.v` | Reads textures through a 32 KB cache, multiplies them into the colors |
+| `light_unit.v` | Blends light from a light map, apart from the texture, for single pixels or whole blocks |
 | `perspective_divide.v`, `log_steps.v` | Correct a texture for distance, and pick its size, pixel by pixel |
-| `read_share.v` | Lets textures and triangles share the memory port |
+| `ask_share.v`, `read_share.v` | Let light, textures and triangles share the memory port |
 | `record_reader.v`, `burst_writer.v` | The reading and writing halves of the memory port |
 | `sloppy_machine.v` | The whole machine: settings, memory, frame control, counters |
 | `lod_select.v` | Triangle budget: picks an object's simplest version within the budget, without dividing |
@@ -153,10 +154,10 @@ stored on the board.
 
 | Setting | Triangles | One frame | Frames a second |
 | --- | --- | --- | --- |
-| Exact | 65,280 | 49.1 ms | 20 |
-| Fewer triangles, 4 px | 38,400 | 43.9 ms | 23 |
-| Coarser colors, 4 px | 65,280 | 26.9 ms | 37 |
-| Both, 4 px | 38,400 | 22.1 ms | 45 |
+| Exact | 65,280 | 49.4 ms | 20 |
+| Fewer triangles, 4 px | 38,400 | 44.1 ms | 23 |
+| Coarser colors, 4 px | 65,280 | 27.4 ms | 37 |
+| Both, 4 px | 38,400 | 22.5 ms | 44 |
 
 Step 3 works in Vitis 2025.2. **Step 4 has not been tried, because it needs a board.** The display setup
 has only been run against a pretend monitor.
@@ -283,7 +284,8 @@ GPL (version 2 or later).
 This needed three additions to the machine, chosen for each triangle in bytes that were spare (see
 `texture_unit.v`): a texture of its own, correction for distance, and see-through texels.
 
-At 150 MHz, with memory like a Kria's, six frames of each recorded game, every pixel checked:
+At 150 MHz, with memory like a Kria's, six frames of each recorded game, every pixel checked. (These
+times are from before the additions for Quake, which make a frame 0.5% to 2% slower.)
 
 | | Exact | Coarser colors, 4 px |
 | --- | --- | --- |
@@ -303,6 +305,51 @@ At 150 MHz, with memory like a Kria's, six frames of each recorded game, every p
   just dark, and the inverted colors of invulnerability are missing.
 - There is no sound, no keyboard and no version for the board yet: it plays the games recorded in the levels file.
 
+## Quake
+
+`make quake` does the same with Quake: its game code ([quakegeneric](https://github.com/erysdren/quakegeneric)),
+the free levels of [LibreQuake](https://github.com/lavenderdotpet/LibreQuake), and
+[`quake/card.c`](quake/card.c), which lists the view as triangles. As with Doom, neither is part of this
+repository, and the files in `quake/` are under the game's license, the GPL.
+
+Quake keeps light apart from textures, in small light maps that are stretched over the walls. The machine
+now does too (`light_unit.v`), so each can be as sloppy as it likes:
+
+- **Light of its own**, in color, blended smoothly between the light map's points and multiplied into
+  whatever is drawn. With `SLOPPY_COARSER_LIGHT`, each 2x2, 4x4 or 8x8 block of pixels shares one look at the
+  light map (from a budget of 1, 3 and 6 pixels), but every pixel still blends for its own place. So there
+  are no visible squares.
+- **Glowing texels**, for signs and flames that light doesn't change.
+
+A walk through the fourth level at 150 MHz, 1008x672, with memory like a Kria's: six moments, every pixel checked.
+
+| | Average | Worst | Colors | Looks at light | Blocks read from memory |
+| --- | --- | --- | --- | --- | --- |
+| Exact | 20.1 ms | 22.2 ms | 850,000 to 1,060,000 | 800,000 to 980,000 | 17,000 to 34,000 |
+| Coarser light, 8 px | 20.1 ms | 22.2 ms | the same | 17,000 to 19,000 | the same |
+| Coarser colors and light, 4 px, things sharp | 20.0 ms | 22.1 ms | 110,000 to 260,000 | 58,000 to 68,000 | 1,600 to 3,600 |
+| Soft edges, 4 px | 23.2 ms | 25.7 ms | 1,070,000 to 1,280,000 | 960,000 to 1,130,000 | 21,000 to 42,000 |
+
+- **Coarser light can't be seen.** It takes 2% of the looks, and pictures differ from the exact ones by
+  0.03% on average.
+- **It saves no time here.** The exact version is nearly as cheap: neighbouring pixels mostly blend between
+  the same four points, which `light_unit` keeps at hand. What's left is visiting every pixel, one per
+  clock, as with Doom. Coarser colors do cut what is read from memory to about a tenth.
+- **Sloppiness per object is a style.** `sharp` keeps monsters, the weapon and explosions fine
+  (`SLOPPY_FINE`) in front of a coarse world.
+- **It looks like Quake.** Most moments differ from Quake's own drawing by 1% to 3%, mainly from having more
+  pixels, and by up to 8% when an explosion lights a scene or tints the screen. The newer levels'
+  colored light is used too, which the original can't show.
+- **Not the same:** the view doesn't sway under water, and tints when hurt are multiplied in, not mixed.
+  There is no sound or keyboard. Quake also still draws each view its own way, to compare.
+
+```bash
+make quake QUAKE_RUN='frames 6 skip 60 every 150 quick'                     # answer key only: much faster
+make quake QUAKE_RUN='frames 2 skip 30 colors light sharp budget 64'        # sloppy; budget is in 1/16 pixel
+```
+
+`build/quake/bench` lists its other options, and can run any of Quake's commands at set moments.
+
 ## In Vortex
 
 [`vortex/`](vortex/README.md) adds coarser shading to the Vortex open-source GPU, in both its Verilog
@@ -314,14 +361,14 @@ and its C++ simulator, and measures it with a real shader program.
   about 25,000 LUTs, 60 multipliers and 43 of the 64 UltraRAM blocks in an AMD Kria K26. Define
   `ULTRARAM` when building for AMD chips.
 - **The "Board" columns assume 100 MHz.** Vivado says the whole KV260 design works at 150 MHz, and the
-  machine by itself at 166. Both are from before the additions for Doom. On a Lattice ECP5,
-  from two random starts, `tiled_machine` with textures reaches 104 and 109 MHz with those additions,
+  machine by itself at 166. Both are from before the additions for Doom and Quake. On a Lattice ECP5,
+  from two random starts, `tiled_machine` with textures reaches 104 and 109 MHz with those for Doom,
   against 100 and 110 before them. Without textures it reached 106 and 117 before them.
 - **On its own, `sloppy_machine` fits only small pictures.** 720x480 needs 47 million bits, twice what
   the Kria chip has. `tiled_machine` needs 17 of the chip's 144 memory blocks at 1008x672, at the cost
   of about 20% more clocks.
 - **Textures are simple.** They are square, uncompressed, and read one texel at a time without
-  smoothing. Before the additions for Doom, the whole system with textures needed about
+  smoothing. Before the additions for Doom and Quake, the whole system with textures needed about
   31,000 LUTs, 79 multipliers and 29 of the 144 memory blocks, by Yosys's estimate.
 - **Connected in simulation only.** The board design builds in Vivado, but has not run on a
   board, and there is no Linux driver yet. The video has no HDMI encoder: it is plain colors and sync signals, which a board's
