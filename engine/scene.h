@@ -1,0 +1,101 @@
+// Draws an engine's meshes with the sloppy triangle machine. Give it plain triangles,
+// textures, matrices and a camera; it makes the list of triangles the machine reads.
+//
+//   sloppy::Scene scene(memory, address, bytes, width, height);
+//   int wood = scene.add_image(rgba, w, h);
+//   sloppy::Mesh mesh = ...;  sloppy::number_surfaces(mesh);        // once, for outlines
+//   each frame:
+//     scene.begin(camera);
+//     scene.draw(mesh, material, model_matrix);
+//     sloppy_draw(machine, scene.list_address(), scene.count());    // see software/sloppy.h
+//
+// It needs nothing but the C++17 library and software/sloppy.h, and knows nothing about files:
+// for GLB files see glb.h. Matrices are 16 floats, column by column, as in glTF and OpenGL,
+// with x to the right, y up, and the camera looking along -z.
+#pragma once
+#include <array>
+#include <cstdint>
+#include <vector>
+#include "../software/sloppy.h"
+
+namespace sloppy {
+
+using Matrix = std::array<float, 16>;
+Matrix identity();
+Matrix operator*(const Matrix& a, const Matrix& b);
+
+struct Vertex {
+  float position[3] = {0, 0, 0}, normal[3] = {0, 0, 0}, uv[2] = {0, 0};
+  float color[3] = {1, 1, 1};
+};
+struct Mesh {
+  std::vector<Vertex> vertices;
+  std::vector<uint32_t> indices;        // three for each triangle, counterclockwise from the front
+  std::vector<uint8_t> surfaces;        // a number for each triangle, 0 to 14, or empty: see number_surfaces
+};
+struct Material {
+  int image = -1;                       // from add_image, or -1 for just a color
+  float color[3] = {1, 1, 1};           // times the image; 1 leaves it as it is
+  bool cutout = false;                  // nothing is drawn where the image is see-through
+  bool both_sides = false;
+  bool unlit = false;                   // the light doesn't change it
+  bool fine = false;                    // always sharp, however sloppy the rest is
+  bool ink = true;                      // outlines around it
+};
+struct Camera {
+  Matrix view = identity();             // from the world to the camera
+  float field_of_view = 1.0f;           // from bottom to top, in radians
+  float near_distance = 0.1f;           // nothing nearer than this is drawn
+};
+Camera look_at(const float eye[3], const float target[3], float field_of_view, float near_distance);
+struct Light {
+  float direction[3] = {-0.4f, -1.0f, -0.6f};      // the way the light travels
+  float sun[3] = {0.75f, 0.73f, 0.68f}, everywhere[3] = {0.38f, 0.4f, 0.46f};
+};
+
+// Finds the creases: triangles that meet at less than this angle (in degrees) get the same
+// number, and surfaces that touch get different ones. Outlines go in between. Do it once, with the
+// mesh at rest. For lines somewhere else, fill in mesh.surfaces yourself.
+void number_surfaces(Mesh& mesh, float crease = 35);
+
+class Scene {
+ public:
+  // memory is where the program sees the memory set aside for this, address where the
+  // machine does, a multiple of 4096. A part of it holds the list, by default for 65536 triangles.
+  Scene(void* memory, uint32_t address, size_t bytes, int width, int height, uint32_t most_triangles = 65536);
+
+  // rgba is 4 bytes a pixel, row by row from the top. Any size will do, but it's stored as a
+  // square of at most 1024. glow, if given, has the same size: what shines by itself.
+  // Below the cutoff, alpha counts as see-through. Returns the image's number, or -1 if memory is full.
+  int add_image(const uint8_t* rgba, int width, int height, const uint8_t* glow = nullptr, int cutoff = 128);
+
+  void begin(const Camera& camera);
+  void begin(const Camera& camera, uint32_t list);    // with a list of your own, to fill one while another is drawn
+  // Draws first in a frame: a color, 0xrrggbb, behind everything. Without it, it's the screen's background.
+  void backdrop(uint32_t color);
+  // shift is added to the surface numbers, to tell objects apart that touch.
+  void draw(const Mesh& mesh, const Material& material, const Matrix& model, int shift = 0);
+
+  Light light;
+  uint32_t list_address() const { return list_; }
+  uint32_t count() const { return count_; }
+  uint32_t dropped() const { return dropped_; }       // triangles there was no room for
+  uint32_t depth_at(float distance) const;            // the machine's depth, for sloppy_ink and sloppy_distance
+
+ private:
+  struct Image { uint32_t address; int smaller; bool glows; };
+  struct Corner { float x, y, z, u, v, rgb[3]; };     // seen from the camera; z is how far ahead
+  void put(const Corner* c, int n, const Image& image, const Material& material, uint32_t surface);
+  uint8_t* at(uint32_t address) { return memory_ + (address - start_); }
+  int store(const std::vector<uint32_t>& texels, int smaller, bool glows);
+
+  uint8_t* memory_;
+  uint32_t start_, end_, free_, list_, most_, count_ = 0, dropped_ = 0;
+  int width_, height_;
+  float scale_ = 1, near_ = 0.1f;
+  Matrix view_;
+  std::vector<Image> images_;           // the first is plain white
+  std::vector<Corner> seen_;
+};
+
+}  // namespace sloppy

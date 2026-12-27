@@ -1,0 +1,314 @@
+#include "scene.h"
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <map>
+#include <numeric>
+#include <set>
+#include <tuple>
+
+namespace sloppy {
+
+Matrix identity() { return {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}; }
+Matrix operator*(const Matrix& a, const Matrix& b) {
+  Matrix m;
+  for (int c = 0; c < 4; c++) for (int r = 0; r < 4; r++) {
+    m[c * 4 + r] = 0;
+    for (int k = 0; k < 4; k++) m[c * 4 + r] += a[k * 4 + r] * b[c * 4 + k];
+  }
+  return m;
+}
+static float dot(const float* a, const float* b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+static void cross(const float* a, const float* b, float* o) {
+  o[0] = a[1] * b[2] - a[2] * b[1]; o[1] = a[2] * b[0] - a[0] * b[2]; o[2] = a[0] * b[1] - a[1] * b[0];
+}
+static void normalize(float* v) {
+  const float l = std::sqrt(dot(v, v));
+  if (l > 0) for (int k = 0; k < 3; k++) v[k] /= l;
+}
+
+Camera look_at(const float eye[3], const float target[3], float field_of_view, float near_distance) {
+  float back[3], right[3], up[3];
+  for (int k = 0; k < 3; k++) back[k] = eye[k] - target[k];
+  normalize(back);
+  const float sky[3] = {0, std::abs(back[1]) > .999f ? 0.f : 1.f, std::abs(back[1]) > .999f ? -1.f : 0.f};
+  cross(sky, back, right); normalize(right); cross(back, right, up);
+  Camera c;
+  const float* rows[3] = {right, up, back};
+  for (int r = 0; r < 3; r++) { for (int k = 0; k < 3; k++) c.view[k * 4 + r] = rows[r][k]; c.view[12 + r] = -dot(rows[r], eye); }
+  c.field_of_view = field_of_view; c.near_distance = near_distance;
+  return c;
+}
+
+// ------------------------------------------------------------------- surface numbers
+void number_surfaces(Mesh& mesh, float crease) {
+  const size_t n = mesh.indices.size() / 3;
+  mesh.surfaces.assign(n, 0);
+  if (!n) return;
+  // corners in the same place count as one, whatever else differs
+  std::map<std::tuple<float, float, float>, uint32_t> places;
+  std::vector<uint32_t> place(mesh.vertices.size());
+  for (size_t i = 0; i < place.size(); i++) {
+    const float* p = mesh.vertices[i].position;
+    place[i] = places.insert({{p[0], p[1], p[2]}, uint32_t(places.size())}).first->second;
+  }
+  std::vector<std::array<float, 3>> facing(n);
+  std::map<std::pair<uint32_t, uint32_t>, std::vector<uint32_t>> edges;
+  for (size_t t = 0; t < n; t++) {
+    const uint32_t* q = &mesh.indices[t * 3];
+    float a[3], b[3];
+    for (int k = 0; k < 3; k++) {
+      a[k] = mesh.vertices[q[1]].position[k] - mesh.vertices[q[0]].position[k];
+      b[k] = mesh.vertices[q[2]].position[k] - mesh.vertices[q[0]].position[k];
+    }
+    cross(a, b, facing[t].data()); normalize(facing[t].data());
+    for (int k = 0; k < 3; k++) {
+      const uint32_t u = place[q[k]], v = place[q[(k + 1) % 3]];
+      if (u != v) edges[{std::min(u, v), std::max(u, v)}].push_back(uint32_t(t));
+    }
+  }
+  // triangles across an edge that isn't a crease belong together
+  std::vector<uint32_t> group(n);
+  std::iota(group.begin(), group.end(), 0);
+  auto root = [&](uint32_t t) { while (group[t] != t) t = group[t] = group[group[t]]; return t; };
+  const float least = std::cos(crease * 3.14159265f / 180);
+  auto empty = [&](uint32_t t) { return dot(facing[t].data(), facing[t].data()) == 0; };      // no area: it faces nowhere
+  for (auto& e : edges) for (size_t i = 1; i < e.second.size(); i++) {
+    const uint32_t a = e.second[0], b = e.second[i];
+    if (empty(a) || empty(b) || dot(facing[a].data(), facing[b].data()) >= least) group[root(a)] = root(b);
+  }
+  // neighbours get different numbers: the largest surfaces choose first
+  std::map<uint32_t, std::set<uint32_t>> next_to;
+  std::map<uint32_t, uint32_t> size;
+  for (size_t t = 0; t < n; t++) size[root(uint32_t(t))]++;
+  for (auto& e : edges) for (uint32_t a : e.second) for (uint32_t b : e.second) if (root(a) != root(b)) next_to[root(a)].insert(root(b));
+  std::vector<uint32_t> order;
+  for (auto& s : size) order.push_back(s.first);
+  std::stable_sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) { return size[a] > size[b]; });
+  std::map<uint32_t, int> number;
+  for (uint32_t s : order) {
+    int used[15] = {};
+    for (uint32_t o : next_to[s]) { auto f = number.find(o); if (f != number.end()) used[f->second]++; }
+    number[s] = int(std::min_element(used, used + 15) - used);
+  }
+  for (size_t t = 0; t < n; t++) mesh.surfaces[t] = uint8_t(number[root(uint32_t(t))]);
+}
+
+// ---------------------------------------------------------------------------- images
+Scene::Scene(void* memory, uint32_t address, size_t bytes, int width, int height, uint32_t most_triangles)
+    : memory_(static_cast<uint8_t*>(memory)), start_(address), end_(uint32_t(address + bytes)), list_(address), most_(most_triangles),
+      width_(width), height_(height), view_(identity()) {
+  free_ = address + most_triangles * 64;
+  store(std::vector<uint32_t>(16, 0xff808080u), 8, false);             // 128 leaves a color as it is
+}
+
+int Scene::store(const std::vector<uint32_t>& texels, int smaller, bool glows) {
+  const uint32_t bytes = sloppy_texture_bytes(uint32_t(smaller));
+  if (free_ + uint64_t(bytes) > end_) return -1;
+  std::vector<uint32_t> now = texels;
+  for (int level = 0; smaller + level <= 8; level++) {
+    const uint32_t side = 1024u >> (smaller + level);
+    for (uint32_t y = 0; y < side; y++) for (uint32_t x = 0; x < side; x++)
+      memcpy(at(free_) + sloppy_texel(uint32_t(smaller), uint32_t(level), x, y), &now[y * side + x], 4);
+    if (side == 4) break;
+    std::vector<uint32_t> half(size_t(side / 2) * (side / 2));
+    for (uint32_t y = 0; y < side / 2; y++) for (uint32_t x = 0; x < side / 2; x++) {
+      uint32_t sum[3] = {2, 2, 2}, solid = 0, dull = 0, v = 0;
+      for (int k = 0; k < 4; k++) {
+        const uint32_t t = now[(y * 2 + k / 2) * side + x * 2 + k % 2];
+        for (int i = 0; i < 3; i++) sum[i] += t >> (8 * i) & 255;
+        solid += t >> 31; dull += t >> 24 & 1;
+      }
+      for (int i = 0; i < 3; i++) v |= sum[i] / 4 << (8 * i);
+      half[y * (side / 2) + x] = v | (solid >= 2 ? 0x80000000u : 0) | (dull >= 2 ? 0x7f000000u : 0x7e000000u);
+    }
+    now.swap(half);
+  }
+  images_.push_back({free_, smaller, glows});
+  free_ += (bytes + 4095) & ~4095u;
+  return int(images_.size()) - 2;
+}
+
+int Scene::add_image(const uint8_t* rgba, int width, int height, const uint8_t* glow, int cutoff) {
+  int smaller = 0;
+  while (smaller < 8 && (1024 >> (smaller + 1)) >= std::max(width, height)) smaller++;
+  const int side = 1024 >> smaller;
+  std::vector<uint32_t> texels(size_t(side) * side);
+  // each texel is the average of the pixels it covers, or a blend of the nearest where there are fewer
+  auto spread = [&](int i, int from, std::vector<std::pair<int, float>>& out) {
+    out.clear();
+    const float a = float(i) * from / side, b = float(i + 1) * from / side;
+    if (b - a >= 1) { for (int k = int(a); k < std::min(from, int(std::ceil(b))); k++) out.push_back({k, std::min(b, k + 1.f) - std::max(a, float(k))}); }
+    else {
+      const float m = (a + b) / 2 - .5f; const int k = int(std::floor(m)); const float f = m - float(k);
+      out.push_back({(k + from) % from, 1 - f}); out.push_back({(k + 1) % from, f});
+    }
+  };
+  std::vector<std::vector<std::pair<int, float>>> across(side);
+  std::vector<std::pair<int, float>> down;
+  for (int x = 0; x < side; x++) spread(x, width, across[x]);
+  bool glows = false;
+  for (int y = 0; y < side; y++) {
+    spread(y, height, down);
+    for (int x = 0; x < side; x++) {
+      float c[4] = {}, g[3] = {}, all = 0;
+      for (auto& d : down) for (auto& a : across[x]) {
+        const size_t p = (size_t(d.first) * width + a.first) * 4; const float w = d.second * a.second;
+        for (int k = 0; k < 4; k++) c[k] += w * rgba[p + k];
+        if (glow) for (int k = 0; k < 3; k++) g[k] += w * glow[p + k];
+        all += w;
+      }
+      const bool shines = std::max({g[0], g[1], g[2]}) >= 64 * all;
+      glows |= shines;
+      uint32_t t = c[3] >= cutoff * all ? 0x80000000u : 0;
+      t |= shines ? 0x7e000000u : 0x7f000000u;
+      for (int k = 0; k < 3; k++) t |= uint32_t(std::min(255.f, (c[k] + (shines ? g[k] : 0)) / all + .5f)) << (16 - 8 * k);
+      texels[y * side + x] = t;
+    }
+  }
+  return store(texels, smaller, glows);
+}
+
+// --------------------------------------------------------------------------- drawing
+void Scene::begin(const Camera& camera) { begin(camera, start_); }
+void Scene::begin(const Camera& camera, uint32_t list) {
+  list_ = list; count_ = dropped_ = 0;
+  view_ = camera.view; near_ = camera.near_distance;
+  scale_ = float(height_) / 2 / std::tan(camera.field_of_view / 2);
+}
+uint32_t Scene::depth_at(float distance) const {
+  return uint32_t(std::min(65535.f, std::max(1.f, 65535 * near_ / std::max(distance, near_))));
+}
+
+void Scene::backdrop(uint32_t color) {
+  const Image& white = images_[0];
+  sloppy_corner c[4];
+  for (int i = 0; i < 4; i++)
+    c[i] = {int16_t(i == 1 || i == 2 ? (width_ + 8) * 16 : -128), int16_t(i >= 2 ? (height_ + 8) * 16 : -128), 1,
+            uint8_t(color >> 16), uint8_t(color >> 8), uint8_t(color), 0, 0};
+  const sloppy_look look = {sloppy_texture(white.address, uint32_t(white.smaller)), SLOPPY_SURFACE(14), 0, 0, 0};
+  for (int i = 1; i < 3; i++) {
+    if (count_ == most_) { dropped_++; continue; }
+    const sloppy_corner t[3] = {c[0], c[i], c[i + 1]};
+    sloppy_put_look(at(list_) + 64 * size_t(count_++), 64, t, &look);
+  }
+}
+
+void Scene::draw(const Mesh& mesh, const Material& material, const Matrix& model, int shift) {
+  const Matrix m = view_ * model;
+  const Image& image = images_[size_t(material.image + 1)];
+  // Normals turn with the inverse of the matrix. These are its rows, but for the size,
+  // whose sign matters when the matrix mirrors things.
+  float side[3][3];
+  cross(&model[4], &model[8], side[0]); cross(&model[8], &model[0], side[1]); cross(&model[0], &model[4], side[2]);
+  const bool mirrored = dot(&model[0], side[0]) < 0;
+  float to_light[3] = {-light.direction[0], -light.direction[1], -light.direction[2]};
+  normalize(to_light);
+  // 128 leaves an image as it is, and everything else is a color up to 255
+  const float full = material.image >= 0 ? 128 : 255;
+
+  seen_.resize(mesh.vertices.size() * (material.both_sides ? 2 : 1));
+  for (size_t i = 0; i < mesh.vertices.size(); i++) {
+    const Vertex& v = mesh.vertices[i];
+    const float* p = v.position;
+    Corner c;
+    c.x = m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12];
+    c.y = m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13];
+    c.z = -(m[2] * p[0] + m[6] * p[1] + m[10] * p[2] + m[14]);
+    c.u = v.uv[0]; c.v = v.uv[1];
+    float n[3];
+    for (int k = 0; k < 3; k++) n[k] = (side[0][k] * v.normal[0] + side[1][k] * v.normal[1] + side[2][k] * v.normal[2]) * (mirrored ? -1.f : 1.f);
+    normalize(n);
+    const float toward = dot(n, to_light);
+    for (int back = 0; back < (material.both_sides ? 2 : 1); back++) {
+      const float lit = std::max(0.f, back ? -toward : toward);
+      for (int k = 0; k < 3; k++) {
+        const float l = material.unlit ? 1 : light.everywhere[k] + light.sun[k] * lit;
+        c.rgb[k] = std::min(255.f, full * v.color[k] * material.color[k] * l);
+      }
+      seen_[back * mesh.vertices.size() + i] = c;
+    }
+  }
+  const float right = float(width_) / 2 / scale_, top = float(height_) / 2 / scale_;
+  const float past = 16 / scale_;                                      // what's cut off is cut 16 pixels outside
+  for (size_t t = 0; t + 2 < mesh.indices.size(); t += 3) {
+    uint32_t q[3] = {mesh.indices[t], mesh.indices[t + 1], mesh.indices[t + 2]};
+    if (mirrored) std::swap(q[1], q[2]);
+    // which side do we see? The volume it makes with the eye says so, also for parts behind us.
+    const Corner &a = seen_[q[0]], &b = seen_[q[1]], &c = seen_[q[2]];
+    const float A[3] = {a.x, a.y, -a.z}, B[3] = {b.x, b.y, -b.z}, C[3] = {c.x, c.y, -c.z};
+    float bc[3]; cross(B, C, bc);
+    const bool back = dot(A, bc) >= 0;
+    if (back) {
+      if (!material.both_sides) continue;
+      std::swap(q[1], q[2]);
+    }
+    Corner shape[9];
+    for (int k = 0; k < 3; k++) shape[k] = seen_[q[k] + (back ? mesh.vertices.size() : 0)];
+    int n = 3;
+    for (int plane = 0; plane < 5 && n >= 3; plane++) {
+      auto inside = [&](const Corner& s) {
+        switch (plane) {
+          case 0:  return s.z - near_;
+          case 1:  return s.z * (right + past) - s.x;
+          case 2:  return s.z * (right + past) + s.x;
+          case 3:  return s.z * (top + past) - s.y;
+          default: return s.z * (top + past) + s.y;
+        }
+      };
+      float d[9]; int out = 0;
+      for (int k = 0; k < n; k++) { d[k] = inside(shape[k]); out += d[k] < 0; }
+      if (!out) continue;
+      Corner cut[9]; int made = 0;
+      for (int k = 0; k < n; k++) {
+        const int o = (k + 1) % n;
+        if (d[k] >= 0) cut[made++] = shape[k];
+        if ((d[k] >= 0) != (d[o] >= 0)) {
+          // always from the inside out, so that the triangle next door gets the very same corner
+          const int i = d[k] >= 0 ? k : o, e = d[k] >= 0 ? o : k;
+          const float f = d[i] / (d[i] - d[e]);
+          const float *from = &shape[i].x, *to = &shape[e].x;
+          float* made_at = &cut[made++].x;
+          for (int j = 0; j < 8; j++) made_at[j] = from[j] + (to[j] - from[j]) * f;
+        }
+      }
+      n = made;
+      std::copy(cut, cut + n, shape);
+    }
+    const int own = mesh.surfaces.empty() ? 0 : mesh.surfaces[t / 3];
+    if (n >= 3) put(shape, n, image, material, material.ink ? uint32_t((own + shift) % 15) : 15);
+  }
+}
+
+void Scene::put(const Corner* shape, int n, const Image& image, const Material& material, uint32_t surface) {
+  // Images repeat, but a corner's place counts only up to 4095 texels. Where a triangle spans more,
+  // a smaller version of the image does: that's a whole image itself.
+  float u0 = shape[0].u, u1 = u0, v0 = shape[0].v, v1 = v0;
+  for (int k = 1; k < n; k++) { u0 = std::min(u0, shape[k].u); u1 = std::max(u1, shape[k].u); v0 = std::min(v0, shape[k].v); v1 = std::max(v1, shape[k].v); }
+  u0 = std::floor(u0); v0 = std::floor(v0);
+  int less = 0;
+  while (image.smaller + less < 8 && std::max(u1 - u0, v1 - v0) * float(1024 >> (image.smaller + less)) > 4095) less++;
+  const float texels = float(1024 >> (image.smaller + less)) * 16;
+  sloppy_corner c[9];
+  for (int k = 0; k < n; k++) {
+    const Corner& s = shape[k];
+    auto place = [](float v) { return int16_t(std::lround(std::min(2047.f, std::max(-2047.f, v)) * 16)); };
+    auto shade = [](float v) { return uint8_t(std::min(255.f, std::max(0.f, v)) + .5f); };
+    auto texel = [&](float v) { return uint16_t(std::min(65535.f, std::max(0.f, v * texels + .5f))); };
+    c[k] = {place(float(width_) / 2 + s.x / s.z * scale_), place(float(height_) / 2 - s.y / s.z * scale_),
+            uint16_t(std::min(65535.f, std::max(2.f, 65535 * near_ / s.z))),
+            shade(s.rgb[0]), shade(s.rgb[1]), shade(s.rgb[2]), texel(s.u - u0), texel(s.v - v0)};
+  }
+  sloppy_look look = {0, SLOPPY_PERSPECTIVE | SLOPPY_SURFACE(surface), 0, 0, 0};
+  look.texture = sloppy_texture(image.address + sloppy_level_start(uint32_t(image.smaller), uint32_t(less)), uint32_t(image.smaller + less));
+  if (material.cutout) look.how |= SLOPPY_SEE_THROUGH;
+  if (material.fine) look.how |= SLOPPY_FINE;
+  if (image.glows) look.how |= SLOPPY_GLOW;
+  for (int k = 1; k + 1 < n; k++) {
+    if (count_ == most_) { dropped_++; continue; }
+    const sloppy_corner t[3] = {c[0], c[k + 1], c[k]};               // the machine wants them clockwise
+    sloppy_put_look(at(list_) + 64 * size_t(count_++), 64, t, &look);
+  }
+}
+
+}  // namespace sloppy

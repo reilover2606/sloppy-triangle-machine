@@ -5,6 +5,7 @@
 //   system scene FILE OUTDIR [mhz]    the rocks at real speeds; saves what the screen shows
 //   system demo OUTDIR [mhz]          software/demo.c, the program for a board, at real speeds
 #include <functional>
+#include <map>
 #include "Vsloppy_system.h"
 #include "memory.h"
 #include "scene.h"
@@ -16,6 +17,7 @@ static void reg_write(uint32_t r, uint32_t v);
 #define SLOPPY_READ(m, r) ((void)(m), reg_read(r))
 #define SLOPPY_WRITE(m, r, v) ((void)(m), reg_write(r, v))
 #include "../software/sloppy.h"
+#include "settings.h"
 #include "../software/demo.c"
 #include "../software/rocks.c"
 static const sloppy_t dev = nullptr;
@@ -100,7 +102,9 @@ static int R(int lo, int hi) { return lo + int(rng() % unsigned(hi - lo + 1)); }
 static bool lazy = false;                          // random delays on the processor's port
 static int idle_for() { return lazy ? R(0, 4) : 0; }
 static uint8_t strobes = 15;
+static std::map<uint32_t, uint32_t> written;       // what each register was last given
 static void reg_write(uint32_t r, uint32_t v) {
+  written[r] = v;
   int a_in = idle_for(), d_in = idle_for(), b_in = idle_for(); bool a_done = false, d_done = false;
   for (int i = 0;; i++) {
     if (i > 1000) die("a register write got no answer");
@@ -154,20 +158,7 @@ static void put(uint32_t a, const Tri& t) {
   look.how |= SLOPPY_SURFACE(t.surface);
   sloppy_put_look(ram->at(a), REC, c, &look);
 }
-static Tri get(uint32_t a) {                       // and back, for triangles that software wrote
-  const uint8_t* p = ram->at(a); auto half = [&](int i) { return p[i] | p[i + 1] << 8; };
-  Tri t;
-  for (int q = 0; q < 3; q++) {
-    t.x[q] = int16_t(half(2 * q)); t.y[q] = int16_t(half(6 + 2 * q)); t.z[q] = half(21 + 2 * q);
-    if (TEXTURE) { t.u[q] = half(32 + 2 * q); t.v[q] = half(38 + 2 * q); }
-    for (int j = 0; j < 3; j++) t.c[q][j] = p[14 + 3 * q - j];
-  }
-  if (TEXTURE) {
-    memcpy(&t.texture, p + 44, 4); t.perspective = p[48] & 1; t.holes = p[48] & 2; t.fine = p[48] & 4; t.glow = p[48] & 8; t.surface = p[48] >> 4;
-    memcpy(&t.light, p + 52, 4); memcpy(&t.lu, p + 56, 4); memcpy(&t.lv, p + 60, 4);
-  }
-  return t;
-}
+static Tri get(uint32_t a) { return triangle_at(ram->at(a), TEXTURE); }      // and back, for triangles that software wrote
 static void configure(const Config& c) {
   sloppy_settings(dev, c.budget, (c.lod ? SLOPPY_FEWER_TRIANGLES : 0) | (c.coarse ? SLOPPY_COARSER_COLORS : 0) | (c.coarse_light ? SLOPPY_COARSER_LIGHT : 0) |
                    (c.soft ? SLOPPY_SOFT_EDGES : 0), c.shade_clocks);

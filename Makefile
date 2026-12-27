@@ -58,7 +58,7 @@ BUILD_SYSTEM = verilator --cc --exe --build -j 0 -O3 --x-assign unique --x-initi
 	$(foreach t,$(5),-D$(t))" --Mdir $(6) -o bench $(RTL) $(CURDIR)/sim/system.cpp
 SMALL_SCREEN := H_SHOW=256 H_FRONT=8 H_SYNC=8 H_BACK=16 V_SHOW=160 V_FRONT=2 V_SYNC=3 V_BACK=7
 REAL_SCREEN  := H_SHOW=1280 H_FRONT=110 H_SYNC=40 H_BACK=220 V_SHOW=720 V_FRONT=5 V_SYNC=5 V_BACK=20
-SYSTEM := sim/system.cpp $(wildcard software/*.[ch]) $(TILED)
+SYSTEM := sim/system.cpp $(wildcard software/*.[ch]) $(TILED) sim/settings.h
 build/system-0/bench: $(RTL) $(SYSTEM)
 	mkdir -p $(dir $@) && $(call BUILD_SYSTEM,200,136,0,4096,$(SMALL_SCREEN),$(dir $@))
 build/system-1/bench: $(RTL) $(SYSTEM)
@@ -151,6 +151,41 @@ QUAKE_RUN ?= frames 3 skip 30 every 300
 quake: build/quake/bench | $(QUAKE_DATA)
 	mkdir -p build/pictures-quake
 	$< $(QUAKE_DATA) build/pictures-quake $(QUAKE_RUN) -- playdemo demo1
+# Any GLB file: make view shows it at once, drawn by the answer key; make glb has the circuit draw it.
+#   make view MODEL=thing.glb LOOK=chalk RUN="frames 60 spin 3"
+MODEL ?= build/models/Fox.glb
+LOOK  ?= outlines
+RUN   ?=
+MODELS := https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models
+ENGINE := $(addprefix engine/,scene.h scene.cpp looks.h glb.h glb.cpp viewer.h) software/sloppy.h
+ENGINE_FLAGS := -O2 -std=c++17 -Wall -Wextra
+build/models/%.glb:
+	mkdir -p build/models && curl -fsSL -o $@ $(MODELS)/$*/glTF-Binary/$*.glb
+build/glb/cgltf.h:
+	mkdir -p build/glb && curl -fsSL -o $@ https://raw.githubusercontent.com/jkuhlmann/cgltf/v1.15/cgltf.h
+build/glb/stb_image.h:
+	mkdir -p build/glb && curl -fsSL -o $@ https://raw.githubusercontent.com/nothings/stb/21866938dc8288aec83f31bb02e655a0d3847cd7/stb_image.h
+build/glb/scene.o: engine/scene.cpp engine/scene.h software/sloppy.h
+	mkdir -p build/glb && $(CXX) $(ENGINE_FLAGS) -c $< -o $@
+build/glb/glb.o: engine/glb.cpp engine/glb.h engine/scene.h software/sloppy.h | build/glb/cgltf.h build/glb/stb_image.h
+	$(CXX) $(ENGINE_FLAGS) -isystem build/glb -c $< -o $@
+build/glb/preview: engine/preview.cpp $(ENGINE) sim/golden.h sim/settings.h build/glb/scene.o build/glb/glb.o
+	$(CXX) $(ENGINE_FLAGS) $< build/glb/scene.o build/glb/glb.o -o $@
+build/glb/test: engine/test.cpp $(ENGINE) sim/golden.h sim/settings.h build/glb/scene.o
+	$(CXX) $(ENGINE_FLAGS) $< build/glb/scene.o -o $@
+build/glb/bench: $(RTL) $(SYSTEM) sim/glb.cpp $(ENGINE) build/glb/scene.o build/glb/glb.o
+	mkdir -p build/glb-circuit
+	$(subst /sim/system.cpp,/sim/glb.cpp $(CURDIR)/build/glb/scene.o $(CURDIR)/build/glb/glb.o -MAKEFLAGS "-W $(CURDIR)/sim/glb.cpp",$(call BUILD_SYSTEM,1008,672,1,65536,$(REAL_SCREEN),build/glb-circuit))
+	cp build/glb-circuit/bench $@
+.PHONY: view glb test-engine
+view: build/glb/preview $(MODEL)
+	mkdir -p build/pictures-view
+	$< $(MODEL) build/pictures-view $(LOOK) $(RUN)
+glb: build/glb/bench $(MODEL)
+	mkdir -p build/pictures-glb
+	$< $(MODEL) build/pictures-glb $(LOOK) $(RUN)
+test-engine: build/glb/test
+	$<
 build/scene.bin: sim/scene.js
 	mkdir -p build && node sim/scene.js $@
 test: build/small-$(KIND)/bench

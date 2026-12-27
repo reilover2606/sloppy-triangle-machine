@@ -64,6 +64,7 @@ make texture-scale  # bigger scenes with textures, takes about 25 minutes
 make system         # everything together, run by software/sloppy.h
 make screen         # the rocks on a 1280x720 screen, with pictures of the screen
 make doom           # Doom, drawn by the circuit; gets the game and its levels first
+make view           # a GLB file of yours, at once; make glb has the circuit draw it
 make lint
 make timing  # clock speed on a Lattice ECP5; needs Yosys and nextpnr, and is slow
 ```
@@ -398,6 +399,60 @@ Three moments of the same walk, one pixel per clock, every pixel checked:
 
 **Here sloppiness does save time**: smooth textures cost 29% when exact, and next to nothing when blocks share.
 An exact pixel often needs four new texels, one per clock. A block needs them once.
+
+## Your own models
+
+`engine/` is a starting point for an engine written in C++ that uses GLB files:
+
+```
+make view MODEL=thing.glb LOOK=pen                          # a picture at once, no circuit
+make view MODEL=thing.glb LOOK=chalk RUN="frames 60 spin 6" # a turn around it, with its animation
+make glb  MODEL=thing.glb LOOK=pen                          # the circuit draws it, every pixel checked
+```
+
+The looks are `plain`, `outlines`, `pen`, `comic`, `chalk` and `blueprint`, and `RUN` can change
+them: `budget`, `wobble`, `flatten`, `grain`, `fade`, `ink`, `paper`, `crease` and more (run
+`build/glb/preview` by itself for the list). `make view` needs only a C++ compiler and `curl`, `make glb`
+also Verilator. Without `MODEL` they fetch a sample fox. Pictures go to `build/pictures-view` and
+`build/pictures-glb`.
+
+| File | What it does | Needs |
+|---|---|---|
+| `scene.h`, `scene.cpp` | meshes, images, matrices and a camera in; the machine's list of triangles out | `sloppy.h` |
+| `looks.h` | the looks, and the settings for one | `scene.h` |
+| `glb.h`, `glb.cpp` | loads GLB and glTF files, and moves them | [cgltf](https://github.com/jkuhlmann/cgltf), [stb_image](https://github.com/nothings/stb) (fetched) |
+| `preview.cpp`, `viewer.h` | `make view` | the answer key in `sim/` |
+
+An engine with a loader of its own only needs the first two. The processor does what a graphics
+card's vertex step would: move, light and cut the triangles. Outlines need a number for each surface, and
+`number_surfaces` finds those: triangles that meet at less than 35 degrees belong together, and
+surfaces that touch get different numbers.
+
+These took this long on the circuit at 150 MHz (1008x672, two frames each):
+
+| Model | Triangles | Look | ms |
+|---|---|---|---|
+| Fox | 576 | plain | 4.2 |
+| Lantern | 5394 | outlines | 4.5 |
+| Milk truck | 3624 | pen | 4.8 |
+| Milk truck, from up close | 3624 | pen | 5.9 |
+| Boom box | 6036 | comic | 4.9 |
+| Avocado | 682 | chalk | 4.1 |
+| Walking man | 4672 | blueprint | 4.4 |
+
+Most of that is the picture itself, not the model: an almost empty one takes 3.8 ms.
+
+What it can't show: glass and other half see-through things (they are solid or cut out), shine and
+bumps from metal, roughness and normal maps, shapes that morph, shadows, and compressed GLB files (Draco,
+meshopt, KTX2, WebP). Images are stored as squares of at most 1024. `make view` says what it left out of a file,
+except for shine and bumps.
+
+`make test-engine` checks `scene.cpp` against rays: 291 stretched, turned and mirrored boxes seen from inside, where
+nothing may show through and the images must be in the right place.
+
+The samples are from Khronos's [glTF-Sample-Assets](https://github.com/KhronosGroup/glTF-Sample-Assets), and aren't
+part of this repository. The milk truck and the walking man are by Cesium (CC BY 4.0), the fox is by PixelMannen (CC0), with
+animation by tomkranis and conversion by @AsoboStudio and @scurest (both CC BY 4.0); the lantern, boom box and avocado are Microsoft's (CC0).
 
 ## Two pixels per clock
 

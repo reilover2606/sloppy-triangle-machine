@@ -1,0 +1,41 @@
+// A GLB file on the whole system: engine/ makes the triangles, and the circuit draws them
+// through software/sloppy.h, as in system.cpp. Every pixel is checked against the answer
+// key. For the options see engine/viewer.h; for pictures without the circuit, engine/preview.cpp.
+#define main system_main
+#include "system.cpp"
+#undef main
+#include "../engine/viewer.h"
+
+int main(int argc, char** argv) {
+  Viewer view(argc, argv);
+  const uint32_t MOST = 1 << 20;
+  const size_t room = size_t(MOST) * 64 + (256u << 20);
+  Verilated::randReset(2);
+  clk_half = 500000 / view.mhz;
+  power_on(room, {"", (view.mhz * 250 + 999) / 1000, (view.mhz * 50 + 999) / 1000, 1}, nullptr);
+  sloppy::Scene scene(ram->at(LISTS), LISTS, room, WIDTH, HEIGHT, MOST);
+  view.load(scene);
+  sloppy_textures(dev, ART, 1);
+  double total = 0, worst = 0;
+  for (int i = 0; i < view.frames; i++) {
+    view.draw(scene, i);
+    sloppy::apply(dev, view.look, scene, view.distance, view.seconds(i));
+    const Config config = settings_in([](uint32_t r) { return written[r]; });
+    Golden g(WIDTH, HEIGHT, LAYERS); g.memory = ram->at(0);
+    for (uint32_t t = 0; t < scene.count(); t++) g.draw(get(scene.list_address() + t * 64), config);
+    const uint32_t to = PICTURES[i & 1];
+    sloppy_picture(dev, to);
+    const uint64_t start = now_ps;
+    sloppy_draw(dev, scene.list_address(), scene.count()); sloppy_end(dev);
+    while (!sloppy_done(dev)) for (int k = 0; k < 50; k++) tick();
+    const double ms = double(now_ps - start) / 1e9;
+    if (sloppy_status(dev) & SLOPPY_NO_ROOM) die("the machine ran out of room for sorting: too many triangles");
+    if (sloppy_status(dev) & (SLOPPY_MEMORY_ERROR | SLOPPY_REFUSED)) die("wrong status after a frame");
+    check(to, g, "frame " + std::to_string(i));
+    view.save(g.finish(), WIDTH, HEIGHT, i);
+    printf("frame %3d: %6u triangles, %7u depth tests, %7u colors, %4.1f ms\n", i, scene.count(), g.n.ztests, g.n.colors, ms);
+    fflush(stdout);
+    total += ms; worst = std::max(worst, ms);
+  }
+  printf("PASSED: %d frames, every pixel is right. On average %.1f ms, at worst %.1f ms, at %d MHz\n", view.frames, total / view.frames, worst, view.mhz);
+}

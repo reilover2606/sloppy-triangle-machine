@@ -1,0 +1,89 @@
+// Checks scene.cpp against rays. The eye is inside a box that's stretched, turned and
+// often mirrored, with a repeating image, so every pixel must be covered, by the right
+// side and the right part of the image. Half of the boxes are drawn from behind.
+#include <cmath>
+#include <map>
+#include <random>
+#include <cstdio>
+static std::map<uint32_t, uint32_t> registers;
+#define SLOPPY_READ(m, r) ((void)(m), registers[r])
+#define SLOPPY_WRITE(m, r, v) ((void)(m), registers[r] = (v))
+#include "scene.h"
+#include "../sim/golden.h"
+#include "../sim/settings.h"
+using namespace sloppy;
+
+int main() {
+  std::mt19937 rng(7);
+  auto F = [&](float a, float b) { return a + (b - a) * float(rng() % 100001) / 100000; };
+  const int W = 320, H = 240;
+  std::vector<uint8_t> memory(64u << 20);
+  double worst = 0; int tried = 0;
+  for (int round = 0; round < 300; round++) {
+    Scene scene(memory.data(), 0, memory.size(), W, H, 4096);
+    std::vector<uint8_t> image(64 * 64 * 4);                    // red across, green down, in triangle waves: no jumps
+    for (int y = 0; y < 64; y++) for (int x = 0; x < 64; x++) {
+      uint8_t* p = &image[(size_t(y) * 64 + x) * 4];
+      p[0] = uint8_t(8 * std::min(x, 63 - x)); p[1] = uint8_t(8 * std::min(y, 63 - y)); p[2] = 0; p[3] = 255;
+    }
+    Material material; material.image = scene.add_image(image.data(), 64, 64); material.unlit = true;
+    material.both_sides = rng() % 2;
+    // the box: x, y, z from -1 to 1, seen from inside, or both sides but wound for the outside
+    const float repeats = F(1, 90), start = F(-300, 300);
+    Mesh box;
+    for (int side = 0; side < 6; side++) {
+      const int a = side / 2, b = (a + 1) % 3, c = (a + 2) % 3; const float s = side % 2 ? 1.f : -1.f;
+      const uint32_t first = uint32_t(box.vertices.size());
+      for (int k = 0; k < 4; k++) {
+        Vertex v; const float p = k == 1 || k == 2 ? 1.f : -1.f, q = k >= 2 ? 1.f : -1.f;
+        v.position[a] = s; v.position[b] = p; v.position[c] = q; v.uv[0] = start + (p + 1) / 2 * repeats; v.uv[1] = start + (q + 1) / 2 * repeats;
+        box.vertices.push_back(v);
+      }
+      const bool outward = (side % 2 == 1) != !material.both_sides;
+      for (int k : {0, 1, 2, 0, 2, 3}) box.indices.push_back(first + uint32_t(outward ? k : (4 - k) % 4));
+    }
+    number_surfaces(box);
+    for (int t = 0; t < 12; t++) if (box.surfaces[t] != box.surfaces[t / 2 * 2]) { printf("FAILED: a flat side has two surface numbers\n"); return 1; }
+    Matrix model = identity();
+    for (int i = 0; i < 12; i++) if (i % 4 != 3) model[i] = F(-3, 3) + (i % 5 == 0 ? (rng() % 2 ? 6.f : -6.f) : 0);
+    for (int i = 0; i < 3; i++) model[12 + i] = F(-5, 5);
+    float inside[3], eye[3], to[3];
+    for (float& v : inside) v = F(-.9f, .9f);
+    for (int k = 0; k < 3; k++) { eye[k] = model[12 + k] + model[k] * inside[0] + model[4 + k] * inside[1] + model[8 + k] * inside[2]; to[k] = eye[k] + F(-1, 1); }
+    const Camera camera = look_at(eye, to, F(.4f, 1.6f), .01f);
+    scene.begin(camera); scene.draw(box, material, model);
+    if (scene.dropped()) { printf("FAILED: triangles were dropped\n"); return 1; }
+    Golden g(W, H, 2); g.memory = memory.data();
+    Config config; config.budget = 0; config.textures = 1; config.smooth = true;
+    for (uint32_t t = 0; t < scene.count(); t++) g.draw(triangle_at(&memory[t * 64]), config);
+    const auto picture = g.finish();
+    // the ray through each pixel, in the box's own coordinates
+    const Matrix m = camera.view * model;
+    const float* A = &m[0]; const float* B = &m[4]; const float* C = &m[8];
+    const float bc[3] = {B[1] * C[2] - B[2] * C[1], B[2] * C[0] - B[0] * C[2], B[0] * C[1] - B[1] * C[0]}, ca[3] = {C[1] * A[2] - C[2] * A[1], C[2] * A[0] - C[0] * A[2], C[0] * A[1] - C[1] * A[0]},
+                ab[3] = {A[1] * B[2] - A[2] * B[1], A[2] * B[0] - A[0] * B[2], A[0] * B[1] - A[1] * B[0]};
+    const float whole = A[0] * bc[0] + A[1] * bc[1] + A[2] * bc[2], pixel = std::tan(camera.field_of_view / 2) / (H / 2);
+    if (std::abs(whole) < 60) continue;                         // nearly flat
+    tried++;
+    int holes = 0; double off = 0; int counted = 0;
+    for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+      const Pixel& p = picture[y * W + x];
+      if (p.back) holes++;
+      const float d[3] = {(x + .5f - W / 2) * pixel, -(y + .5f - H / 2) * pixel, -1};
+      float in[3]; const float* row[3] = {bc, ca, ab};
+      for (int k = 0; k < 3; k++) in[k] = (row[k][0] * d[0] + row[k][1] * d[1] + row[k][2] * d[2]) / whole;
+      float near = 1e30f; int axis = 0;
+      for (int k = 0; k < 3; k++) if (in[k] != 0) { const float t = ((in[k] > 0 ? 1 : -1) - inside[k]) / in[k]; if (t < near) { near = t; axis = k; } }
+      const float u = start + (inside[(axis + 1) % 3] + near * in[(axis + 1) % 3] + 1) / 2 * repeats, v = start + (inside[(axis + 2) % 3] + near * in[(axis + 2) % 3] + 1) / 2 * repeats;
+      auto wave = [](float w) { w -= std::floor(w); return 8 * 63 * std::min(w, 1 - w); };
+      // only where the image is spread out enough to compare
+      const float spread = repeats * near * pixel / std::sqrt(std::min({A[0] * A[0] + A[1] * A[1] + A[2] * A[2], B[0] * B[0] + B[1] * B[1] + B[2] * B[2], C[0] * C[0] + C[1] * C[1] + C[2] * C[2]}));
+      if (spread > .01f) continue;
+      off += std::abs(p.r - wave(u)) + std::abs(p.g - wave(v)); counted += 2;
+    }
+    const double average = counted > 2000 ? off / counted : 0;
+    worst = std::max(worst, average);
+    if (holes || average > 12) { printf("FAILED: box %d: %d pixels show through, colors are off by %.1f on average (both sides: %d)\n", round, holes, average, material.both_sides); return 1; }
+  }
+  printf("PASSED: %d boxes from inside, nothing shows through, colors at most %.1f of 255 off on average\n", tried, worst);
+}

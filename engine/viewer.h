@@ -1,0 +1,76 @@
+// What the two viewers share: their options, the camera around the model, and saving
+// pictures. preview.cpp draws with the answer key alone; sim/glb.cpp with the circuit.
+#pragma once
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <string>
+#include <vector>
+#include "glb.h"
+#include "looks.h"
+
+struct Viewer {
+  std::string file, out;
+  sloppy::Look look;
+  std::string name = "plain";
+  int frames = 1, animation = 0, mhz = 150;
+  float turn = 35, tilt = 15, zoom = 1, spin = 0, crease = 35, at = 0;      // spin: degrees a frame
+  sloppy::Model model;
+  float middle[3], distance = 1;
+
+  static void usage(const char* program) {
+    printf("usage: %s MODEL.glb OUTDIR [plain|outlines|pen|comic|chalk|blueprint] [frames N] [spin DEGREES] [turn DEGREES] [tilt DEGREES]\n"
+           "       [zoom N] [animation N] [at SECONDS] [crease DEGREES] [budget PIXELS] [wobble N] [flatten N] [grain N] [fade N]\n"
+           "       [ink RRGGBB] [paper RRGGBB] [backdrop RRGGBB] [mhz N]\n"
+           "Pictures go to OUTDIR as view_000.ppm and so on, 30 a second. spin turns the model that far each frame.\n", program);
+    exit(2);
+  }
+  Viewer(int argc, char** argv) {
+    if (argc < 3) usage(argv[0]);
+    file = argv[1]; out = argv[2];
+    for (int i = 3; i < argc; i++) if (sloppy::find_look(argv[i], look)) name = argv[i];
+    for (int i = 3; i < argc; i++) {
+      const std::string a = argv[i]; sloppy::Look unused;
+      if (sloppy::find_look(a, unused)) continue;
+      if (i + 1 >= argc) usage(argv[0]);
+      const char* v = argv[++i];
+      const float n = float(atof(v)); const uint32_t color = uint32_t(strtoul(v, nullptr, 16)) & 0xffffff;
+      auto upto = [&](int most) { return std::min(most, std::max(0, int(n))); };
+      if (a == "frames") frames = std::max(1, int(n)); else if (a == "spin") spin = n; else if (a == "turn") turn = n; else if (a == "tilt") tilt = n;
+      else if (a == "zoom") zoom = std::max(.01f, n); else if (a == "animation") animation = int(n); else if (a == "at") at = n; else if (a == "crease") crease = n;
+      else if (a == "budget") { look.budget = std::min(7.9f, std::max(0.f, n)); look.coarse_colors = n > 0; }
+      else if (a == "wobble") look.wobble = upto(15); else if (a == "flatten") look.flatten = upto(3); else if (a == "grain") look.grain = upto(7); else if (a == "fade") look.fade = upto(7);
+      else if (a == "ink") { look.ink = true; look.ink_color = color; } else if (a == "paper") look.paper_color = color; else if (a == "backdrop") look.backdrop = color;
+      else if (a == "mhz") mhz = std::max(50, int(n)); else usage(argv[0]);
+    }
+  }
+  void load(sloppy::Scene& scene) {
+    const std::string problem = model.load(file, scene, crease);
+    if (!problem.empty()) { printf("FAILED: %s\n", problem.c_str()); exit(1); }
+    printf("%s: %zu triangles, %d animations\n", file.c_str(), model.triangles(), model.animations());
+    if (!model.left_out.empty()) printf("not shown: %s\n", model.left_out.c_str());
+    model.pose(animation, at);
+    float low[3], high[3], size = 0;
+    model.bounds(low, high);
+    for (int k = 0; k < 3; k++) { middle[k] = (low[k] + high[k]) / 2; size += (high[k] - low[k]) * (high[k] - low[k]); }
+    distance = std::max(1e-6f, std::sqrt(size)) * 1.25f / zoom;
+  }
+  float seconds(int frame) const { return at + float(frame) / 30; }
+  void draw(sloppy::Scene& scene, int frame) {
+    const float t = (turn + spin * float(frame)) * 3.14159265f / 180, u = tilt * 3.14159265f / 180;
+    const float eye[3] = {middle[0] + distance * std::sin(t) * std::cos(u), middle[1] + distance * std::sin(u), middle[2] + distance * std::cos(t) * std::cos(u)};
+    if (frame) model.pose(animation, seconds(frame));
+    scene.begin(sloppy::look_at(eye, middle, .8f, distance * .05f));
+    scene.backdrop(look.backdrop);
+    model.draw(scene, sloppy::identity());
+    if (scene.dropped()) printf("note: %u triangles didn't fit in the list\n", scene.dropped());
+  }
+  template <class Pixels> void save(const Pixels& p, int w, int h, int frame) const {
+    char n[32]; snprintf(n, sizeof n, "/view_%03d.ppm", frame);
+    std::ofstream f(out + n, std::ios::binary); f << "P6\n" << w << " " << h << "\n255\n";
+    for (auto& q : p) { f.put(char(q.r)); f.put(char(q.g)); f.put(char(q.b)); }
+    if (!f) { printf("FAILED: can't write to %s\n", out.c_str()); exit(1); }
+  }
+};
