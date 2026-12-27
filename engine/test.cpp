@@ -10,6 +10,7 @@ static std::map<uint32_t, uint32_t> registers;
 #define SLOPPY_READ(m, r) ((void)(m), registers[r])
 #define SLOPPY_WRITE(m, r, v) ((void)(m), registers[r] = (v))
 #include "looks.h"
+#include "grade.h"
 #include "../sim/golden.h"
 #include "../sim/settings.h"
 using namespace sloppy;
@@ -256,6 +257,7 @@ static bool mapped(std::mt19937& rng, std::vector<uint8_t>& memory, int& lit, in
     Scene scene(memory.data(), 0, memory.size(), W, H, 4096);
     const uint32_t map = scene.set_aside((W + 63) / 64 * 256 * (H + 63) / 64 * 64);
     scene.softness = round % 5;
+    const bool added = round % 2; scene.light.added_right = added;
     float to_sun[3] = {F(-1, 1), F(-1, 1), F(-1, 1)}; normalize(to_sun);
     for (int k = 0; k < 3; k++) { scene.light.direction[k] = -to_sun[k]; scene.light.sun[k] = .7f; scene.light.everywhere[k] = .25f; }
     Material material; for (float& c : material.color) c = .9f;
@@ -284,7 +286,7 @@ static bool mapped(std::mt19937& rng, std::vector<uint8_t>& memory, int& lit, in
       for (uint32_t t = 0; t < scene.count(); t++) g.draw(triangle_at(&memory[scene.list_address() + t * 64]), c);
       return g;
     };
-    auto now = [] { return settings_in([](uint32_t r) { return registers[r]; }); };
+    auto now = [&] { Config c = settings_in([](uint32_t r) { return registers[r]; }); c.wide = c.squares = added && !c.sun.map; return c; };
     const float middle[3] = {0, 0, 0}, radius = 2.8f;
     scene.begin_map(middle, radius);
     for (Box& b : boxes) scene.cast(b.mesh, material, identity());
@@ -350,6 +352,53 @@ static bool mapped(std::mt19937& rng, std::vector<uint8_t>& memory, int& lit, in
     }
     odd += wrong;                          // where boxes go through each other, which share no corners: see number_surfaces
     if (wrong * 1000 > here) { printf("FAILED: scene %d, softness %d: %d of %d pixels should be dark and aren't, or the other way around\n", round, scene.softness, wrong, here); return false; }
+  }
+  return true;
+}
+
+// Oklab against its author's numbers, what grading must leave alone, and how far the table is off.
+static bool colors(std::mt19937& rng) {
+  auto F = [&](float a, float b) { return a + (b - a) * float(rng() % 100001) / 100000; };
+  static const float known[4][6] = {{1, 1, 1, 1, 0, 0}, {1, 0, 0, .627955f, .224863f, .125846f}, {0, 1, 0, .866440f, -.233888f, .179498f}, {0, 0, 1, .452014f, -.032457f, -.311528f}};
+  for (auto& k : known) {
+    float lab[3], back[3];
+    to_oklab(k, lab); from_oklab(lab, back);
+    for (int i = 0; i < 3; i++) if (std::abs(lab[i] - k[3 + i]) > 1e-4f || std::abs(back[i] - k[i]) > 1e-4f) { printf("FAILED: Oklab is wrong\n"); return false; }
+  }
+  auto hue_of = [](const float* screen, float* lab) { float l[3]; for (int k = 0; k < 3; k++) l[k] = to_light(screen[k]); to_oklab(l, lab); return std::atan2(lab[2], lab[1]) * 57.29578f; };
+  Grade none; none.white = 1;
+  Grade rolled;                                 // nothing but room for what's brighter than white
+  double turned = 0;
+  for (int i = 0; i < 100000; i++) {
+    const float in[3] = {F(0, 1), F(0, 1), F(0, 1)}, bright[3] = {F(0, 2), F(0, 2), F(0, 2)}; float out[3], a[3], b[3];
+    graded(none, in, out);
+    for (int k = 0; k < 3; k++) if (std::abs(out[k] - in[k]) > .002f) { printf("FAILED: a grade that does nothing changes %.3f to %.3f\n", in[k], out[k]); return false; }
+    graded(rolled, bright, out);
+    const float before = hue_of(bright, a), after = hue_of(out, b);
+    if (std::hypot(b[1], b[2]) > .03f) turned = std::max(turned, double(std::abs(std::remainder(before - after, 360.f))));
+  }
+  if (turned > 1.5) { printf("FAILED: making a color fit turns its hue by %.1f degrees\n", turned); return false; }
+  printf("Oklab: as published, and no hue turns by more than %.1f degrees when it's made to fit\n", turned);
+  Grade sample; sample.chroma = 1.25f; sample.contrast = 1.12f; sample.turns = {{255, -12, 50}};
+  Grade narrow = sample; narrow.turns = {{142, 30, 20}};
+  const Grade* grades[3] = {&rolled, &sample, &narrow};
+  const char* names[3] = {"brightness only", "sample grade", "a narrow turn of greens"};
+  for (int g = 0; g < 3; g++) for (int points : {17, 33}) {
+    ColorTable t; t.make(*grades[g], points);
+    double sum = 0; int count = 0; std::vector<int> off;
+    for (int i = 0; i < 200000; i++) {
+      // most colors in a picture aren't very colorful, and few are brighter than white
+      const float l = F(0, 1.15f), c = i % 2 ? .25f : 1.f; int in[3]; float at[3], want[3]; uint8_t got[3];
+      for (int k = 0; k < 3; k++) { in[k] = int(std::min(1.f, std::max(0.f, l + F(-c, c) * std::min(l, .5f))) * 510 * (i % 8 ? 1.f : 1.6f)); at[k] = float(in[k]) / 510; }
+      graded(*grades[g], at, want); t.look(in, got);
+      int worst = 0;
+      for (int k = 0; k < 3; k++) { const int d = int(std::lround(std::abs(want[k] * 255 - float(got[k])))); worst = std::max(worst, d); sum += d; count++; }
+      off.push_back(worst);
+    }
+    std::sort(off.begin(), off.end());
+    const double average = sum / count; const int most = off[off.size() * 99 / 100];
+    printf("a table of %d points, %s: %.2f of 255 off on average, 99%% of colors within %d, at worst %d\n", points, names[g], average, most, off.back());
+    if (average > 3) { printf("FAILED: that's too much\n"); return false; }
   }
   return true;
 }
@@ -432,6 +481,7 @@ int main() {
   int lit = 0, dark = 0, odd = 0;
   if (!mapped(rng, memory, lit, dark, odd)) return 1;
   printf("shadows from a map: %d pixels are in the sun and %d aren't, as rays say, except %d\n", lit, dark, odd);
+  if (!colors(rng)) return 1;
   for (float roughness : {.08f, .3f, .5f, .8f}) {
     double average, bad;
     ball(rng, memory, roughness, average, bad);

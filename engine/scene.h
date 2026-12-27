@@ -55,6 +55,10 @@ Camera look_at(const float eye[3], const float target[3], float field_of_view, f
 struct Light {
   float direction[3] = {-0.4f, -1.0f, -0.6f};      // the way the light travels
   float sun[3] = {0.75f, 0.73f, 0.68f}, everywhere[3] = {0.38f, 0.4f, 0.46f};
+  // Off, the numbers above are the screen's, and adding them is a bit wrong. On, the sun and the light everywhere are added
+  // as amounts of light. What faces the sun and what's in the shade stay as bright as they were, and what's in between gets lighter.
+  bool added_right = false;
+  float exposure = 1;                   // times all light, as an amount: 2 is twice as much. Set it before add_shine
   float shadow = -1;                    // how dark shadows are, 0 to 1. Below 0: as dark as this light makes them
 };
 // What shiny things reflect, besides the sun. 1 is as bright as white in the sun.
@@ -128,6 +132,7 @@ class Scene {
   int softness = 3;                                   // of their edges: 0 hard, 7 very soft. Set it before begin_map
 
   Light light;
+  bool wide = false;                    // the machine keeps colors brighter than white. Not in the circuit yet
   bool bumpy = true;                                  // whether bumps show
   bool shiny = true;                                  // whether materials shine at all
   float sway = 0;                                     // how many pixels corners may move each way with sloppy_wobble: see sway_of in looks.h
@@ -155,6 +160,7 @@ class Scene {
   int width_, height_;
   float scale_ = 1, near_ = 0.1f;
   Matrix view_;
+  Image bright_;                                        // white, where images_[0] is half of that
   struct Map { float axis[3][3], middle[3], scale; };         // right, down and towards the sun; pixels to a unit
   Map map_ = {};
   std::vector<Image> images_;           // the first is plain white

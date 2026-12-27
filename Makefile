@@ -157,7 +157,7 @@ MODEL ?= build/models/Fox.glb
 LOOK  ?= outlines
 RUN   ?=
 MODELS := https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models
-ENGINE := $(addprefix engine/,scene.h scene.cpp looks.h glb.h glb.cpp viewer.h) software/sloppy.h
+ENGINE := $(addprefix engine/,scene.h scene.cpp looks.h grade.h glb.h glb.cpp viewer.h) software/sloppy.h
 ENGINE_FLAGS := -O2 -std=c++17 -Wall -Wextra
 build/models/%.glb:
 	mkdir -p build/models && curl -fsSL -o $@ $(MODELS)/$*/glTF-Binary/$*.glb

@@ -422,6 +422,7 @@ also Verilator. Without `MODEL` they fetch a sample fox. Pictures go to `build/p
 | `scene.h`, `scene.cpp` | meshes, images, matrices and a camera in; the machine's list of triangles out | `sloppy.h` |
 | `looks.h` | the looks, and the settings for one | `scene.h` |
 | `glb.h`, `glb.cpp` | loads GLB and glTF files, and moves them | [cgltf](https://github.com/jkuhlmann/cgltf), [stb_image](https://github.com/nothings/stb) (fetched) |
+| `grade.h` | Oklab, color grades and the table for them, see [Colors](#colors-only-in-the-preview-so-far) | |
 | `preview.cpp`, `viewer.h` | `make view` | the answer key in `sim/` |
 
 An engine with a loader of its own only needs the first two. The processor does what a graphics
@@ -641,6 +642,42 @@ only, or for the car none. So for a sun and things that stand still they cost no
 `make test-engine` compares 60 scenes of boxes floating every which way with rays to the sun. Of 1.65 million pixels, 20 were wrong, where boxes go through
 each other. It leaves out the edges of shadows, by a few of the map's pixels. Shadows add about 16% more logic (28,300 LUT4 and 78,500 registers for two pipes), 38 multipliers and
 46 memory blocks.
+
+## Colors, only in the preview so far
+
+**The circuit doesn't do this yet.** The answer key does, to see if it's worth building:
+
+```
+make view MODEL=thing.glb RUN="ground 6080c0 shadows 3 exposure 1.8 color 3"
+```
+
+`color` goes up in steps, and 0 is what the circuit does:
+
+1. **Colors brighter than white are kept until the end.** The circuit cuts red, green and blue off at 255, each by itself, so a fox in strong light turns
+   yellow. Here they have 10 bits, where 510 is white, and at the end what's too bright is squeezed in without changing its hue.
+2. **Light is added right.** A screen's numbers aren't amounts of light: they can be multiplied as if they were, but not added. So `Light::added_right`
+   adds the sun to the rest of the light before turning the sum into such a number, once for each corner. In the machine, gloss, glass, soft edges and
+   shadows use squares and square roots, which come close.
+3. **And it's graded in [Oklab](https://bottosson.github.io/posts/oklab)**: `chroma`, `contrast`, `lift` and `turn-hue FROM,BY,WIDTH`. Without those it's a sample grade.
+
+Ink and paper aren't graded, so they have just the colors a look asks for. The rest is, also glass and shadows.
+
+The grade is a table: a grid of 17x17x17 colors, with the color to show for each, and a blend of the closest four in between. So it can be anything that depends on
+nothing but a pixel's color. For a grade of your own, set `Grade::own` in `engine/grade.h`: it gets lightness, a and b, once for each of the 4,913 points.
+
+How far the table is from working out every pixel, on whole pictures with the sample grade, in steps of 255:
+
+| Picture | 17 points: average | 99% within | 33 points: average | 99% within |
+|---|---|---|---|---|
+| Toy car | 1.1 | 8 | 0.2 | 2 |
+| Fox | 0.8 | 13 | 0.2 | 4 |
+| Milk truck | 2.4 | 13 | 0.9 | 5 |
+| Boom box | 0.8 | 2 | 0.1 | 1 |
+
+Single pixels are up to 43 off, or 36 with 33 points. In the circuit, 17 points should take about 16 memory blocks and 33 about 80. That's an estimate from their size, not a measurement.
+
+`make test-engine` checks Oklab against its author's numbers, that a grade that does nothing changes nothing, that squeezing colors in turns no hue by more than 0.1 degrees,
+and half of the scenes with shadows from a map with light added right.
 
 ## Two pixels per clock
 

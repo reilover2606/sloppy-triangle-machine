@@ -100,6 +100,7 @@ Scene::Scene(void* memory, uint32_t address, size_t bytes, int width, int height
     : memory_(static_cast<uint8_t*>(memory)), start_(address), end_(uint32_t(address + bytes)), list_(address), most_(most_triangles),
       width_(width), height_(height), view_(identity()) {
   free_ = address + most_triangles * 64;
+  store(std::vector<uint32_t>(16, 0xffffffffu), 8, false); bright_ = images_.back(); images_.pop_back();
   store(std::vector<uint32_t>(16, 0xff808080u), 8, false);             // 128 leaves a color as it is
 }
 
@@ -196,7 +197,7 @@ int Scene::add_shine(float roughness, bool metal, const Surroundings& around) {
     uint32_t t = 0xff000000u;
     for (int q = 0; q < 3; q++) {
       const float gloss = std::max(0.f, c[q] - (d[1] < 0 ? around.ground[q] : 0)) * .16f * (1 - roughness);        // the ground hardly shows
-      t |= uint32_t(std::min(255.f, (metal ? c[q] * 128 : gloss * 255) + .5f)) << (16 - 8 * q);
+      t |= uint32_t(std::min(255.f, (metal ? c[q] * 128 : gloss * 255 * std::pow(light.exposure, 1 / 2.2f)) + .5f)) << (16 - 8 * q);
     }
     texels[size_t(y) * side + x] = t;
   }
@@ -274,6 +275,10 @@ void Scene::backdrop(uint32_t color) {
   }
 }
 
+// The machine takes squares for amounts of light, but a screen's numbers go by about the power of 2.2. Dark by that much
+// for the screen is this much for the machine.
+static float for_squares(float dark) { return 1 - std::pow(std::max(0.f, 1 - dark), 2 / 2.2f); }
+
 // Keeps the part of a shape where inside isn't negative. Returns how many corners that has.
 template <class Corner, class Inside> static int cut(Corner* shape, int n, Inside inside) {
   float d[64]; int out = 0;
@@ -333,6 +338,18 @@ void Scene::draw(const Mesh& mesh, const Material& material, const Matrix& model
     }
   }
   const Shine* gloss = bumps && shines ? &shines_[size_t(material.shine)] : nullptr;
+  // The light from everywhere and the sun together, and what shines on top of that. For the machine it's always
+  // in the screen's numbers, as those can be multiplied like amounts of light can
+  const float brighter = std::pow(light.exposure, 1 / 2.2f);
+  float around[3], direct[3];
+  for (int k = 0; k < 3; k++) {
+    around[k] = light.everywhere[k]; direct[k] = light.sun[k];
+    if (light.added_right) { around[k] = std::pow(around[k], 2.2f); direct[k] = std::pow(light.everywhere[k] + light.sun[k], 2.2f) - around[k]; }
+  }
+  auto together = [&](int k, float more, float lit, float seen) {
+    return light.added_right ? std::pow(std::max(0.f, light.exposure * (around[k] * more + direct[k] * lit) + std::pow(seen * brighter, 2.2f)), 1 / 2.2f)
+                             : brighter * (around[k] * more + direct[k] * lit + seen);
+  };
   // the light on something that faces that way, seen along d
   const float sky = .25f;                       // more of the light everywhere comes from above, so that bumps show in the shade too
   auto light_on = [&](const float* n, const float* n0, const float* d, float* out) {
@@ -343,10 +360,13 @@ void Scene::draw(const Mesh& mesh, const Material& material, const Matrix& model
       reflected(r, rough, gloss->around, light, seen);
       if (!metal) for (int k = 0; k < 3; k++) seen[k] = std::max(0.f, seen[k] - (r[1] < 0 ? gloss->around.ground[k] : 0)) * .16f * (1 - rough);
     }
-    for (int k = 0; k < 3; k++) out[k] = metal ? seen[k] : light.everywhere[k] * (1 + sky * (n[1] - n0[1])) + light.sun[k] * lit + seen[k];
+    for (int k = 0; k < 3; k++) out[k] = metal ? seen[k] * brighter : together(k, 1 + sky * (n[1] - n0[1]), lit, seen[k]);
   };
   // 128 leaves an image as it is, and everything else is a color up to 255
-  const float full = material.image >= 0 ? 128 : 255;
+  float full = material.image >= 0 ? 128 : 255;
+  // unless that's not enough: then a white image takes over
+  const bool own_white = wide && material.image < 0 && !bumps && !material.unlit;
+  if (own_white) full = 128;
 
   seen_.resize(mesh.vertices.size() * (material.both_sides ? 2 : 1));
   for (size_t i = 0; i < mesh.vertices.size(); i++) {
@@ -399,10 +419,11 @@ void Scene::draw(const Mesh& mesh, const Material& material, const Matrix& model
         }
       }
       // what a shadow takes away. A mirror shows other things than the sun, but it looks right if it gets darker too
-      const float sun3 = (light.sun[0] + light.sun[1] + light.sun[2]) * lit, around3 = light.everywhere[0] + light.everywhere[1] + light.everywhere[2];
+      const float sun3 = (direct[0] + direct[1] + direct[2]) * lit, around3 = around[0] + around[1] + around[2];
       c.sun = material.unlit || lit <= 0 ? 0 : light.shadow >= 0 ? light.shadow * std::min(1.f, 3 * lit) : metal ? .5f * std::min(1.f, 3 * lit) : sun3 / std::max(1e-6f, sun3 + around3);
+      if (light.added_right) c.sun = for_squares(c.sun);
       for (int k = 0; k < 3; k++) {
-        const float l = bumps ? all[k] : material.unlit || metal ? 1 : light.everywhere[k] + light.sun[k] * lit;
+        const float l = bumps ? all[k] : material.unlit ? 1 : metal ? brighter : together(k, 1, lit, 0);
         c.rgb[k] = std::min(255.f, full * v.color[k] * material.color[k] * l);
       }
       seen_[back * mesh.vertices.size() + i] = c;
@@ -424,7 +445,7 @@ void Scene::draw(const Mesh& mesh, const Material& material, const Matrix& model
     for (int k = 0; k < 3; k++) shape[k] = seen_[q[k] + (back ? mesh.vertices.size() : 0)];
     const int n = cut_to_view(shape, 3);
     const int own = mesh.surfaces.empty() ? 0 : mesh.surfaces[t / 3];
-    if (n >= 3) put(shape, n, image, material, SLOPPY_SURFACE(material.ink ? uint32_t((own + shift) % 15) : 15)
+    if (n >= 3) put(shape, n, own_white ? bright_ : image, material, SLOPPY_SURFACE(material.ink ? uint32_t((own + shift) % 15) : 15)
                                    | (material.opacity < 255.5f / 256 ? SLOPPY_GLASS(std::max(1L, std::lround(material.opacity * 256))) : 0));
   }
 }
@@ -435,8 +456,13 @@ void Scene::shadow(const Mesh& mesh, const Material& material, const Matrix& mod
   const float steep = -dot(up, down);
   if (steep < .02f || ground.edge.size() > 24) return;                 // the light comes from below, or along the ground
   // as dark as the ground is without the sun
-  const float around = light.everywhere[0] + light.everywhere[1] + light.everywhere[2], sun = (light.sun[0] + light.sun[1] + light.sun[2]) * steep;
-  const float dark = (light.shadow >= 0 ? light.shadow : sun > 0 ? sun / (around + sun) : 0) * std::min(1.f, material.opacity);
+  float around = 0, sun = 0;
+  for (int k = 0; k < 3; k++) {
+    const float a = light.everywhere[k], b = light.sun[k], power = light.added_right ? 2.2f : 1.f;
+    around += std::pow(a, power); sun += (std::pow(a + b, power) - std::pow(a, power)) * steep;
+  }
+  float dark = (light.shadow >= 0 ? light.shadow : sun > 0 ? sun / (around + sun) : 0) * std::min(1.f, material.opacity);
+  if (light.added_right) dark = for_squares(dark);
   const uint32_t opacity = uint32_t(std::min(255.f, dark * 256 + .5f));
   if (!opacity) return;
 

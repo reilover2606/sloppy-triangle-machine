@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 #include "glb.h"
+#include "grade.h"
 #include "looks.h"
 
 struct Viewer {
@@ -20,6 +21,10 @@ struct Viewer {
   sloppy::Model model;
   float middle[3], distance = 1;
   bool shiny = true, bumpy = true;
+  // 0: as the circuit does it. 1: colors past white, squeezed in at the end. 2: and light added right. 3: and graded
+  int stage = 0, table = 17;            // table: 17 or 33 points, or 0 to work out every pixel
+  float exposure = 1;
+  sloppy::Grade grade;
   bool on_ground = false;               // stands on something, and has a shadow
   int shadows = -1;                     // from a map, and how soft; or -1 for just the one on the ground
   float radius = 1;
@@ -31,12 +36,15 @@ struct Viewer {
     printf("usage: %s MODEL.glb OUTDIR [plain|outlines|pen|comic|chalk|blueprint] [frames N] [spin DEGREES] [turn DEGREES] [tilt DEGREES]\n"
            "       [zoom N] [animation N] [at SECONDS] [crease DEGREES] [budget PIXELS] [wobble N] [flatten N] [grain N] [fade N]\n"
            "       [ink RRGGBB] [paper RRGGBB] [backdrop RRGGBB] [ground RRGGBB] [shadows SOFTNESS] [shine 0|1] [bumps 0|1] [mhz N]\n"
+           "       [color 0|1|2|3] [exposure N] [table 17|33|0] [chroma N] [contrast N] [lift N] [turn-hue FROM,BY,WIDTH] [white N] [vivid N]\n"
            "Pictures go to OUTDIR as view_000.ppm and so on, 30 a second. spin turns the model that far each frame.\n"
-           "ground: a square of that color to stand on, with a shadow. shadows, 0 to 7: of everything on everything, from a map.\n", program);
+           "ground: a square of that color to stand on, with a shadow. shadows, 0 to 7: of everything on everything, from a map.\n"
+           "color: 1 keeps colors brighter than white until the end, 2 also adds light right, and 3 also grades, in Oklab.\n", program);
     exit(2);
   }
   Viewer(int argc, char** argv) {
     if (argc < 3) usage(argv[0]);
+    grade.chroma = 1.25f; grade.contrast = 1.12f; grade.turns = {{255, -12, 50}};             // a sample: vivid, and blues a bit greener
     file = argv[1]; out = argv[2];
     for (int i = 3; i < argc; i++) if (sloppy::find_look(argv[i], look)) name = argv[i];
     for (int i = 3; i < argc; i++) {
@@ -52,6 +60,9 @@ struct Viewer {
       else if (a == "wobble") look.wobble = upto(15); else if (a == "flatten") look.flatten = upto(3); else if (a == "grain") look.grain = upto(7); else if (a == "fade") look.fade = upto(7);
       else if (a == "ink") { look.ink = true; look.ink_color = color; } else if (a == "paper") look.paper_color = color; else if (a == "backdrop") look.backdrop = color;
       else if (a == "shadows") shadows = std::min(7, std::max(-1, int(n)));
+      else if (a == "color") stage = upto(3); else if (a == "exposure") exposure = std::max(.01f, n); else if (a == "table") table = n <= 0 ? 0 : n > 17 ? 33 : 17;
+      else if (a == "chroma") grade.chroma = std::max(0.f, n); else if (a == "contrast") grade.contrast = std::max(.1f, n); else if (a == "lift") grade.lift = n; else if (a == "vivid") grade.vivid = std::max(0.f, n); else if (a == "white") grade.white = std::min(2.f, std::max(1.f, n));
+      else if (a == "turn-hue") { sloppy::Grade::Turn t; if (sscanf(v, "%f,%f,%f", &t.from, &t.by, &t.width) != 3 || t.width <= 0) usage(argv[0]); grade.turns = {t}; }
       else if (a == "bumps") bumpy = n != 0;
       else if (a == "shine") shiny = n != 0;
       else if (a == "ground") { on_ground = true; for (int k = 0; k < 3; k++) floor_color.color[k] = float(color >> (16 - 8 * k) & 255) / 255; }
@@ -59,6 +70,8 @@ struct Viewer {
     }
   }
   void load(sloppy::Scene& scene) {
+    scene.light.exposure = exposure; scene.light.added_right = stage >= 2; scene.wide = stage >= 1;
+    if (stage < 3) { grade.chroma = grade.contrast = 1; grade.lift = 0; grade.turns.clear(); }
     const std::string problem = model.load(file, scene, crease);
     if (!problem.empty()) { printf("FAILED: %s\n", problem.c_str()); exit(1); }
     printf("%s: %zu triangles, %d animations\n", file.c_str(), model.triangles(), model.animations());

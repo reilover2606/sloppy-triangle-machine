@@ -3,7 +3,9 @@
 // values from the corners; nothing is stepped, queued or shared.
 #pragma once
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
+#include <functional>
 #include <vector>
 #include "textures.h"
 
@@ -19,6 +21,11 @@ struct Config {
   int far[3] = {65535, 65535, 65535};                    // depths from which on blocks may be 2x2, 4x4, 8x8
   bool ink = false; int ink_color = 0, ink_from = 0, ink_thick = 65535;      // outlines: from this depth on, twice as thick from that one on
   int wobble = 0, phase = 0, paper = 0, fade = 0, paper_color = 0xf0e8d8;                  // how far corners sway, and where they are in it; grain and fading of the paper
+  // Not in the circuit yet. wide: colors have 10 bits inside, where 510 is white, so light can go on past it.
+  // squares: what's added or blended is squared first, which is close to amounts of light.
+  // grade: from those colors to what is shown, for all but lines and paper. See engine/grade.h
+  bool wide = false, squares = false;
+  const std::function<void(const int*, uint8_t*)>* grade = nullptr;
 };
 struct Pixel { uint8_t r, g, b; uint16_t back; bool operator==(const Pixel& o) const {
   return r == o.r && g == o.g && b == o.b && back == o.back; } };
@@ -73,7 +80,7 @@ struct Paper {
 
 class Golden {
  public:
-  struct Layer { int z, cov; uint8_t c[3]; uint8_t surface = 0; bool line = false, glass = false, shadow = false; uint8_t sun = 0; };
+  struct Layer { int z, cov; uint16_t c[3]; uint8_t surface = 0; bool line = false, glass = false, shadow = false; uint8_t sun = 0; };
   int W, H; size_t K; Counts n; const Textures* art;
   const uint8_t* memory = nullptr;          // where triangles with their own texture find it
   Golden(int w, int h, size_t k, const Textures* a = nullptr) : W(w), H(h), K(k), art(a), solid(w * h), layers(w * h) {}
@@ -83,6 +90,8 @@ class Golden {
     for (int k = 0; k < 3; k++) golden_wobble(cfg, t.x[k], t.y[k]);
     style = cfg;
     n.triangles++;
+    const int one = cfg.wide ? 2 : 1, top = cfg.wide ? 1023 : 255;
+    const int64_t HOLE = int64_t(1) << 40, GLOW = int64_t(1) << 41;          // kept has 10 bits for each channel, and these
     const bool soft = cfg.soft && cfg.budget;
     const int most = cfg.budget >= 96 ? 3 : cfg.budget >= 48 ? 2 : cfg.budget >= 16 ? 1 : 0;      // blocks are 1 << this wide
     const int most_color = cfg.coarse && !t.fine ? most : 0, most_light = cfg.coarse_light ? most : 0, flatten = t.fine ? 0 : cfg.flatten;
@@ -112,7 +121,7 @@ class Golden {
     const int steps = golden_log(flat < 0 ? -flat : flat) - golden_log(area) + golden_log(t.z[0]) + golden_log(t.z[1]) + golden_log(t.z[2]);
     // Colors last only as long as one triangle in one tile. The first pixel there that can be
     // seen decides how large the blocks are, and the first in each block what all of it uses.
-    struct Shared { int color = -1, light = -1, level = -1, u, v; };
+    struct Shared { int64_t color = -1; int light = -1, level = -1, u, v; };
     struct Tile { int coarse = -1; Shared color[16], light[16]; };
     const int across = x1 / 8 - x0 / 8 + 1;
     std::vector<Tile> shared(across * (y1 / 8 - y0 / 8 + 1));
@@ -137,7 +146,7 @@ class Golden {
       auto block = [&](int r) { return (y % 8 >> r) * 4 + (x % 8 >> r); };
       Shared& own = rate ? tile.color[block(rate)] : alone;
       Shared& lamp = light_rate ? tile.light[block(light_rate)] : alone_light;
-      int kept = own.color;
+      int64_t kept = own.color;
       int u = mix(t.u[0], t.u[1], t.u[2]), v = mix(t.v[0], t.v[1], t.v[2]);
       uint64_t zs = 0;
       if (t.perspective) {                        // u*z over z, both blended
@@ -193,8 +202,8 @@ class Golden {
         const uint32_t near = between(own, own.color >= 0, t.texture ? t.texture & ~63u : Textures::address, own.level + smaller,
                                       (u << 4 >> own.level) - 128, (v << 4 >> own.level) - 128, wash);
         own.color = 0;
-        kept = t.holes && !(near >> 31) ? 1 << 24 : t.glow && !(near >> 24 & 1) ? 1 << 25 : 0;
-        for (int i = 0; i < 3; i++) kept |= std::min(255, (kept >> 25 ? 128 : mix(t.c[0][i], t.c[1][i], t.c[2][i])) * wash[i] >> 7) << (8 * i);
+        kept = t.holes && !(near >> 31) ? HOLE : t.glow && !(near >> 24 & 1) ? GLOW : 0;
+        for (int i = 0; i < 3; i++) kept |= int64_t(std::min(top, (kept & GLOW ? 128 : mix(t.c[0][i], t.c[1][i], t.c[2][i])) * wash[i] * one >> 7)) << (10 * i);
       } else if (kept < 0) {
         n.colors++;
         kept = 0;
@@ -202,25 +211,28 @@ class Golden {
         const int side = 1024 >> (shrink + smaller), tx = (u / 16 % 1024 >> shrink) % side, ty = (v / 16 % 1024 >> shrink) % side;
         uint32_t texel[4] = {};
         for (int q = 0; q < count; q++) texel[q] = t.texture ? own_texel(t.texture, shrink + smaller, tx, ty) : art->size[q][shrink][ty * side + tx];
-        if (count && t.holes && !(texel[0] >> 31)) kept = 1 << 24;
+        if (count && t.holes && !(texel[0] >> 31)) kept = HOLE;
         const bool glows = count && t.glow && !(texel[0] >> 24 & 1);
-        if (glows) kept |= 1 << 25;
+        if (glows) kept |= GLOW;
         for (int i = 0; i < 3; i++) {
           int c = glows ? 128 : mix(t.c[0][i], t.c[1][i], t.c[2][i]);
           if (count) {
             int sum = 0;
             for (int q = 0; q < count; q++) sum += texel[q] >> (16 - 8 * i) & 255;
-            c = std::min(255, c * (sum / count) / 128);
-          }
-          kept |= c << (8 * i);
+            c = std::min(top, c * (sum / count) * one / 128);
+          } else c *= one;
+          kept |= int64_t(c) << (10 * i);
         }
         own.color = kept;
       }
-      if (kept >> 24 & 1) continue;
-      Layer it{z, cov, {uint8_t(kept), uint8_t(kept >> 8), uint8_t(kept >> 16)}, uint8_t(t.surface)};
+      if (kept & HOLE) continue;
+      Layer it{z, cov, {uint16_t(kept & 1023), uint16_t(kept >> 10 & 1023), uint16_t(kept >> 20 & 1023)}, uint8_t(t.surface)};
       it.glass = t.opacity != 0; it.shadow = it.glass && t.shadow;
-      if (t.light && !(kept >> 25)) for (int i = 0; i < 3; i++) it.c[i] = uint8_t(std::min(255, t.light & 32 ? it.c[i] + light[i] : it.c[i] * light[i] >> 7));
-      if (!(kept >> 25)) it.sun = uint8_t((t.sun[0] * wa + t.sun[1] * wb + t.sun[2] * wc) >> 15);
+      if (t.light && !(kept & GLOW)) for (int i = 0; i < 3; i++) {
+        const int c = it.c[i], l = light[i];
+        it.c[i] = uint16_t(std::min(top, !(t.light & 32) ? c * l >> 7 : cfg.squares ? int(isqrt(c * c + l * l * one * one)) : c + l * one));
+      }
+      if (!(kept & GLOW)) it.sun = uint8_t((t.sun[0] * wa + t.sun[1] * wb + t.sun[2] * wc) >> 15);
       if (cov >= 255 && !it.glass) { s = it; n.solid++; continue; }
       n.layers++;
       auto& l = layers[y * W + x];
@@ -245,22 +257,28 @@ class Golden {
     std::vector<Pixel> out(W * H);
     std::vector<uint8_t> dark(W * H);           // 2: the sun can shine here, 1: but something is in the way
     if (style.sun.on) for (int p = 0; p < W * H; p++) { const Layer s = inked(p % W, p / W); if (s.z && s.sun && !s.line) dark[p] = uint8_t(2 | hidden(p % W, p / W, s.z)); }
+    const int one = style.wide ? 2 : 1;
     for (int p = 0; p < W * H; p++) {
       int left = 256, acc[3] = {0, 0, 0};
       Layer s = inked(p % W, p / W);
       if (dark[p]) {                            // four of them together, but only those that count
         auto one = [&](int dx, int dy) { const int q = p - dx - dy * W; return (p % W >= dx && p / W >= dy && dark[q] ? dark[q] : dark[p]) & 1; };
         const int keep = 256 - s.sun * (one(0, 0) + one(1, 0) + one(0, 1) + one(1, 1));
-        for (uint8_t& c : s.c) c = uint8_t(c * keep >> 8);
+        for (uint16_t& c : s.c) c = uint16_t(c * (style.squares ? int(isqrt(keep * 256)) : keep) >> 8);
       }
+      if (s.line) for (uint16_t& c : s.c) c = uint16_t(c * one);
       if (style.sun.map) { s.c[0] = uint8_t(s.z >> 8); s.c[1] = uint8_t(s.z); s.c[2] = 0; }
       for (const Layer& l : layers[p]) if (l.z > s.z) {
         const int k = l.glass ? left * l.cov >> 8 : std::min(left, l.cov);
-        for (int i = 0; i < 3; i++) acc[i] += k * l.c[i];
+        for (int i = 0; i < 3; i++) acc[i] += k * (style.squares ? l.c[i] * l.c[i] : l.c[i]);
         left -= k;
       }
-      if (s.z) for (int i = 0; i < 3; i++) acc[i] += left * s.c[i];
-      out[p] = {uint8_t(acc[0] >> 8), uint8_t(acc[1] >> 8), uint8_t(acc[2] >> 8), uint16_t(s.z ? 0 : left)};
+      if (s.z) for (int i = 0; i < 3; i++) acc[i] += left * (style.squares ? s.c[i] * s.c[i] : s.c[i]);
+      for (int& c : acc) c = style.squares ? int(isqrt(c >> 8)) : c >> 8;
+      uint8_t shown[3];
+      if (style.grade && (s.z || left < 256) && !(s.line && left == 256)) (*style.grade)(acc, shown);
+      else for (int i = 0; i < 3; i++) shown[i] = uint8_t(std::min(255, acc[i] / one));
+      out[p] = {shown[0], shown[1], shown[2], uint16_t(s.z ? 0 : left)};
       if ((style.paper || style.fade) && !out[p].back) {
         auto fade = [&](uint8_t& c, int to) { c = uint8_t(c + ((to - c) * (s.line ? 0 : style.fade) >> 3)); };
         fade(out[p].r, style.paper_color >> 16 & 255); fade(out[p].g, style.paper_color >> 8 & 255); fade(out[p].b, style.paper_color & 255);

@@ -17,6 +17,15 @@ int main(int argc, char** argv) {
   sloppy::Scene scene(memory.data(), 0, memory.size(), W, H, 1 << 20);
   view.load(scene);
   const uint32_t map = view.shadows >= 0 ? scene.set_aside(1024 * 4 * 704) : 0;
+  sloppy::ColorTable table;
+  if (view.table) table.make(view.grade, view.table);
+  const std::function<void(const int*, uint8_t*)> grade = [&](const int* in, uint8_t* out) {
+    if (view.table) { table.look(in, out); return; }
+    float a[3], b[3];
+    for (int k = 0; k < 3; k++) a[k] = float(in[k]) / 510;
+    sloppy::graded(view.grade, a, b);
+    for (int k = 0; k < 3; k++) out[k] = uint8_t(b[k] * 255 + .5f);
+  };
   for (int i = 0; i < view.frames; i++) {
     if (map) {
       view.cast(scene, i); sloppy::apply_map(nullptr, scene, map);
@@ -28,7 +37,9 @@ int main(int argc, char** argv) {
     view.draw(scene, i);
     sloppy::apply(nullptr, view.look, scene, view.distance, view.seconds(i));
     if (map && !sloppy::apply_shadows(nullptr, scene, map)) printf("note: no shadows, the numbers don't fit\n");
-    const Config config = settings_in([](uint32_t r) { return registers[r]; });
+    Config config = settings_in([](uint32_t r) { return registers[r]; });
+    config.wide = view.stage >= 1; config.squares = view.stage >= 2;
+    if (view.stage) config.grade = &grade;
     Golden g(W, H, 2); g.memory = memory.data();
     for (uint32_t t = 0; t < scene.count(); t++) g.draw(triangle_at(&memory[scene.list_address() + t * 64]), config);
     view.save(g.finish(), W, H, i);
