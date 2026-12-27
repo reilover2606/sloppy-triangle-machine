@@ -17,6 +17,7 @@ module sorter #(
   input              start,            // forget the last frame's lists
   input              soft_on,
   input      [6:0]   budget,
+  input      [11:0]  sway,          // see wobble
   input      [9:0]   x_last, y_last,
   input      [31:0]  base,             // where the chunks go, a multiple of 4096
   // records: {texture, v, u, 40 unused bits, z, rgb, y, x}, without v and u if they are 32 bytes
@@ -56,7 +57,7 @@ module sorter #(
   endgenerate
   wire [39:0]  fbox;
   triangle_front #(.EW(EW), .CW(RW-96)) front (
-    .clk(clk), .reset(reset), .soft_on(soft_on), .budget(budget),
+    .clk(clk), .reset(reset), .soft_on(soft_on), .budget(budget), .sway(sway),
     .x_first(10'd0), .x_last(x_last), .y_first(10'd0), .y_last(y_last),
     .in_valid(rec_valid), .in_ready(rec_ready),
     .in_x(rec[47:0]), .in_y(rec[95:48]), .in_corners(corners),

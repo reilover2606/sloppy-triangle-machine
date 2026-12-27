@@ -22,7 +22,7 @@ template <class R> void random_texture(Tri& t, R pick, uint32_t art) {
     t.texture = art + 64 * uint32_t(pick(0, int(Textures::BYTES / 64) - 87381)) + uint32_t(s);
   }
   t.perspective = pick(0, 1); t.holes = pick(0, 2) == 0; t.fine = pick(0, 3) == 0;
-  t.glow = pick(0, 2) == 0;
+  t.glow = pick(0, 2) == 0; t.surface = pick(0, 1) ? pick(0, 15) : 3;
   if (pick(0, 3)) {
     t.light = art + 64 * uint32_t(pick(0, 3) * 7) + uint32_t(pick(0, 7)); t.lu = pick(0, 0x3ffff); t.lv = pick(0, 0x3ffff);
   }
@@ -31,11 +31,20 @@ template <class R> void random_texture(Tri& t, R pick, uint32_t art) {
 // distance limits, light steps and the rest, some of the time
 template <class R> void random_style(Config& c, R pick) {
   if (pick(0, 1)) { for (int& f : c.far) f = pick(0, 65535); if (pick(0, 1)) std::sort(c.far, c.far + 3, [](int a, int b) { return a > b; }); }
+  if (pick(0, 1)) { c.ink = true; c.ink_color = pick(0, 0xffffff); c.ink_from = pick(0, 1) ? pick(0, 40000) : 0; c.ink_thick = pick(0, 65535); }
+  if (pick(0, 1)) { c.paper = pick(0, 7); c.fade = pick(0, 7); c.paper_color = pick(0, 0xffffff); }
+  if (pick(0, 1)) { c.wobble = pick(0, 15); c.phase = pick(0, 255); }
   if (!TEXTURE) return;
   c.smooth = pick(0, 1); c.flatten = pick(0, 1) ? pick(0, 3) : 0; c.bands = pick(0, 1) ? pick(0, 7) : 0;
 }
-inline uint64_t style_bits(const Config& c) {
-  return uint64_t(c.smooth) | uint64_t(c.flatten) << 1 | uint64_t(c.bands) << 3 | uint64_t(c.far[0]) << 6 | uint64_t(c.far[1]) << 22 | uint64_t(c.far[2]) << 38;
+// the machine's style input, 153 bits
+template <class Wide> void set_style(Wide& to, const Config& c) {
+  for (int i = 0; i < 5; i++) to[i] = 0;
+  int at = 0;
+  auto put = [&](uint32_t v, int bits) { for (int i = 0; i < bits; i++, at++) if (v >> i & 1) to[at / 32] |= 1u << at % 32; };
+  put(c.smooth, 1); put(uint32_t(c.flatten), 2); put(uint32_t(c.bands), 3); for (int f : c.far) put(uint32_t(f), 16);
+  put(uint32_t(c.ink_color), 24); put(c.ink, 1); put(uint32_t(c.ink_from), 16); put(uint32_t(c.ink_thick), 16);
+  put(uint32_t(c.paper_color), 24); put(uint32_t(c.fade), 3); put(uint32_t(c.paper), 3); put(uint32_t(c.wobble), 4); put(uint32_t(c.phase), 8);
 }
 struct Object { std::vector<int> err; int scale, dist; std::vector<std::vector<float>> level; };
 inline Tri quantize(const float* v, int up) {

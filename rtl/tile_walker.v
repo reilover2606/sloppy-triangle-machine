@@ -39,53 +39,56 @@ module tile_walker #(parameter EW = 36, parameter DW = 21) (
   wire       last_row = row == y1[9:3];
 
   // 1: the tile, and the edge values if it starts a row. 2: with the bias.
-  // 3: along the top row (inside the grid). 4: in the testers.
-  reg  [6:1]      v;
-  reg  [4:1]      start;
-  reg  [6:0]      tx [1:6];
-  reg  [6:0]      ty [1:6];
-  reg  [3*EW-1:0] e1, e2, e3, e4, e5, e6, e2_biased;
+  // 3: the values step along the row, a tile at a time. 4: along the tile's top row
+  // (inside the grid). 5: in the testers.
+  reg  [7:1]      v;
+  reg  [2:1]      start;
+  reg  [6:0]      tx [1:7];
+  reg  [6:0]      ty [1:7];
+  reg  [3*EW-1:0] e1, e2, e3, e4, e5, e6, e7, e2_biased, e3_biased;
   wire [63:0]     covered;
-  // 5: only what's inside the bounding box. 6: is anything left?
+  // 6: only what's inside the bounding box. 7: is anything left?
   reg  [7:0]      cols, rows;
-  reg  [63:0]     mask5, mask6;
-  reg             any6;
+  reg  [63:0]     mask6, mask7;
+  reg             any7;
 
   tester_grid #(.EW(EW), .DW(DW)) grid (
-    .clk(clk), .load(v[2] && start[2]), .step(v[3] && !start[3]),
-    .e_in(e2_biased), .dex(dex), .dey(dey), .covered(covered));
+    .clk(clk), .e_in(e3_biased), .dex(dex), .dey(dey), .covered(covered));
 
   integer i;
   always @(posedge clk) begin
-    v <= reset ? 6'd0 : {v[5:1], go};
-    start <= {start[3:1], row_start};
+    v <= reset ? 7'd0 : {v[6:1], go};
+    start <= {start[1], row_start};
     tx[1] <= col; ty[1] <= row;
-    for (i = 2; i <= 6; i = i + 1) begin tx[i] <= tx[i-1]; ty[i] <= ty[i-1]; end
-    e1 <= e_row; e2 <= e1; e3 <= e2; e5 <= e4; e6 <= e5;
+    for (i = 2; i <= 7; i = i + 1) begin tx[i] <= tx[i-1]; ty[i] <= ty[i-1]; end
+    e1 <= e_row; e2 <= e1; e4 <= e3; e5 <= e4; e6 <= e5; e7 <= e6;
     for (i = 0; i < 3; i = i + 1) begin
       e2_biased[i*EW +: EW] <= e1[i*EW +: EW] + bias[i*EW +: EW];
-      // the first pixel's values step along with the testers
-      if (v[3]) e4[i*EW +: EW] <= start[3] ? e3[i*EW +: EW]
-                 : e4[i*EW +: EW] + {{(EW-DW-3){dex[i*DW+DW-1]}}, dex[i*DW +: DW], 3'd0};
+      if (v[2]) begin
+        e3[i*EW +: EW] <= start[2] ? e2[i*EW +: EW]
+                 : e3[i*EW +: EW] + {{(EW-DW-3){dex[i*DW+DW-1]}}, dex[i*DW +: DW], 3'd0};
+        e3_biased[i*EW +: EW] <= start[2] ? e2_biased[i*EW +: EW]
+                 : e3_biased[i*EW +: EW] + {{(EW-DW-3){dex[i*DW+DW-1]}}, dex[i*DW +: DW], 3'd0};
+      end
     end
     for (i = 0; i < 8; i = i + 1) begin
-      cols[i] <= {tx[3], i[2:0]} >= x0 && {tx[3], i[2:0]} <= x1;
-      rows[i] <= {ty[3], i[2:0]} >= y0 && {ty[3], i[2:0]} <= y1;
-      mask5[i*8 +: 8] <= covered[i*8 +: 8] & cols & {8{rows[i]}};
+      cols[i] <= {tx[4], i[2:0]} >= x0 && {tx[4], i[2:0]} <= x1;
+      rows[i] <= {ty[4], i[2:0]} >= y0 && {ty[4], i[2:0]} <= y1;
+      mask6[i*8 +: 8] <= covered[i*8 +: 8] & cols & {8{rows[i]}};
     end
-    mask6 <= mask5; any6 <= mask5 != 0;
+    mask7 <= mask6; any7 <= mask6 != 0;
     tile_tested <= go;
   end
 
   wire q_empty, q_quiet;
   assign tile_valid = !q_empty;
-  // 7 more tiles can arrive after hold goes high
-  assign tile_added = v[6] && any6;
+  // 8 more tiles can arrive after hold goes high
+  assign tile_added = v[7] && any7;
   assign slot_we    = state == S_PREP;
   assign idle       = state == S_IDLE && q_quiet;
-  sync_fifo #(.DW(4+64+14+3*EW), .LOG(4), .ROOM(8)) queue (
+  sync_fifo #(.DW(4+64+14+3*EW), .LOG(4), .ROOM(9)) queue (
     .clk(clk), .reset(reset), .push(tile_added), .pop(tile_valid && tile_ready),
-    .din({slot, mask6, tx[6], ty[6], e6}), .head({tile_slot, tile_mask, tile_x, tile_y, tile_e}),
+    .din({slot, mask7, tx[7], ty[7], e7}), .head({tile_slot, tile_mask, tile_x, tile_y, tile_e}),
     .empty(q_empty), .quiet(q_quiet), .nearly_full(hold));
 
   // Done once every tile has been tested. S_LAST gives quiet time to notice the last.

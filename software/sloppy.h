@@ -53,6 +53,10 @@ enum {
   SLOPPY_MISSED = 0x60,        /* screen frames that memory was too slow for */
   SLOPPY_FAR01 = 0x64,         /* see sloppy_distance */
   SLOPPY_FAR2 = 0x68,
+  SLOPPY_INK = 0x6c,           /* see sloppy_ink */
+  SLOPPY_INK_DEPTH = 0x70,
+  SLOPPY_PAPER = 0x74,         /* see sloppy_paper */
+  SLOPPY_WOBBLE = 0x78,        /* see sloppy_wobble */
   SLOPPY_COUNTS = 0x80         /* 11 words, in the order of the names below */
 };
 enum { SLOPPY_TRIANGLES, SLOPPY_COPIES, SLOPPY_TILES, SLOPPY_TESTS, SLOPPY_COLORS, SLOPPY_SOLID, SLOPPY_LAYERS,
@@ -101,6 +105,10 @@ enum {
   SLOPPY_FINE = 4,             /* a color for every pixel, even with SLOPPY_COARSER_COLORS */
   SLOPPY_GLOW = 8              /* where the fourth byte is even, the texture is drawn as it is: no color, no light */
 };
+/* Add this to how: a number from 0 to 14 for the surface. Outlines go where it changes. Around
+ * SLOPPY_NO_INK there are none. */
+#define SLOPPY_SURFACE(number) ((uint32_t)(number) << 4)
+#define SLOPPY_NO_INK SLOPPY_SURFACE(15)
 
 /* A square texture, 1024 >> smaller texels wide, is stored with its smaller versions
  * after it, down to 4x4. The texel at x, y of version level (0 is the full one) is
@@ -173,6 +181,23 @@ static inline void sloppy_style(sloppy_t m, int smooth, uint32_t flatten, uint32
 static inline void sloppy_distance(sloppy_t m, uint32_t far1, uint32_t far2, uint32_t far3) {
   SLOPPY_WRITE(m, SLOPPY_FAR01, (far1 & 0xffff) | far2 << 16);
   SLOPPY_WRITE(m, SLOPPY_FAR2, far3 & 0xffff);
+}
+/* Outlines, in color 0xrrggbb: where the surface number changes, and where something is in front
+ * of something farther away. Only where the depth is at least from, and twice as wide where
+ * it's at least thick: 0 and 65535 make all lines thin. */
+static inline void sloppy_ink(sloppy_t m, int on, uint32_t color, uint32_t from, uint32_t thick) {
+  SLOPPY_WRITE(m, SLOPPY_INK, (color & 0xffffff) | (on ? 1u << 24 : 0));
+  SLOPPY_WRITE(m, SLOPPY_INK_DEPTH, (from & 0xffff) | thick << 16);
+}
+/* Paper of color 0xrrggbb. fade, 0 to 7: how far everything but the ink fades towards it, in
+ * eighths. grain, 0 to 7: how rough the paper is. The background stays as it is. */
+static inline void sloppy_paper(sloppy_t m, uint32_t color, uint32_t fade, uint32_t grain) {
+  SLOPPY_WRITE(m, SLOPPY_PAPER, (color & 0xffffff) | (fade & 7) << 24 | (grain & 7) << 28);
+}
+/* Corners sway by up to amount * 3/16 pixels, 0 to 15. phase, 0 to 255, is where in their sway
+ * they are: change it a few times a second to redraw everything by hand, or leave it. */
+static inline void sloppy_wobble(sloppy_t m, uint32_t amount, uint32_t phase) {
+  SLOPPY_WRITE(m, SLOPPY_WOBBLE, (amount & 15) | (phase & 255) << 4);
 }
 static inline void sloppy_sort_room(sloppy_t m, uint32_t address) { SLOPPY_WRITE(m, SLOPPY_SORT, address); }
 static inline void sloppy_picture(sloppy_t m, uint32_t address) { SLOPPY_WRITE(m, SLOPPY_PICTURE, address); }

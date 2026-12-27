@@ -70,7 +70,7 @@ module pixel_pipe #(
   input  [39:0]          solid_q,       // {z, rgb}
   input  [K*48-1:0]      layers_q,
   output                 solid_we,
-  output [39:0]          solid_d,
+  output [43:0]          solid_d,       // {surface number, z, rgb}
   output                 layers_we,
   output [K*48-1:0]      layers_d,
   output [AW-1:0]        mem_waddr,
@@ -99,6 +99,8 @@ module pixel_pipe #(
   reg  [63:0]    in_mask [0:TILES-1];
   reg  [13:0]    in_place [0:TILES-1];
   reg  [3:0]     in_slot [0:TILES-1];
+  reg  [3:0]     in_surface [0:TILES-1];     // its triangle's surface number
+  reg  [3:0]     surface_of [0:15];
   reg  [6:0]     in_left [0:TILES-1];
   reg  [2:0]     newest, oldest;             // where the next one goes, and the next to leave
   reg  [TILES-1:0] same;                     // the same tile of the picture
@@ -125,6 +127,7 @@ module pixel_pipe #(
   wire [2:0]     drop_tile, leave_tile;
   wire           retire = in_use[oldest] && in_left[oldest] == 0;
   always @(posedge clk) begin
+    if (tri_we) surface_of[tri_slot] <= tex[39:36];
     if (tile_ready) begin c_mask <= tile_mask; c_x <= tile_x; c_y <= tile_y; c_e <= tile_e; c_slot <= tile_slot; end
     for (i = 0; i < TILES; i = i + 1) begin
       same[i] <= in_use[i] && in_place[i] == {c_y, c_x};
@@ -136,7 +139,7 @@ module pixel_pipe #(
     c_valid <= !reset && (tile_ready ? tile_valid : !enter);
     for (i = 0; i < TILES; i = i + 1)
       if (enter && newest == i[2:0]) begin
-        in_mask[i] <= c_mask; in_place[i] <= {c_y, c_x}; in_slot[i] <= c_slot; in_left[i] <= c_count;
+        in_mask[i] <= c_mask; in_place[i] <= {c_y, c_x}; in_slot[i] <= c_slot; in_surface[i] <= surface_of[c_slot]; in_left[i] <= c_count;
       end else in_left[i] <= in_left[i] - {6'd0, drop && drop_tile == i[2:0]} - {6'd0, leave && leave_tile == i[2:0]};
     tile_gone <= !reset && retire; gone_slot <= in_slot[oldest];
     if (reset) begin in_use <= 0; newest <= 3'd0; oldest <= 3'd0; end
@@ -572,6 +575,9 @@ module pixel_pipe #(
   reg [23:0]     s_light;
   reg [AW-1:0]   s_addr;
   reg [15:0]     s_z, s_solid_z;
+  reg [3:0]      s_surface;
+  wire [3:0]     t_surface4;
+  delay #(.DW(4), .N(TEXTURE != 0 ? 5 : 1)) hold_surface (.clk(clk), .d(TEXTURE != 0 ? s_surface : in_surface[q_tile]), .q(t_surface4));
   reg [7:0]      s_cov;
   reg [23:0]     s_rgb;
   reg [K*48-1:0] s_layers;
@@ -579,6 +585,7 @@ module pixel_pipe #(
     s_valid <= !reset && q_pop;
     s_opaque <= q_opaque; s_tile <= q_tile; s_any <= q_any; s_addr <= q_addr; s_z <= q_z; s_solid_z <= q_solid_z; s_cov <= q_cov;
     {s_glow, s_hole, s_rgb} <= reuse && !(smooth && TEXTURE != 0) ? kept[q_block] : {q_glow, q_hole, q_rgb}; s_layers <= q_layers; s_light <= q_light;
+    s_surface <= in_surface[q_tile];
     ev_color <= q_pop && fresh;
     if (q_pop && fresh) kept[q_block] <= {q_glow, q_hole, q_rgb};
     extra <= shade_clocks == 0 ? 8'd0 : shade_clocks - 8'd1; any_extra <= shade_clocks > 8'd1;
@@ -651,8 +658,8 @@ module pixel_pipe #(
     .item({t_z4, t_cov4, t_rgb4}), .new_list(layers_d), .merged(merged));
   delay #(.DW(1), .N(INSERT-1)) hold_opaque (.clk(clk), .d(t_opaque4), .q(opaque_near));
   always @(posedge clk) w_opaque <= opaque_near;
-  delay #(.DW(AW+40), .N(INSERT)) hold_write (
-    .clk(clk), .d({t_addr4, t_z4, t_rgb4}), .q({mem_waddr, solid_d}));
+  delay #(.DW(AW+44), .N(INSERT)) hold_write (
+    .clk(clk), .d({t_addr4, t_surface4, t_z4, t_rgb4}), .q({mem_waddr, solid_d}));
   assign solid_we  = w[INSERT] && w_opaque;
   assign layers_we = w[INSERT] && !w_opaque;
   assign ev_merged = layers_we && merged;

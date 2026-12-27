@@ -16,6 +16,8 @@ SIM    := sim/bench.cpp sim/scene.h sim/golden.h sim/textures.h
 LAYERS ?= 2
 # pixels per clock, 1 or 2
 PIPES  ?= 2
+# small benches: blocks in the shared texture store, as a power of two. Few, so that it's always full
+STORE  ?= 5
 KIND   := $(LAYERS)$(if $(filter 1,$(PIPES)),-one)
 FRAMES ?= 600
 SEED   ?= 1
@@ -30,7 +32,7 @@ BUILD   = verilator --cc --exe --build -j 0 -O3 --x-assign unique --x-initial un
 	--Mdir $(3) -o bench $(RTL) $(CURDIR)/sim/bench.cpp
 
 BUILD_TILED = verilator --cc --exe --build -j 0 -O3 --x-assign unique --x-initial unique $(LINT) --top-module tiled_machine \
-	-GWIDTH=$(1) -GHEIGHT=$(2) -GK=$(LAYERS) -GPIPES=$(PIPES) -GCHUNKS=$(3) -GTEXTURE=$(5) \
+	-GWIDTH=$(1) -GHEIGHT=$(2) -GK=$(LAYERS) -GPIPES=$(PIPES) -GCHUNKS=$(3) -GTEXTURE=$(5) $(if $(filter 4096,$(3)),-GSTORE_LOG=$(STORE)) \
 	-CFLAGS "-O2 -std=c++17 -DWIDTH=$(1) -DHEIGHT=$(2) -DLAYERS=$(LAYERS) -DPIPES=$(PIPES) -DCHUNKS=$(3) -DTEXTURE=$(5)" \
 	--Mdir $(4) -o bench $(RTL) $(CURDIR)/sim/tiled.cpp
 TILED  := sim/tiled.cpp sim/memory.h sim/scene.h sim/golden.h sim/textures.h
@@ -51,7 +53,7 @@ textures: build/textures-$(KIND)/bench
 	$< random $(FRAMES) $(SEED)
 # whole system: size, textures, chunks, then the screen's timing across and down
 BUILD_SYSTEM = verilator --cc --exe --build -j 0 -O3 --x-assign unique --x-initial unique $(LINT) --top-module sloppy_system \
-	-GWIDTH=$(1) -GHEIGHT=$(2) -GTEXTURE=$(3) -GCHUNKS=$(4) -GK=$(LAYERS) -GPIPES=$(PIPES) \
+	-GWIDTH=$(1) -GHEIGHT=$(2) -GTEXTURE=$(3) -GCHUNKS=$(4) $(if $(filter 4096,$(4)),-GSTORE_LOG=$(STORE)) -GK=$(LAYERS) -GPIPES=$(PIPES) \
 	$(foreach t,$(5),-G$(t)) -CFLAGS "-O2 -std=c++17 -DWIDTH=$(1) -DHEIGHT=$(2) -DTEXTURE=$(3) -DCHUNKS=$(4) -DLAYERS=$(LAYERS) -DPIPES=$(PIPES) \
 	$(foreach t,$(5),-D$(t))" --Mdir $(6) -o bench $(RTL) $(CURDIR)/sim/system.cpp
 SMALL_SCREEN := H_SHOW=256 H_FRONT=8 H_SYNC=8 H_BACK=16 V_SHOW=160 V_FRONT=2 V_SYNC=3 V_BACK=7

@@ -1,17 +1,13 @@
-// 64 pixel testers covering one 8x8 tile. Each step moves the whole grid one
-// tile (8 pixels) to the right. covered[8*row + column] is the answer.
-//
-// Loading takes two clocks: first the edge values along the tile's top row, then
-// the rows below. load and e_in come one clock before the testers load; step
-// goes to them directly.
+// 64 pixel testers covering one 8x8 tile, a new tile every clock.
+// covered[8*row + column] is the answer, two clocks after e_in: first the edge values
+// along the tile's top row, then the rows below.
 module tester_grid #(parameter EW = 36, parameter DW = 21) (
-  input                  clk, load, step,
+  input                  clk,
   input  [3*EW-1:0]      e_in,   // edge values at the tile's first pixel, bias included
   input  [3*DW-1:0]      dex,    // change per pixel to the right
   input  [3*DW-1:0]      dey,    // change per pixel down
   output [63:0]          covered
 );
-  reg         load_t;
   reg  [3*EW-1:0] top [0:7];     // top row of the tile
   reg  [3*EW-1:0] over [0:7];    // columns * dex, worked out once per triangle
   reg  [3*EW-1:0] down [0:7];    // rows * dey
@@ -39,14 +35,11 @@ module tester_grid #(parameter EW = 36, parameter DW = 21) (
     for (j = 0; j < 8; j = j + 1) begin : g_row
       for (i = 0; i < 8; i = i + 1) begin : g_col
         pixel_tester #(.W(EW)) tester (
-          .clk(clk), .load(load_t), .step(step),
-          .e0_in(top[i][0*EW +: EW] + down[j][0*EW +: EW]),
-          .e1_in(top[i][1*EW +: EW] + down[j][1*EW +: EW]),
-          .e2_in(top[i][2*EW +: EW] + down[j][2*EW +: EW]),
-          .dx0(dx[0] <<< 3), .dx1(dx[1] <<< 3), .dx2(dx[2] <<< 3),
+          .clk(clk),
+          .e0_col(top[i][0*EW +: EW]),  .e1_col(top[i][1*EW +: EW]),  .e2_col(top[i][2*EW +: EW]),
+          .e0_row(down[j][0*EW +: EW]), .e1_row(down[j][1*EW +: EW]), .e2_row(down[j][2*EW +: EW]),
           .covered(covered[8*j+i]));
       end
     end
   endgenerate
-  always @(posedge clk) load_t <= load;
 endmodule

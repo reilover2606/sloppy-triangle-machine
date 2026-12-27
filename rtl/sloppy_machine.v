@@ -17,14 +17,15 @@ module sloppy_machine #(
   parameter K      = 2,     // see-through layers kept per pixel
   parameter TEXTURE = 0,    // 1 to multiply colors by textures from outside memory
   parameter PIPES  = 1,     // pixels per clock, 1 or 2
-  parameter BUFFERS = 1     // pictures in memory, 1 or 2
+  parameter BUFFERS = 1,    // pictures in memory, 1 or 2
+  parameter STORE_LOG = 11  // texture blocks kept for all pipes, see texture_store; 0 for none
 ) (
   input              clk, reset,
   // settings
   input      [6:0]   budget,         // pixels, 4 fraction bits: 16 is one pixel
   input              use_lod, use_coarse, use_soft, use_coarse_light,
   input      [7:0]   shade_clocks,   // clocks one color takes, at least 1
-  input      [53:0]  style,          // see pixel_pipe
+  input      [152:0]  style,         // {wobble, paper, ink, and what pixel_pipe needs}
   // triangle budget: ask before sending an object (answers 4 clocks later)
   input      [15:0]  obj_err0, obj_err1, obj_err2,
   input      [15:0]  obj_focal_scale,
@@ -52,7 +53,7 @@ module sloppy_machine #(
   input              tex_rvalid,
   input      [127:0] tex_rdata,
   // picture
-  input              pix_hold,       // stop soon: 16 more clocks of pixels may come
+  input              pix_hold,       // stop soon: 27 more clocks of pixels may come
   output     [PIPES-1:0]    pix_valid,     // see scan_out
   output     [PIPES*20-1:0] pix_addr,
   output     [PIPES*24-1:0] pix_rgb,
@@ -94,7 +95,7 @@ module sloppy_machine #(
   wire [BW-1:0] setup_data, t;
   assign tri_ready = setup_ready && state == S_DRAW;
   triangle_setup #(.EW(EW), .DW(DW), .BW(BW)) setup (
-    .clk(clk), .reset(reset), .soft_on(soft_on), .budget(budget),
+    .clk(clk), .reset(reset), .soft_on(soft_on), .budget(budget), .sway(style[152:141]),
     .x_first(x_first), .x_last(x_last), .y_first(y_first), .y_last(y_last),
     .in_valid(tri_valid && state == S_DRAW), .in_ready(setup_ready),
     .in_x(tri_x), .in_y(tri_y), .in_z(tri_z), .in_rgb(tri_rgb),
@@ -154,7 +155,7 @@ module sloppy_machine #(
   wire [PIPES-1:0] p_ready, p_idle, p_swe, p_lwe, ev_ztest, ev_color, ev_merged, p_ask, p_ask_ready, p_rvalid;
   wire [PIPES*2-1:0]  ev_miss;
   wire [PIPES*32-1:0] p_ask_addr;
-  wire [PIPES*40-1:0] b_solid;
+  wire [PIPES*44-1:0] b_solid;
   wire [PIPES*K*48-1:0] b_layers;
   wire         s_busy, s_we;
   wire [BAW-1:0] s_raddr, s_waddr;
@@ -163,7 +164,17 @@ module sloppy_machine #(
   assign       tile_ready = p_ready[owner];
   assign       pipe_idle = &p_idle;
   genvar g, h;
+  wire           i_ask, i_ask_ready, i_rvalid, store_miss;       // what the pipes ask for
+  wire [31:0]    i_addr;
+  wire [127:0]   i_rdata;
   generate
+    if (TEXTURE != 0 && STORE_LOG != 0) begin : g_store
+      texture_store #(.LOG(STORE_LOG)) store (
+        .clk(clk), .reset(reset), .ask(i_ask), .ask_ready(i_ask_ready), .addr(i_addr), .out_valid(i_rvalid), .out_data(i_rdata), .ev_miss(store_miss),
+        .m_ask(tex_ask), .m_ask_ready(tex_ask_ready), .m_addr(tex_addr), .m_rvalid(tex_rvalid), .m_rdata(tex_rdata));
+    end else begin : g_no_store
+      assign {tex_ask, tex_addr, i_ask_ready, i_rvalid, i_rdata, store_miss} = {i_ask, i_addr, tex_ask_ready, tex_rvalid, tex_rdata, 1'b0};
+    end
     for (g = 0; g < PIPES; g = g + 1) begin : g_pipe
       wire            mine_valid, mine_ready, mine_quiet, idle;
       wire [63:0]     mine_mask;
@@ -188,33 +199,33 @@ module sloppy_machine #(
       assign p_idle[g] = idle && mine_quiet;
 
       wire [BAW-1:0]  p_raddr, p_waddr;
-      wire [39:0]     p_solid_d;
+      wire [43:0]     p_solid_d;
       wire [K*48-1:0] p_layers_d;
       pixel_pipe #(.EW(EW), .DW(DW), .AW(BAW), .STRIDE(STRIDE), .PIPES(PIPES), .K(K), .MEM(MEM), .TEXTURE(TEXTURE)) pipe (
-        .clk(clk), .reset(reset), .soft_on(soft_on), .coarse_log(rate_log), .light_log(light_log), .style(style), .shade_clocks(shade_clocks),
+        .clk(clk), .reset(reset), .soft_on(soft_on), .coarse_log(rate_log), .light_log(light_log), .style(style[53:0]), .shade_clocks(shade_clocks),
         .dex(dex), .dey(dey), .area(area), .recip(recip), .band(band), .rband(rband), .z(z), .rgb(rgb),
         .u(tex_u), .v_tex(tex_v), .level(level), .lod(lod), .tex(tex), .light(light),
         .tex_base(tex_base), .tex_count_log(tex_count_log),
-        .tex_ask(p_ask[g]), .tex_ask_ready(p_ask_ready[g]), .tex_addr(p_ask_addr[g*32 +: 32]), .tex_rvalid(p_rvalid[g]), .tex_rdata(tex_rdata),
+        .tex_ask(p_ask[g]), .tex_ask_ready(p_ask_ready[g]), .tex_addr(p_ask_addr[g*32 +: 32]), .tex_rvalid(p_rvalid[g]), .tex_rdata(i_rdata),
         .tile_valid(mine_valid), .tile_ready(mine_ready), .tile_mask(mine_mask),
         .tile_x(mine_x), .tile_y(mine_y), .tile_e(mine_e), .tile_slot(mine_slot), .tile_gone(gone[g]), .gone_slot(gone_slot[g*4 +: 4]),
         .tri_we(slot_we), .tri_slot(slot), .idle(idle),
-        .mem_raddr(p_raddr), .solid_q(d_solid), .layers_q(d_layers),
+        .mem_raddr(p_raddr), .solid_q(d_solid[39:0]), .layers_q(d_layers),
         .solid_we(p_swe[g]), .solid_d(p_solid_d), .layers_we(p_lwe[g]), .layers_d(p_layers_d),
         .mem_waddr(p_waddr), .ev_ztest(ev_ztest[g]), .ev_color(ev_color[g]), .ev_merged(ev_merged[g]), .ev_miss(ev_miss[g*2 +: 2]));
 
       // The memory: a picture being drawn, and with two of them also one coming out.
       // Its inputs come from registers, which takes one of MEM's clocks.
-      wire [39:0]     m_solid [0:BUFFERS-1];
+      wire [43:0]     m_solid [0:BUFFERS-1];       // {surface number, depth, rgb}
       wire [K*48-1:0] m_layers [0:BUFFERS-1];
-      wire [39:0]     d_solid = m_solid[BUFFERS == 2 && front];
+      wire [43:0]     d_solid = m_solid[BUFFERS == 2 && front];
       wire [K*48-1:0] d_layers = m_layers[BUFFERS == 2 && front];
-      assign b_solid[g*40 +: 40] = m_solid[BUFFERS == 2 && !front];
+      assign b_solid[g*44 +: 44] = m_solid[BUFFERS == 2 && !front];
       assign b_layers[g*K*48 +: K*48] = m_layers[BUFFERS == 2 && !front];
       for (h = 0; h < BUFFERS; h = h + 1) begin : g_picture
         reg             solid_we, layer_we;
         reg  [BAW-1:0]  waddr, raddr;
-        reg  [39:0]     solid_d;
+        reg  [43:0]     solid_d;
         reg  [K*48-1:0] layers_d;
         wire            drawing = BUFFERS == 1 || front == h[0], out = BUFFERS == 1 || !drawing;
         wire            wipe = state == S_CLEAR || (s_we && out);
@@ -222,26 +233,26 @@ module sloppy_machine #(
           solid_we <= wipe || (p_swe[g] && drawing);
           layer_we <= wipe || (p_lwe[g] && drawing);
           waddr    <= state == S_CLEAR ? clear_addr : wipe ? s_waddr : p_waddr;
-          solid_d  <= wipe ? 40'd0 : p_solid_d;
+          solid_d  <= wipe ? 44'd0 : p_solid_d;
           layers_d <= wipe ? {(K*48){1'b0}} : p_layers_d;
           raddr    <= out && (s_busy || BUFFERS == 2) ? s_raddr : p_raddr;
         end
-        pixel_ram #(.DW(40), .AW(BAW), .DEPTH(BANK), .DELAY(MEM-1)) solid_ram (
+        pixel_ram #(.DW(44), .AW(BAW), .DEPTH(BANK), .DELAY(MEM-1)) solid_ram (
           .clk(clk), .we(solid_we), .waddr(waddr), .wdata(solid_d), .raddr(raddr), .rdata(m_solid[h]));
         pixel_ram #(.DW(K*48), .AW(BAW), .DEPTH(BANK), .DELAY(MEM-1)) layer_ram (
           .clk(clk), .we(layer_we), .waddr(waddr), .wdata(layers_d), .raddr(raddr), .rdata(m_layers[h]));
       end
     end
     if (PIPES == 1) begin : g_ask_direct
-      assign tex_ask = p_ask;
-      assign tex_addr = p_ask_addr;
-      assign p_ask_ready = tex_ask_ready;
-      assign p_rvalid = tex_rvalid;
+      assign i_ask = p_ask;
+      assign i_addr = p_ask_addr;
+      assign p_ask_ready = i_ask_ready;
+      assign p_rvalid = i_rvalid;
     end else begin : g_ask_share
       ask_share share (
         .clk(clk), .reset(reset), .a_ask(p_ask[0]), .b_ask(p_ask[1]), .a_ready(p_ask_ready[0]), .b_ready(p_ask_ready[1]),
         .a_addr(p_ask_addr[31:0]), .b_addr(p_ask_addr[63:32]), .a_rvalid(p_rvalid[0]), .b_rvalid(p_rvalid[1]),
-        .ask(tex_ask), .ask_ready(tex_ask_ready), .addr(tex_addr), .rvalid(tex_rvalid));
+        .ask(i_ask), .ask_ready(i_ask_ready), .addr(i_addr), .rvalid(i_rvalid));
     end
   endgenerate
 
@@ -254,7 +265,7 @@ module sloppy_machine #(
     if (reset) front <= 1'b0; else if (scan_start) front <= BUFFERS == 2 && !front;
   end
   scan_out #(.WIDTH(WIDTH), .HEIGHT(HEIGHT), .STRIDE(STRIDE), .PIPES(PIPES), .BAW(BAW), .K(K), .MEM(MEM)) scan (
-    .clk(clk), .reset(reset), .start(scan_start), .hold(pix_hold), .busy(s_busy),
+    .clk(clk), .reset(reset), .start(scan_start), .ink(style[110:54]), .sheet(style[140:111]), .x_first(x_first), .y_first(y_first), .hold(pix_hold), .busy(s_busy),
     .raddr(s_raddr), .solid_q(b_solid), .layers_q(b_layers),
     .we(s_we), .waddr(s_waddr), .out_valid(pix_valid), .out_addr(pix_addr),
     .out_rgb(pix_rgb), .out_back(pix_back), .done(frame_done));
@@ -290,7 +301,7 @@ module sloppy_machine #(
     m_solid <= ones(BOTH & {p_swe[PIPES-1], p_swe[0]});
     m_layer <= ones(BOTH & {p_lwe[PIPES-1], p_lwe[0]});
     m_merged <= ones(BOTH & {ev_merged[PIPES-1], ev_merged[0]});
-    m_miss <= miss_sum;
+    m_miss <= TEXTURE != 0 && STORE_LOG != 0 ? {2'd0, store_miss} : miss_sum;        // blocks read from memory
   end
 
   reg starts, taken;
