@@ -23,6 +23,7 @@ module tiled_machine #(
   parameter K      = 2,      // see-through layers kept per pixel
   parameter TEXTURE = 0,     // 1 to multiply colors by textures
   parameter PIPES  = 1,      // pixels per clock, 1 or 2
+  parameter STORE_LOG = 11,  // texture blocks kept: 11 is 128 KB, 0 for none. See texture_store
   parameter CHUNKS = 65536   // memory for sorted triangles, in chunks of 16, at most 2^18
 ) (
   input              clk, reset,
@@ -182,7 +183,7 @@ module tiled_machine #(
   wire [PIPES*9-1:0]  m_back;
   wire [31:0] m_tiles, m_ztests, m_colors, m_solid, m_layers, m_merged, m_misses;
   assign q_take = q_tri ? m_tri_ready : m_ready;
-  sloppy_machine #(.WIDTH(64), .HEIGHT(64), .K(K), .TEXTURE(TEXTURE), .PIPES(PIPES), .BUFFERS(2)) machine (
+  sloppy_machine #(.WIDTH(64), .HEIGHT(64), .K(K), .TEXTURE(TEXTURE), .PIPES(PIPES), .BUFFERS(2), .STORE_LOG(STORE_LOG)) machine (
     .clk(clk), .reset(reset), .budget(budget), .use_lod(use_lod), .use_coarse(use_coarse), .use_soft(use_soft), .use_coarse_light(use_coarse_light),
     .style({12'd0, style[140:0]}),         // the sorter has moved the corners already
    

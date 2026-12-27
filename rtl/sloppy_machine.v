@@ -17,7 +17,8 @@ module sloppy_machine #(
   parameter K      = 2,     // see-through layers kept per pixel
   parameter TEXTURE = 0,    // 1 to multiply colors by textures from outside memory
   parameter PIPES  = 1,     // pixels per clock, 1 or 2
-  parameter BUFFERS = 1     // pictures in memory, 1 or 2
+  parameter BUFFERS = 1,    // pictures in memory, 1 or 2
+  parameter STORE_LOG = 11  // texture blocks kept for all pipes, see texture_store; 0 for none
 ) (
   input              clk, reset,
   // settings
@@ -163,7 +164,17 @@ module sloppy_machine #(
   assign       tile_ready = p_ready[owner];
   assign       pipe_idle = &p_idle;
   genvar g, h;
+  wire           i_ask, i_ask_ready, i_rvalid, store_miss;       // what the pipes ask for
+  wire [31:0]    i_addr;
+  wire [127:0]   i_rdata;
   generate
+    if (TEXTURE != 0 && STORE_LOG != 0) begin : g_store
+      texture_store #(.LOG(STORE_LOG)) store (
+        .clk(clk), .reset(reset), .ask(i_ask), .ask_ready(i_ask_ready), .addr(i_addr), .out_valid(i_rvalid), .out_data(i_rdata), .ev_miss(store_miss),
+        .m_ask(tex_ask), .m_ask_ready(tex_ask_ready), .m_addr(tex_addr), .m_rvalid(tex_rvalid), .m_rdata(tex_rdata));
+    end else begin : g_no_store
+      assign {tex_ask, tex_addr, i_ask_ready, i_rvalid, i_rdata, store_miss} = {i_ask, i_addr, tex_ask_ready, tex_rvalid, tex_rdata, 1'b0};
+    end
     for (g = 0; g < PIPES; g = g + 1) begin : g_pipe
       wire            mine_valid, mine_ready, mine_quiet, idle;
       wire [63:0]     mine_mask;
@@ -195,7 +206,7 @@ module sloppy_machine #(
         .dex(dex), .dey(dey), .area(area), .recip(recip), .band(band), .rband(rband), .z(z), .rgb(rgb),
         .u(tex_u), .v_tex(tex_v), .level(level), .lod(lod), .tex(tex), .light(light),
         .tex_base(tex_base), .tex_count_log(tex_count_log),
-        .tex_ask(p_ask[g]), .tex_ask_ready(p_ask_ready[g]), .tex_addr(p_ask_addr[g*32 +: 32]), .tex_rvalid(p_rvalid[g]), .tex_rdata(tex_rdata),
+        .tex_ask(p_ask[g]), .tex_ask_ready(p_ask_ready[g]), .tex_addr(p_ask_addr[g*32 +: 32]), .tex_rvalid(p_rvalid[g]), .tex_rdata(i_rdata),
         .tile_valid(mine_valid), .tile_ready(mine_ready), .tile_mask(mine_mask),
         .tile_x(mine_x), .tile_y(mine_y), .tile_e(mine_e), .tile_slot(mine_slot), .tile_gone(gone[g]), .gone_slot(gone_slot[g*4 +: 4]),
         .tri_we(slot_we), .tri_slot(slot), .idle(idle),
@@ -233,15 +244,15 @@ module sloppy_machine #(
       end
     end
     if (PIPES == 1) begin : g_ask_direct
-      assign tex_ask = p_ask;
-      assign tex_addr = p_ask_addr;
-      assign p_ask_ready = tex_ask_ready;
-      assign p_rvalid = tex_rvalid;
+      assign i_ask = p_ask;
+      assign i_addr = p_ask_addr;
+      assign p_ask_ready = i_ask_ready;
+      assign p_rvalid = i_rvalid;
     end else begin : g_ask_share
       ask_share share (
         .clk(clk), .reset(reset), .a_ask(p_ask[0]), .b_ask(p_ask[1]), .a_ready(p_ask_ready[0]), .b_ready(p_ask_ready[1]),
         .a_addr(p_ask_addr[31:0]), .b_addr(p_ask_addr[63:32]), .a_rvalid(p_rvalid[0]), .b_rvalid(p_rvalid[1]),
-        .ask(tex_ask), .ask_ready(tex_ask_ready), .addr(tex_addr), .rvalid(tex_rvalid));
+        .ask(i_ask), .ask_ready(i_ask_ready), .addr(i_addr), .rvalid(i_rvalid));
     end
   endgenerate
 
@@ -290,7 +301,7 @@ module sloppy_machine #(
     m_solid <= ones(BOTH & {p_swe[PIPES-1], p_swe[0]});
     m_layer <= ones(BOTH & {p_lwe[PIPES-1], p_lwe[0]});
     m_merged <= ones(BOTH & {ev_merged[PIPES-1], ev_merged[0]});
-    m_miss <= miss_sum;
+    m_miss <= TEXTURE != 0 && STORE_LOG != 0 ? {2'd0, store_miss} : miss_sum;        // blocks read from memory
   end
 
   reg starts, taken;
