@@ -52,7 +52,8 @@ module cell_pick #(parameter TW = 26) (
   reg  [25:0]  cell4;
   reg  [19:0]  cell5, cell6;                 // from here on, 10 bits each way do
   // 5: what is in the cell's place now, and how far into the cell the pixel is
-  reg  [20:0]  marks [0:15];                 // {valid, level, rest of the cell's number}
+  reg  [19:0]  marks [0:15];                 // {level, rest of the cell's number}
+  reg  [15:0]  known;                        // which of those mean something
   reg  [20:0]  mark5;
   reg  [21:0]  du5, dv5;
   // 6: is it there? And the shares of its right and lower side
@@ -61,7 +62,6 @@ module cell_pick #(parameter TW = 26) (
   function [8:0] part(input [21:0] d);
     part = d[21] ? 9'd0 : d[20:8] != 0 ? 9'd256 : {1'b0, d[7:0]};
   endfunction
-  integer i;
   always @(posedge clk) begin
     v <= reset ? 6'd0 : {v[5:1], in_valid && in_ready};
     fresh <= {fresh[2:1], in_fresh}; on <= {on[4:1], in_on};
@@ -75,11 +75,11 @@ module cell_pick #(parameter TW = 26) (
     u3 <= {1'b0, u2} + off_u2; v3 <= {1'b0, v2} + off_v2; block3 <= block2; level3 <= level2;
     cell4 <= fresh[3] ? own3 : chosen[block3]; u4 <= u3; v4 <= v3; level4 <= level3;
     if (v[3] && fresh[3]) chosen[block3] <= own3;
-    mark5 <= other4 ? 21'd0 : marks[place4]; cell5 <= {cell4[22:13], cell4[9:0]}; level5 <= level4;
+    mark5 <= {known[place4] && !other4, marks[place4]}; cell5 <= {cell4[22:13], cell4[9:0]}; level5 <= level4;
     du5 <= {u4[20], u4} - {cell4[12], cell4[12:0], 8'd0}; dv5 <= {v4[20], v4} - {cell4[25], cell4[25:13], 8'd0};
-    for (i = 0; i < 16; i = i + 1)
-      if (reset) marks[i] <= 21'd0;
-      else if (v[4] && on[4] && (other4 || place4 == i[3:0])) marks[i] <= place4 == i[3:0] ? {1'b1, rest4} : 21'd0;
+    if (v[4] && on[4]) marks[place4] <= rest4;
+    if (reset) known <= 16'd0;
+    else if (v[4] && on[4]) known <= (other4 ? 16'd0 : known) | (16'd1 << place4);
     out_miss <= on[5] && mark5 != {1'b1, rest5}; out_place <= place5; cell6 <= cell5; level6 <= level5;
     out_fu <= part(du5); out_fv <= part(dv5);
   end

@@ -41,10 +41,10 @@ processor -> control (AXI4-Lite registers, interrupt) -> tiled_machine <-> memor
 | `triangle_front.v`, `triangle_setup.v` | Bounding box and back-face removal, then edge values and dividers |
 | `serial_recip.v`, `serial_sqrt.v` | One-bit-per-clock divider and square root |
 | `tile_walker.v`, `tester_grid.v`, `pixel_tester.v` | 64 pixel testers that step through a triangle 8x8 pixels at a time |
-| `pixel_pipe.v` | Depth test, color, coarser shading, soft edges |
+| `pixel_pipe.v`, `tri_field.v` | Depth test, color, coarser shading, soft edges, for several triangles at once |
 | `edge_share.v`, `edge_ramp.v`, `mix3.v` | The pixel pipe's arithmetic, in short steps |
 | `layer_insert.v` | Keeps a pixel's see-through layers sorted, and merges two when there are too many |
-| `scan_out.v`, `blend_layer.v` | Blends the layers and sends the picture out, a pixel per clock |
+| `scan_out.v`, `pixel_blend.v`, `blend_layer.v` | Blend the layers and send the picture out, a pixel per clock for each pipe |
 | `sync_fifo.v`, `pixel_ram.v`, `delay.v` | Queue, memory and delay line |
 
 ## Run it
@@ -100,7 +100,7 @@ At 100 MHz, with 4 textures, 1-clock colors and memory like a Kria's, `make scre
 | Exact | 65,280 | 65.2 ms | 15 |
 | Both savings, 4 px | 38,400 | 32.0 ms | 31 |
 
-(Times here are for one pixel per clock.) At 150 MHz, `make screen MHZ=150` gives 49.4 ms (20 a second) and
+(Times here are from before [the waiting was removed](#no-more-waiting), for one pixel per clock.) At 150 MHz, `make screen MHZ=150` gives 49.4 ms (20 a second) and
 22.5 ms (44 a second). That is less than 1.5 times as fast, because memory answers no sooner.
 
 ## Vivado and the KV260
@@ -158,10 +158,10 @@ stored on the board.
 
 | Setting | Triangles | One frame | Frames a second |
 | --- | --- | --- | --- |
-| Exact | 65,280 | 52.9 ms | 19 |
-| Fewer triangles, 4 px | 38,400 | 47.3 ms | 21 |
-| Coarser colors, 4 px | 65,280 | 27.7 ms | 36 |
-| Both, 4 px | 38,400 | 22.6 ms | 44 |
+| Exact | 65,280 | 37.2 ms | 27 |
+| Fewer triangles, 4 px | 38,400 | 33.4 ms | 30 |
+| Coarser colors, 4 px | 65,280 | 16.4 ms | 61 |
+| Both, 4 px | 38,400 | 12.0 ms | 83 |
 
 Step 3 works in Vitis 2025.2. **Step 4 has not been tried, because it needs a board.** The display setup
 has only been run against a pretend monitor.
@@ -301,7 +301,7 @@ times are from before the additions for Quake, and for one pixel per clock.)
   game and the listing of triangles run on the PC here, and take time on a board's processor too.
 - **Being sloppy hardly helps.** It skips four colors out of five, but a Doom color takes a single
   clock. What's left is visiting every pixel, one per clock. It would take costlier colors,
-  or more pixels per clock, for the savings to show. [Two per clock](#two-pixels-per-clock) came later.
+  or more pixels per clock, for the savings to show. [Two per clock](#two-pixels-per-clock) and [less waiting](#no-more-waiting) came later.
 - **It looks like Doom.** `DOOM_RUN='frames 6 skip 150 every 300 quick compare'` also lets Doom draw the same moments
   its own way. In 48 of them most differ by 2% to 5%, mainly from having more pixels.
 - **Not the same:** when you're hurt or pick something up, Doom blends the whole screen towards red or
@@ -395,14 +395,39 @@ touch the same pixel, and the picture stays exactly the same.
 | 65,280 tiny triangles, exact | 49.4 ms | 52.9 ms |
 | 38,400 tiny triangles, coarser colors, 4 px | 22.5 ms | 22.6 ms |
 
-- **Why not twice as fast?** Each 64x64 square is read out one pixel per clock when it's done, and nothing is
-  drawn meanwhile. That alone takes 4.8 ms a frame.
-- **Tiny triangles gain nothing.** Most lie in a single tile, so one pipe waits, and the next triangle only starts
-  when both are done. With four exact textures it's even slower: each pipe has a texture cache of its own, so
-  some blocks are read from memory twice (about 1.5 times as many in Quake).
-- **Smooth textures are where sloppiness pays**: exact ones take 24% longer than painted ones.
-- **It makes the machine bigger by about half**: on a Lattice ECP5, 187 multipliers instead of 113, 59,000
-  registers instead of 42,000, and 120 memory blocks instead of 86. **How fast its clock can be isn't known yet.**
+- **Why not twice as fast?** Because the machine waited a lot. That's what the next step is about.
+- **Tiny triangles gained nothing.** Most lie in a single tile, so one pipe had nothing to do. Each pipe also has a
+  texture cache of its own, so some blocks are read from memory twice (about 1.5 times as many in Quake).
+
+## No more waiting
+
+A count of what the machine did in each clock of a Quake frame showed that most of them were spent waiting:
+39% on sending finished squares out while nothing was drawn, and 36% on letting one triangle leave the pipes
+before the next came in. With tiny triangles that second part was about 80%.
+
+- **Triangles follow each other closely.** Up to 16 can be in the pipes at once. Every stage looks up the numbers of
+  its own pixel's triangle in a small table. A tile waits only if it has a pixel in common with one that's still in the
+  pipe, and neighbours in a mesh don't.
+- **The next square is drawn while the last one goes out**, so there are two memories for a square.
+- **Two pixels per clock go out too.**
+
+| 1008x672 at 150 MHz, two pipes, average | Before | After | Frames a second |
+| --- | --- | --- | --- |
+| Quake, square texels, exact | 13.3 ms | 5.6 ms | 177 |
+| Quake, smooth textures, exact | 16.5 ms | 9.8 ms | 102 |
+| Quake, sloppier with distance | 14.2 ms | 7.2 ms | 138 |
+| Quake, painted, light in steps | 13.3 ms | 6.0 ms | 167 |
+| Doom, exact, first recorded game | 12.9 ms | 5.3 ms | 189 |
+| 65,280 tiny triangles, exact | 52.9 ms | 37.2 ms | 27 |
+| 38,400 tiny triangles, coarser colors, 4 px | 22.6 ms | 12.0 ms | 83 |
+
+This is drawing time only. The games themselves run on the PC here.
+
+- **Sloppiness now pays in full.** With smooth textures, the painted look takes 39% less time than the exact one. Before,
+  the waiting hid most of that.
+- **What it costs**, on a Lattice ECP5: 168 memory blocks instead of 120, mostly the second memory for each
+  square, 68,000 registers instead of 59,000, and 196 multipliers instead of 187.
+- **How fast its clock can be isn't known yet.** All times here assume 150 MHz.
 
 ## In Vortex
 
@@ -419,7 +444,7 @@ and its C++ simulator, and measures it with a real shader program.
   from two random starts, `tiled_machine` with textures reaches 104 and 109 MHz with those for Doom,
   against 100 and 110 before them. Without textures it reached 106 and 117 before them.
 - **On its own, `sloppy_machine` fits only small pictures.** 720x480 needs 47 million bits, twice what
-  the Kria chip has. `tiled_machine` needs 17 of the chip's 144 memory blocks at 1008x672, at the cost
+  the Kria chip has. `tiled_machine` needed 17 of the chip's 144 memory blocks at 1008x672, before it had two memories for each square, at the cost
   of about 20% more clocks.
 - **Textures are simple.** They are square, uncompressed, and smoothed within one size, not between sizes. Before the additions for Doom and Quake, the whole system with textures needed about
   31,000 LUTs, 79 multipliers and 29 of the 144 memory blocks, by Yosys's estimate.

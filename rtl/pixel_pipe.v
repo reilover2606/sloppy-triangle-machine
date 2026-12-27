@@ -90,7 +90,7 @@ module pixel_pipe #(
   // The last 8 tiles that came in, and how many of their pixels are still here. They
   // leave this list in order.
   localparam TILES = 8;
-  reg            c_valid, c_known, c_clash;
+  reg            c_valid, c_soon, c_known, c_clash;    // two clocks to find out, then it's known
   reg  [63:0]    c_mask;
   reg  [6:0]     c_x, c_y, c_count;
   reg  [3*EW-1:0] c_e;
@@ -101,13 +101,21 @@ module pixel_pipe #(
   reg  [3:0]     in_slot [0:TILES-1];
   reg  [6:0]     in_left [0:TILES-1];
   reg  [2:0]     newest, oldest;             // where the next one goes, and the next to leave
+  reg  [TILES-1:0] same;                     // the same tile of the picture
+  reg  [TILES*8-1:0] both;                   // with pixels in common, by row
   reg  [TILES-1:0] clash;
-  always @* for (i = 0; i < TILES; i = i + 1)
-    clash[i] = in_use[i] && in_place[i] == {c_y, c_x} && (in_mask[i] & c_mask) != 0;
-  function [6:0] ones(input [63:0] bits);
+  reg  [31:0]    row_count;
+  reg  [6:0]     all_rows;
+  always @* begin
+    all_rows = 7'd0;
+    for (i = 0; i < 8; i = i + 1) all_rows = all_rows + {3'd0, row_count[i*4 +: 4]};
+    for (i = 0; i < TILES; i = i + 1) clash[i] = same[i] && both[i*8 +: 8] != 0;
+  end
+  function [3:0] ones(input [7:0] bits);
     integer b;
-    begin ones = 7'd0; for (b = 0; b < 64; b = b + 1) ones = ones + {6'd0, bits[b]}; end
+    begin ones = 4'd0; for (b = 0; b < 8; b = b + 1) ones = ones + {3'd0, bits[b]}; end
   endfunction
+  integer j;
   wire           t_ready;
   wire           enter = c_valid && c_known && !c_clash && t_ready && !in_use[newest];
   assign         tile_ready = !c_valid;
@@ -118,8 +126,13 @@ module pixel_pipe #(
   wire           retire = in_use[oldest] && in_left[oldest] == 0;
   always @(posedge clk) begin
     if (tile_ready) begin c_mask <= tile_mask; c_x <= tile_x; c_y <= tile_y; c_e <= tile_e; c_slot <= tile_slot; end
-    c_clash <= clash != 0; c_count <= ones(c_mask);
-    c_known <= !reset && c_valid && !enter;
+    for (i = 0; i < TILES; i = i + 1) begin
+      same[i] <= in_use[i] && in_place[i] == {c_y, c_x};
+      for (j = 0; j < 8; j = j + 1) both[i*8+j] <= (in_mask[i][j*8 +: 8] & c_mask[j*8 +: 8]) != 0;
+    end
+    for (i = 0; i < 8; i = i + 1) row_count[i*4 +: 4] <= ones(c_mask[i*8 +: 8]);
+    c_clash <= clash != 0; c_count <= all_rows;
+    c_soon <= !reset && c_valid && !enter; c_known <= !reset && c_soon && !enter;
     c_valid <= !reset && (tile_ready ? tile_valid : !enter);
     for (i = 0; i < TILES; i = i + 1)
       if (enter && newest == i[2:0]) begin
@@ -600,7 +613,6 @@ module pixel_pipe #(
         higher = a > b ? a : b;
       endfunction
       reg  [47:0] lit2;                      // three of 16 bits
-      integer     j;
       always @(posedge clk) begin
         on <= reset ? 5'd0 : {on[4:1], s_valid && !s_hole};
         topA <= higher(higher(s_light[7:0], s_light[15:8]), s_light[23:16]);
