@@ -57,6 +57,10 @@ enum {
   SLOPPY_INK_DEPTH = 0x70,
   SLOPPY_PAPER = 0x74,         /* see sloppy_paper */
   SLOPPY_WOBBLE = 0x78,        /* see sloppy_wobble */
+  SLOPPY_SUN = 0xb0,           /* the shadow map | shift << 5 | softness << 2 | drawing a map << 1 | shadows on: see sloppy_shadows */
+  SLOPPY_SUN_SLACK = 0xb4,
+  SLOPPY_TONE = 0xb8,          /* see sloppy_colors */
+  SLOPPY_SUN_PLACE = 0xc0,     /* 12 words, in the order of sloppy_sun */
   SLOPPY_COUNTS = 0x80         /* 11 words, in the order of the names below */
 };
 enum { SLOPPY_TRIANGLES, SLOPPY_COPIES, SLOPPY_TILES, SLOPPY_TESTS, SLOPPY_COLORS, SLOPPY_SOLID, SLOPPY_LAYERS,
@@ -109,6 +113,16 @@ enum {
  * SLOPPY_NO_INK there are none. */
 #define SLOPPY_SURFACE(number) ((uint32_t)(number) << 4)
 #define SLOPPY_NO_INK SLOPPY_SURFACE(15)
+/* Add this to how for glass: how much of what's behind it is hidden, from 1 to 255 in 256.
+ * Draw it in any order. A pixel keeps two panes in front of what's solid; with more, the
+ * two that are closest together count as one. Glass has no outlines, and its edges are hard. */
+#define SLOPPY_GLASS(opacity) ((uint32_t)(opacity) << 8)
+/* The same, but where such triangles overlap, only the one that hides the most counts. For shadows:
+ * flatten a thing onto the ground, make it black, and move it just a little closer. */
+#define SLOPPY_SHADOW(opacity) (SLOPPY_GLASS(opacity) | 1u << 16)
+/* Add this to how, for shadows from a map: how much of each corner's light comes from the sun, from 0 to 31 in 32.
+ * It's what sloppy_shadows takes away. 0 where the sun doesn't shine anyway, such as on the far side. */
+#define SLOPPY_SUNLIT(a, b, c) ((uint32_t)(a) << 17 | (uint32_t)(b) << 22 | (uint32_t)(c) << 27)
 
 /* A square texture, 1024 >> smaller texels wide, is stored with its smaller versions
  * after it, down to 4x4. The texel at x, y of version level (0 is the full one) is
@@ -134,6 +148,23 @@ static inline uint32_t sloppy_texture(uint32_t address, uint32_t smaller) {
  * triangle's own, both ways, and the machine blends smoothly between them. */
 static inline uint32_t sloppy_light(uint32_t address, uint32_t spacing_log) { return address | spacing_log; }
 
+/* Shine: what a shiny thing reflects, drawn over it. It takes the place of the light map in
+ * sloppy_look. address has a picture of what's around, stored like a texture 1024 >> smaller texels wide. For
+ * metal the color is multiplied by it, and 128 leaves it as it is. For anything else it's added
+ * on top, so it's black where there's nothing to see. light_u and light_v say where on it the corners are. */
+static inline uint32_t sloppy_shine(uint32_t address, uint32_t smaller, int metal) { return address | smaller | 16u | (metal ? 0 : 32u); }
+/* three places across or down the picture, 0 to 1023 */
+static inline uint32_t sloppy_places(uint32_t a, uint32_t b, uint32_t c) { return a | b << 10 | c << 20; }
+
+/* Bumps: for each texel of the triangle's own texture, which way the surface leans there. It takes the
+ * place of the light map too. Its picture has the texture's size, with smaller versions as well: red is how far it leans to the
+ * right and green how far up, 128 for not at all, and blue is the light it gets either way, normally 128. texture is what
+ * sloppy_texture says for it. light_u and light_v then come from sloppy_places, with a sloppy_lean for each corner. */
+static inline uint32_t sloppy_bumps(uint32_t texture) { return (texture & ~63u) | 24u; }
+/* How much lighter a corner gets by leaning right (light_u) or up (light_v): 128 for twice as light when it leans all the
+ * way, below 0 for darker. From -512 to 511. */
+static inline uint32_t sloppy_lean(int lighter) { return (uint32_t)((lighter < -512 ? -512 : lighter > 511 ? 511 : lighter) + 512); }
+
 /* Writes one triangle in the machine's format. bytes is sloppy_triangle_bytes. look
  * needs a machine with textures, and may be 0. */
 static inline void sloppy_put_look(void *to, uint32_t bytes, const sloppy_corner c[3], const sloppy_look *look) {
@@ -151,7 +182,7 @@ static inline void sloppy_put_look(void *to, uint32_t bytes, const sloppy_corner
   }
   if (look) {
     for (i = 0; i < 4; i++) t[44 + i] = (uint8_t)(look->texture >> (8 * i));
-    t[48] = (uint8_t)look->how;
+    t[48] = (uint8_t)look->how; t[49] = (uint8_t)(look->how >> 8); t[50] = (uint8_t)(look->how >> 16); t[51] = (uint8_t)(look->how >> 24);
     for (i = 0; i < 4; i++) {
       t[52 + i] = (uint8_t)(look->light >> (8 * i));
       t[56 + i] = (uint8_t)(look->light_u >> (8 * i)); t[60 + i] = (uint8_t)(look->light_v >> (8 * i));
@@ -198,6 +229,51 @@ static inline void sloppy_paper(sloppy_t m, uint32_t color, uint32_t fade, uint3
  * they are: change it a few times a second to redraw everything by hand, or leave it. */
 static inline void sloppy_wobble(sloppy_t m, uint32_t amount, uint32_t phase) {
   SLOPPY_WRITE(m, SLOPPY_WOBBLE, (amount & 15) | (phase & 255) << 4);
+}
+/* Shadows of anything on anything. First draw what throws them as the sun sees it, into a picture of its own: that's
+ * the map. For that frame call sloppy_map(m, 1), and use no glass, soft edges, outlines or paper. Pixels get their depth in
+ * place of a color, and empty ones 0. Then draw the real picture with sloppy_shadows, which darkens what the map has
+ * something in front of.
+ *
+ * A pixel's place on the map comes from its place x, y on the screen and its depth, in three numbers: how far across the
+ * map and down it, in 1/16 pixel, and how near the sun, in the map's depth. Each is
+ *
+ *   eye + (across * x + down * y + start) / depth, with the three in the middle multiplied by 2^(shift - 23)
+ *
+ * All must fit 27 bits, with their sign. shift is from 15 to 31: the largest that does. Dark is only what has something
+ * nearer the sun by more than slack + slack_far * 4^n / 256, where n is how often depth can double before it's 32768 or more.
+ * softness is 0 for hard edges, and at most 7: neighbours look 1.5 * 2^softness / 16 of the map's pixels apart. */
+typedef struct { int32_t across, down, start, eye; } sloppy_sun_place;
+typedef struct { sloppy_sun_place right, down, near; uint32_t shift, slack, slack_far; } sloppy_sun;
+static inline void sloppy_shadows(sloppy_t m, uint32_t map, const sloppy_sun *sun, uint32_t softness) {
+  const sloppy_sun_place *p[3];
+  uint32_t i;
+  p[0] = &sun->right; p[1] = &sun->down; p[2] = &sun->near;
+  for (i = 0; i < 3; i++) {
+    SLOPPY_WRITE(m, SLOPPY_SUN_PLACE + 16 * i, (uint32_t)p[i]->across); SLOPPY_WRITE(m, SLOPPY_SUN_PLACE + 16 * i + 4, (uint32_t)p[i]->down);
+    SLOPPY_WRITE(m, SLOPPY_SUN_PLACE + 16 * i + 8, (uint32_t)p[i]->start); SLOPPY_WRITE(m, SLOPPY_SUN_PLACE + 16 * i + 12, (uint32_t)p[i]->eye);
+  }
+  SLOPPY_WRITE(m, SLOPPY_SUN_SLACK, (sun->slack & 0xffff) | (sun->slack_far & 255) << 16);
+  SLOPPY_WRITE(m, SLOPPY_SUN, map | (sun->shift & 31) << 5 | (softness & 7) << 2 | 1);
+}
+/* on: the next frames are maps. Off: they are pictures, without shadows. */
+static inline void sloppy_map(sloppy_t m, int on) { SLOPPY_WRITE(m, SLOPPY_SUN, on ? 2 : 0); }
+/* How colors are kept and added up. All 0 is off, and only machines with textures can do it.
+ * past_white: light can make a color twice as bright as white before it's cut off.
+ * as_light: gloss, glass, soft edges and shadows go by the squares of colors, which are close to amounts of light.
+ * table: SLOPPY_TABLE(address) of a color table, a multiple of 4096. Everything but lines and paper is looked up in it, and the
+ *   background if something see-through is in front. It's read again for each frame, so a new one can wait at another
+ *   address. Without a table, what's brighter than white is cut off at the end. */
+#define SLOPPY_TABLE(address) ((address) | 1u)
+static inline void sloppy_colors(sloppy_t m, int past_white, int as_light, uint32_t table) {
+  SLOPPY_WRITE(m, SLOPPY_TONE, (table & ~4095u) | (table & 1) << 2 | (as_light ? 2u : 0u) | (past_white ? 1u : 0u));
+}
+/* A color table has SLOPPY_TABLE_SIZE points a side: for that much red, green and blue, what to show. Point i of a side stands for
+ * sloppy_table_level(i) / 510 of white with past_white, or / 255 without. The colors to show are from 0 to 1020. */
+enum { SLOPPY_TABLE_SIZE = 17, SLOPPY_TABLE_BYTES = 17 * 17 * 17 * 4 };
+static inline uint32_t sloppy_table_level(uint32_t i) { return i <= 8 ? i * 32 : i <= 12 ? 256 + (i - 8) * 64 : 512 + (i - 12) * 128; }
+static inline void sloppy_put_point(void *table, uint32_t red, uint32_t green, uint32_t blue, uint32_t r, uint32_t g, uint32_t b) {
+  ((uint32_t *)table)[red + 17 * (green + 17 * blue)] = r | g << 10 | b << 20;
 }
 static inline void sloppy_sort_room(sloppy_t m, uint32_t address) { SLOPPY_WRITE(m, SLOPPY_SORT, address); }
 static inline void sloppy_picture(sloppy_t m, uint32_t address) { SLOPPY_WRITE(m, SLOPPY_PICTURE, address); }

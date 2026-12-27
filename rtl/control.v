@@ -32,6 +32,9 @@ module control #(
   output reg         use_lod, use_coarse, use_soft, use_coarse_light,
   output reg [7:0]   shade_clocks,
   output reg [152:0]  style,            // {wobble, paper, ink, far 8x8, 4x4, 2x2, bands, flatten, smooth}
+  // {three of {eye, start, down, across}: near, down, across; slack far, slack, shift, softness, map, on, address}: see sloppy_shadows
+  output reg [377:0] sun,
+  output reg [22:0]  tone,             // {the color table, whether it's used, squares, wide}: see sloppy_colors
   output reg [31:0]  sort_base, picture_base, tex_base,
   output reg [1:0]   tex_count_log,
   output reg [15:0]  obj_err0, obj_err1, obj_err2, obj_focal_scale,
@@ -89,6 +92,8 @@ module control #(
   // {budget and switches, addresses}: as written, before the frame takes them
   reg  [18:0] set;
   reg  [152:0] set_style;
+  reg  [377:0] set_sun;
+  reg  [22:0]  set_tone;
   reg  [31:0] set_sort, set_picture, set_tex;
   reg  [1:0]  set_count;
   reg         was_done, was_between, was_refused, was_error, was_full;
@@ -96,17 +101,19 @@ module control #(
   wire [6:0]  status = {was_error, q_full, was_refused, was_between, was_full, was_done, !ending};
   assign irq = (status & irq_on) != 0;
   reg  [3:0]  resetting;
+  integer     n;
 
   always @(posedge clk) begin
     if (!started) begin
       {shade_clocks, use_coarse_light, use_soft, use_coarse, use_lod, budget} <= set;
-      style <= set_style;
+      style <= set_style; sun <= set_sun; tone <= set_tone;
       sort_base <= set_sort; picture_base <= set_picture; tex_base <= set_tex; tex_count_log <= set_count;
     end
     end_frame <= 1'b0;
     if (reset) begin
       started <= 1'b0; ending <= 1'b0; sent <= 1'b0; irq_on <= 7'd0; resetting <= 4'd15; machine_reset <= 1'b1;
       was_done <= 1'b0; was_between <= 1'b0; was_refused <= 1'b0; was_error <= 1'b0; was_full <= 1'b0;
+      set_sun <= 378'd0; set_tone <= 23'd0;
       set <= {8'd1, 11'd0}; set_style <= {99'd0, 48'hffffffffffff, 6'd0}; set_sort <= 32'd0; set_picture <= 32'd0; set_tex <= 32'd0; set_count <= 2'd0;
       screen_on <= 1'b0; screen_base <= 32'd0; background <= 24'd0; list <= 32'd0;
       obj_err0 <= 16'd0; obj_err1 <= 16'd0; obj_err2 <= 16'd0; obj_focal_scale <= 16'd0; obj_distance <= 20'd0;
@@ -146,8 +153,12 @@ module control #(
         6'h1c: set_style[110:79] <= d;
         6'h1d: set_style[140:111] <= {d[30:28], d[26:0]};
         6'h1e: set_style[152:141] <= d[11:0];
+        6'h2c: set_sun[29:0] <= {d[9:0], d[31:12]};
+        6'h2d: set_sun[53:30] <= d[23:0];
+        6'h2e: set_tone <= {d[31:12], d[2:0]};
         default: ;
       endcase
+      for (n = 0; n < 12; n = n + 1) if (write && whole && a == 6'h30 + n[5:0]) set_sun[54 + n*27 +: 27] <= d[26:0];
       // something new wins over clearing the old
       if (frame_done) begin was_done <= 1'b1; was_full <= out_of_room; end
       if (between) was_between <= 1'b1;
@@ -196,7 +207,11 @@ module control #(
           6'h1c: rdata <= set_style[110:79];
           6'h1d: rdata <= {1'b0, set_style[140:138], 1'b0, set_style[137:111]};
           6'h1e: rdata <= {20'd0, set_style[152:141]};
-          default: rdata <= ra[5] && ra[4:0] < 5'd11 ? counts[ra[3:0]*32 +: 32] : 32'd0;
+          6'h2c: rdata <= {set_sun[19:0], 2'd0, set_sun[29:20]};
+          6'h2d: rdata <= {8'd0, set_sun[53:30]};
+          6'h2e: rdata <= {set_tone[22:3], 9'd0, set_tone[2:0]};
+          default: if (ra[5:4] == 2'd3) rdata <= ra[3:0] < 4'd12 ? {{5{set_sun[80 + ra[3:0]*27]}}, set_sun[54 + ra[3:0]*27 +: 27]} : 32'd0;
+            else rdata <= ra[5] && ra[4:0] < 5'd11 ? counts[ra[3:0]*32 +: 32] : 32'd0;
         endcase
       end
     end

@@ -17,7 +17,7 @@ module cell_pick #(parameter TW = 26) (
   input              in_fresh,       // first of its block
   input      [3:0]   in_block,
   input      [3:0]   in_level,       // how many times to halve u and v
-  input      [15:0]  in_u, in_v,     // texels, 4 fraction bits
+  input      [19:0]  in_u, in_v,     // texels, 8 fraction bits
   // to cell_blend, for each pixel
   output             out_valid,
   output reg         out_miss,       // the cell isn't at hand yet
@@ -42,7 +42,7 @@ module cell_pick #(parameter TW = 26) (
   reg          other4;                       // not the last pixel's texture
   reg  [20:0]  off_u1, off_v1, off_u2, off_v2;
   reg  [3:0]   block1, block2, block3, level1, level2, level3, level4, level5, level6;
-  reg  [15:0]  u1, v1;
+  reg  [19:0]  u1, v1;
   // 2, 3: the place on it, signed
   reg  [19:0]  u2, v2;
   reg  [20:0]  u3, v3, u4, v4;
@@ -71,7 +71,7 @@ module cell_pick #(parameter TW = 26) (
     if (v[3] && on[3]) last_tag <= tag3;
     level1 <= in_fresh ? in_level : level_of[in_block]; block1 <= in_block; u1 <= in_u; v1 <= in_v;
     if (in_valid && in_ready && in_fresh) level_of[in_block] <= in_level;
-    u2 <= {u1, 4'd0} >> level1; v2 <= {v1, 4'd0} >> level1; block2 <= block1; level2 <= level1;
+    u2 <= u1 >> level1; v2 <= v1 >> level1; block2 <= block1; level2 <= level1;
     u3 <= {1'b0, u2} + off_u2; v3 <= {1'b0, v2} + off_v2; block3 <= block2; level3 <= level2;
     cell4 <= fresh[3] ? own3 : chosen[block3]; u4 <= u3; v4 <= v3; level4 <= level3;
     if (v[3] && fresh[3]) chosen[block3] <= own3;

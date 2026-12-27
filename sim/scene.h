@@ -22,10 +22,13 @@ template <class R> void random_texture(Tri& t, R pick, uint32_t art) {
     t.texture = art + 64 * uint32_t(pick(0, int(Textures::BYTES / 64) - 87381)) + uint32_t(s);
   }
   t.perspective = pick(0, 1); t.holes = pick(0, 2) == 0; t.fine = pick(0, 3) == 0;
-  t.glow = pick(0, 2) == 0; t.surface = pick(0, 1) ? pick(0, 15) : 3;
+  t.glow = pick(0, 2) == 0; t.surface = pick(0, 1) ? pick(0, 15) : 3; t.opacity = pick(0, 2) ? 0 : pick(1, 255); t.shadow = pick(0, 1);
   if (pick(0, 3)) {
     t.light = art + 64 * uint32_t(pick(0, 3) * 7) + uint32_t(pick(0, 7)); t.lu = pick(0, 0x3ffff); t.lv = pick(0, 0x3ffff);
+    if (pick(0, 2) == 0) t.light |= 32;
+    if (pick(0, 1)) { t.light |= pick(0, 1) ? 16 : 24; t.lu = pick(0, 0x3fffffff); t.lv = pick(0, 0x3fffffff); }
   }
+  if (pick(0, 3)) for (int& s : t.sun) s = pick(0, 31);
   if (pick(0, 3) == 0) for (int& z : t.z) z = z >> 8 | 1;                     // far away
 }
 // distance limits, light steps and the rest, some of the time
@@ -36,6 +39,39 @@ template <class R> void random_style(Config& c, R pick) {
   if (pick(0, 1)) { c.wobble = pick(0, 15); c.phase = pick(0, 255); }
   if (!TEXTURE) return;
   c.smooth = pick(0, 1); c.flatten = pick(0, 1) ? pick(0, 3) : 0; c.bands = pick(0, 1) ? pick(0, 7) : 0;
+}
+// Shadows from a map, which is any piece of memory from art on. Half the time most of the picture is somewhere on it.
+template <class R> void random_sun(Config& c, R pick, uint32_t art, int w, int h) {
+  if (!pick(0, 2)) return;
+  Sun& s = c.sun;
+  s.on = true; s.map = pick(0, 9) == 0; s.soft = pick(0, 7); s.shift = pick(15, 31); s.base = (art + 4095) / 4096 * 4096 + 4096 * uint32_t(pick(0, 1000));
+  s.slack = pick(0, 1) ? pick(0, 65535) : pick(0, 30); s.slack_far = pick(0, 255);
+  for (auto& p : s.place) for (int& v : p) v = pick(-(1 << 26), (1 << 26) - 1);
+  if (!pick(0, 3)) return;
+  // seen at about this depth, the picture covers the map, turned some way
+  s.shift = pick(15, 24);
+  const double z = pick(0, 3) ? pick(300, 65535) : pick(1, 300), scale = z * std::pow(2., s.shift - 23), turn = pick(0, 628) / 100., big = pick(20, 200) / 100. * 16;
+  const double along[2][2] = {{std::cos(turn) * big, std::sin(turn) * big}, {-std::sin(turn) * big, std::cos(turn) * big}};
+  for (int k = 0; k < 2; k++) {
+    s.place[k][0] = int(along[k][0] * scale); s.place[k][1] = int(along[k][1] * scale); s.place[k][2] = pick(-3000, 3000);
+    s.place[k][3] = int((k ? h : w) * 8 - along[k][0] * w / 2 - along[k][1] * h / 2);
+  }
+  for (int i = 0; i < 2; i++) s.place[2][i] = int(pick(-100, 100) * scale);
+  s.place[2][2] = 0; s.place[2][3] = pick(0, 65535);
+}
+// How colors are kept, added and graded. The table is any piece of memory from art on.
+template <class R> void random_tone(Config& c, R pick, uint32_t art) {
+  c.wide = pick(0, 2); c.squares = pick(0, 2); c.graded = pick(0, 1);
+  c.table = (art + 4095) / 4096 * 4096 + 4096 * uint32_t(pick(0, 1000));
+}
+inline uint32_t tone_of(const Config& c) { return c.table >> 12 << 3 | uint32_t(c.graded) << 2 | uint32_t(c.squares) << 1 | uint32_t(c.wide); }
+// the machine's sun input, 378 bits
+template <class Wide> void set_sun(Wide& to, const Sun& s) {
+  for (int i = 0; i < 12; i++) to[i] = 0;
+  int at = 0;
+  auto put = [&](uint32_t v, int bits) { for (int i = 0; i < bits; i++, at++) if (v >> i & 1) to[at / 32] |= 1u << at % 32; };
+  put(s.base >> 12, 20); put(s.on, 1); put(s.map, 1); put(uint32_t(s.soft), 3); put(uint32_t(s.shift), 5); put(uint32_t(s.slack), 16); put(uint32_t(s.slack_far), 8);
+  for (auto& p : s.place) for (int v : p) put(uint32_t(v), 27);
 }
 // the machine's style input, 153 bits
 template <class Wide> void set_style(Wide& to, const Config& c) {

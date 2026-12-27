@@ -22,8 +22,18 @@
 //   byte 48:        1: correct for distance   2: see-through   4: always color every pixel
 //                   8: glows where a texel's fourth byte is even: drawn as it is
 //                   bits 4 to 7: the surface's number, for outlines, see ink_test
+//   byte 49:        0 for a solid triangle. Otherwise it's glass, and this is how much of what's
+//                   behind it is hidden, in 1/256. See pixel_blend
+//   byte 50:        1 for glass that's a shadow, which a pixel has only once. See layer_insert
+//                   The other 15 bits of this and byte 51 say how much of each corner's light comes from the sun,
+//                   0 to 31 in 32, a lowest: shadows take that away. See shadows
 //   bytes 52 to 63: a light map, see light_unit: its address, plus how far apart its texels
 //                   are; then the place on it where u is 0, and where v is
+//                   Bit 5 of the address: it's added to the color instead of multiplied by it.
+//                   Bit 4: it's shine, see light_unit. Bytes 56 to 59 then have the corners' places
+//                   across the picture, 10 bits each, and bytes 60 to 63 those down it
+//                   Bits 4 and 3: it's bumps, see light_unit. The address is then a start like the texture's,
+//                   and those bytes have how much lighter each corner gets by leaning right and up
 // A smaller texture is stored like the end of a large one. Its "start" is where the
 // large one's would have been, so usually somewhere before it: see sloppy_texture in
 // software/sloppy.h. u and v count its own texels, and it repeats after its own size.
@@ -44,6 +54,7 @@ module texture_unit #(
   input      [3:0]   in_block,
   input      [3:0]   in_level,       // 0 is full size, up to 8 - smaller
   input      [15:0]  in_u, in_v,     // texels, 4 fraction bits
+  input              wide,           // keep colors up to twice as bright as white: 510 is white, instead of 255
   input      [23:0]  in_rgb,
   input      [PW-1:0] in_data,
   output             out_valid,
@@ -51,7 +62,7 @@ module texture_unit #(
   output             out_fresh,
   output             out_hole,       // there is nothing here
   output             out_glow,       // light doesn't change it
-  output     [23:0]  out_rgb,
+  output     [29:0]  out_rgb,
   output     [PW-1:0] out_data,
   output             quiet,
   output reg         ev_miss,
@@ -85,7 +96,7 @@ module texture_unit #(
   cell_pick #(.TW(30)) pick (
     .clk(clk), .reset(reset), 
     .in_on(1'b1), .in_tag({in_start, in_smaller}), .in_off_u(-21'd128), .in_off_v(-21'd128),
-    .in_valid(smooth && in_valid && !hold_f), .in_ready(s_ready), .in_fresh(in_fresh), .in_block(in_block), .in_level(in_level), .in_u(in_u), .in_v(in_v),
+    .in_valid(smooth && in_valid && !hold_f), .in_ready(s_ready), .in_fresh(in_fresh), .in_block(in_block), .in_level(in_level), .in_u({in_u, 4'd0}), .in_v({in_v, 4'd0}),
     .out_valid(s_valid), .out_miss(s_miss), .out_place(s_place), .out_fu(s_fu), .out_fv(s_fv), .out_hold(s_hold),
     .want_empty(s_empty), .want(s_cell), .want_tag({s_start, s_smaller}), .want_pop(s_look && final_block));
 
@@ -253,11 +264,11 @@ module texture_unit #(
   reg  [23:0]  rgb1, tex1;
   reg  [47:0]  lit2;                         // three of 16 bits
   reg  [PW-1:0] data1, data2;
-  wire [23:0]  rgb2;
+  wire [29:0]  rgb2;
   genvar       g;
   generate
     for (g = 0; g < 3; g = g + 1) begin : g_lit
-      assign rgb2[g*8 +: 8] = lit2[g*16+15] ? 8'd255 : lit2[g*16+7 +: 8];
+      assign rgb2[g*10 +: 10] = wide ? lit2[g*16+6 +: 10] : lit2[g*16+15] ? 10'd255 : {2'd0, lit2[g*16+7 +: 8]};
     end
   endgenerate
   assign f_pop = !f_empty && (smooth ? m_valid : !f_fresh || !t_empty) && !o_hold;
@@ -271,7 +282,7 @@ module texture_unit #(
     p1 <= !reset && f_pop; p2 <= !reset && p1;
   end
   // the way out: two more can arrive after o_hold goes high
-  sync_fifo #(.DW(3+24+PW), .LOG(3), .ROOM(4)) finished (
+  sync_fifo #(.DW(3+30+PW), .LOG(3), .ROOM(4)) finished (
     .clk(clk), .reset(reset), .push(p2), .pop(out_valid && out_ready), .din({fresh2, glow2, hole2, rgb2, data2}),
     .head({out_fresh, out_glow, out_hole, out_rgb, out_data}), .empty(o_empty), .quiet(o_quiet), .nearly_full(o_hold));
   assign out_valid = !o_empty;

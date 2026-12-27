@@ -9,6 +9,18 @@
 //               |             ^
 //               four lookups, through a small cache
 //
+// It also does shine: a picture of what's around, which shiny things reflect. That is stored the same way, but
+// every pixel has a place on it of its own, instead of one that comes from the texture's. The
+// "spacing" is then how many times smaller than 1024x1024 the picture is.
+//
+// And it does bumps: a picture of which way a surface leans, for each of its texture's texels. It has
+// the texture's size, smaller versions and places. Red is how far a texel leans to the right and green how far up, with 128
+// for not at all, and blue is the light it gets if it doesn't matter which way, normally 128. In place of places on a
+// picture, the corners have how much lighter it gets there by leaning right and up, from 0 to 1023: 512 is no lighter, and
+// 128 more is twice as light for a texel that leans all the way. So
+//
+//   light = blue + ((red - 128) * (right - 512) + (green - 128) * (up - 512)) / 128, the same for all three colors
+//
 // The cache looks ahead as texture_unit's does: something new is put in place only when
 // the lookup that asked for it gets to the front.
 module light_unit #(parameter LINES_LOG = 6) (        // blocks in the cache: 64 is 4 KB
@@ -19,6 +31,9 @@ module light_unit #(parameter LINES_LOG = 6) (        // blocks in the cache: 64
   input              in_fresh,       // first of its block
   input      [3:0]   in_block,
   input      [15:0]  in_u, in_v,     // texels, 4 fraction bits
+  input      [3:0]   in_level,       // the texture's version that's used here, and how many times
+  input      [3:0]   in_smaller,     // smaller than 1024x1024 its largest is. For bumps
+  input      [35:0]  in_shine,       // {down, across} the picture, 10 bits each and 8 fraction bits
   output             out_valid,
   input              out_ready,
   output     [23:0]  out_light,
@@ -30,27 +45,33 @@ module light_unit #(parameter LINES_LOG = 6) (        // blocks in the cache: 64
   input              rvalid,
   input      [127:0] rdata
 );
-  // the light map's address, spacing (its low bits), and where u and v are 0
+  // the light map's address, whether it's shine (bit 4) or bumps (bits 4 and 3), spacing (the low bits), and where u and v are 0
+  wire         bump = in_light[4] && in_light[3], shine = in_light[4] && !in_light[3];
   wire [25:0]  c_start;
   reg  [25:0]  start1;
   wire         p_valid, p_miss, p_hold, c_empty, hold_l, hold_q;
-  wire [3:0]   p_place, unused_level;
+  wire [3:0]   p_place, c_level, c_smaller;
+  wire         c_bump, p_ready, k_hold;
+  assign       in_ready = p_ready && !k_hold;
+  reg  [3:0]   level1;                       // counted from 1024x1024
   wire [8:0]   p_fu, p_fv;
   wire [19:0]  c_cell;
   reg          hold_miss, clearing;
   reg  [1:0]   corner;
   wire         look = !c_empty && !hold_l && !hold_miss && !clearing;
-  cell_pick pick (
+  cell_pick #(.TW(31)) pick (
     .clk(clk), .reset(reset),
-    .in_on(in_light[31:0] != 0), .in_tag(in_light[31:6]), .in_off_u({3'd0, in_light[49:32]}), .in_off_v({3'd0, in_light[67:50]}),
-    .in_valid(in_valid), .in_ready(in_ready), .in_fresh(in_fresh), .in_block(in_block), .in_level(in_light[3:0]), .in_u(in_u), .in_v(in_v),
+    .in_on(in_light[31:0] != 0), .in_tag({in_light[31:6], bump, bump ? in_smaller : 4'd0}),
+    .in_off_u(bump ? -21'd128 : shine ? 21'd0 : {3'd0, in_light[49:32]}), .in_off_v(bump ? -21'd128 : shine ? 21'd0 : {3'd0, in_light[67:50]}),
+    .in_valid(in_valid && !k_hold), .in_ready(p_ready), .in_fresh(in_fresh), .in_block(in_block), .in_level(bump ? in_level : in_light[3:0]), .in_u(shine ? {2'd0, in_shine[17:0]} : {in_u, 4'd0}), .in_v(shine ? {2'd0, in_shine[35:18]} : {in_v, 4'd0}),
     .out_valid(p_valid), .out_miss(p_miss), .out_place(p_place), .out_fu(p_fu), .out_fv(p_fv), .out_hold(p_hold),
-    .want_empty(c_empty), .want({unused_level, c_cell}), .want_tag(c_start), .want_pop(look && corner == 2'd3));
+    .want_empty(c_empty), .want({c_level, c_cell}), .want_tag({c_start, c_bump, c_smaller}), .want_pop(look && corner == 2'd3));
 
   // ------------------------------------------------- four lookups for a new cell
   reg          a1, a2, a3, a4;
   reg  [9:0]   x1, y1;
-  reg  [15:0]  near1;
+  reg  [16:0]  near1;                        // the block, counted from the start of the largest version
+  wire [9:0]   inside_it = 10'h3ff >> level1;
   reg  [25:0]  line2, line3, line4;
   reg  [LINES_LOG-1:0] spot2, spot3, spot4;
   reg  [3:0]   inner2, inner3, inner4;
@@ -59,12 +80,23 @@ module light_unit #(parameter LINES_LOG = 6) (        // blocks in the cache: 64
   reg          miss4;
   reg  [LINES_LOG-1:0] clear_at;
   integer i;
-  always @* for (i = 0; i < 8; i = i + 1) begin near1[2*i] = x1[i+2]; near1[2*i+1] = y1[i+2]; end
+  // Smaller versions come after the larger ones. A block's number in its own never reaches the bits of where that starts.
+  always @* begin
+    case (level1)
+      4'd0: near1 = 17'd0;     4'd1: near1 = 17'd65536; 4'd2: near1 = 17'd81920;
+      4'd3: near1 = 17'd86016; 4'd4: near1 = 17'd87040; 4'd5: near1 = 17'd87296;
+      4'd6: near1 = 17'd87360; 4'd7: near1 = 17'd87376; default: near1 = 17'd87380;
+    endcase
+    for (i = 0; i < 8; i = i + 1) begin
+      if (x1[i+2] && inside_it[i+2]) near1[2*i] = 1'b1;
+      if (y1[i+2] && inside_it[i+2]) near1[2*i+1] = 1'b1;
+    end
+  end
   always @(posedge clk) begin
     a1 <= !reset && look; a2 <= !reset && a1; a3 <= !reset && a2; a4 <= !reset && a3;
     x1 <= c_cell[9:0] + {9'd0, corner[0]}; y1 <= c_cell[19:10] + {9'd0, corner[1]};
-    start1 <= c_start;
-    line2 <= start1 + {10'd0, near1}; spot2 <= near1[LINES_LOG-1:0]; inner2 <= {y1[1:0], x1[1:0]};
+    start1 <= c_start; level1 <= c_bump ? c_level + c_smaller : 4'd0;
+    line2 <= start1 + {9'd0, near1}; spot2 <= near1[LINES_LOG-1:0]; inner2 <= {y1[1:0], x1[1:0]};
     line3 <= line2; spot3 <= spot2; inner3 <= inner2; tag3 <= tags[spot2];
     line4 <= line3; spot4 <= spot3; inner4 <= inner3; miss4 <= tag3 != {1'b1, line3};
     if (clearing) tags[clear_at] <= 27'd0;
@@ -129,9 +161,42 @@ module light_unit #(parameter LINES_LOG = 6) (        // blocks in the cache: 64
     end
   end
 
-  wire         unused_extra;
+  wire         unused_extra, b_valid, b_pop, o_hold, o_empty;
+  wire [23:0]  b_light;
   cell_blend blend (
     .clk(clk), .reset(reset), .in_valid(p_valid), .in_miss(p_miss), .in_place(p_place), .in_fu(p_fu), .in_fv(p_fv), .in_hold(p_hold),
     .found_valid(w3), .found(four3), .found_hold(hold_q),
-    .out_valid(out_valid), .out_ready(out_ready), .out_color(out_light), .out_extra(unused_extra));
+    .out_valid(b_valid), .out_ready(b_pop), .out_color(b_light), .out_extra(unused_extra));
+
+  // ------------------------------------------------------------------ bumps
+  // which pixels have them, and how light leaning makes those, waiting for the texel
+  wire         k_bump;
+  wire [9:0]   k_right, k_up;
+  sync_fifo #(.DW(21), .LOG(7), .ROOM(2)) kinds (
+    .clk(clk), .reset(reset), .push(in_valid && in_ready), .pop(b_pop), .din({bump, in_shine[35:26], in_shine[17:8]}),
+    .head({k_bump, k_up, k_right}), .empty(), .quiet(), .nearly_full(k_hold));
+  assign       b_pop = b_valid && !o_hold;
+  reg  [4:1]   go;
+  reg          bump1, bump2, bump3, bump4;
+  reg  [23:0]  light1, light2, light3, light4;
+  reg  signed [7:0]  red1, green1;
+  reg  signed [9:0]  right1, up1;
+  reg  signed [17:0] right2, up2, right3, up3;
+  reg  signed [18:0] lean4;
+  wire signed [12:0] sum4 = $signed({5'd0, light4[7:0]}) + $signed({lean4[18], lean4[18:7]});
+  wire [7:0]   lit4 = sum4[12] ? 8'd0 : sum4[11:8] != 0 ? 8'd255 : sum4[7:0];
+  always @(posedge clk) begin
+    go <= reset ? 4'd0 : {go[3:1], b_pop};
+    // taking away half the range turns over the highest bit
+    red1 <= {!b_light[23], b_light[22:16]}; green1 <= {!b_light[15], b_light[14:8]};
+    right1 <= {!k_right[9], k_right[8:0]}; up1 <= {!k_up[9], k_up[8:0]};
+    right2 <= red1 * right1; up2 <= green1 * up1; right3 <= right2; up3 <= up2;
+    lean4 <= {right3[17], right3} + {up3[17], up3};
+    bump1 <= k_bump; bump2 <= bump1; bump3 <= bump2; bump4 <= bump3;
+    light1 <= b_light; light2 <= light1; light3 <= light2; light4 <= light3;
+  end
+  sync_fifo #(.DW(24), .LOG(4), .ROOM(6)) finished (
+    .clk(clk), .reset(reset), .push(go[4]), .pop(out_valid && out_ready), .din(bump4 ? {3{lit4}} : light4),
+    .head(out_light), .empty(o_empty), .quiet(), .nearly_full(o_hold));
+  assign out_valid = !o_empty;
 endmodule

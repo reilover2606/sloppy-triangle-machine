@@ -46,6 +46,8 @@ processor -> control (AXI4-Lite registers, interrupt) -> tiled_machine <-> memor
 | `edge_share.v`, `edge_ramp.v`, `mix3.v` | The pixel pipe's arithmetic, in short steps |
 | `layer_insert.v` | Keeps a pixel's see-through layers sorted, and merges two when there are too many |
 | `scan_out.v`, `pixel_blend.v`, `blend_layer.v` | Blend the layers and send the picture out, a pixel per clock for each pipe |
+| `shadows.v`, `shadow_place.v`, `recip16.v`, `shadow_lane.v`, `shadow_blur.v` | Shadows from a map, on the way out: where a pixel is on the map, a 16 KB cache for each pipe, and soft edges |
+| `color_table.v`, `root_pipe.v` | Color grades from a table, and square roots for blending light |
 | `ink_lines.v`, `ink_test.v`, `paper.v` | Outlines, and the paper's color and grain, on the way out |
 | `sync_fifo.v`, `pixel_ram.v`, `delay.v`, `pixel_ring.v`, `clock_ring.v` | Queue, memory and delay lines |
 
@@ -64,6 +66,7 @@ make texture-scale  # bigger scenes with textures, takes about 25 minutes
 make system         # everything together, run by software/sloppy.h
 make screen         # the rocks on a 1280x720 screen, with pictures of the screen
 make doom           # Doom, drawn by the circuit; gets the game and its levels first
+make view           # a GLB file of yours, at once; make glb has the circuit draw it
 make lint
 make timing  # clock speed on a Lattice ECP5; needs Yosys and nextpnr, and is slow
 ```
@@ -107,10 +110,9 @@ At 100 MHz, with 4 textures, 1-clock colors and memory like a Kria's, `make scre
 
 ## Vivado and the KV260
 
-`timing.tcl` works in Vivado 2025.2. Aiming for 150 MHz, with textures, at 1008x672, it found 166 MHz for
-the machine and 199 MHz for the screen side, by itself on a K26. That was the version before Doom, with one pipe; the current
-one hasn't been through Vivado yet. `build.tcl` works too: the whole KV260
-design builds, and every signal arrives in time at 150 MHz. **It has not run on a board yet.**
+`timing.tcl` works in Vivado 2025.2. Aiming for 150 MHz, with textures and two pipes, at 1008x672, it found
+**172.8 MHz for the machine** and 162 MHz for the screen side, by itself on a K26. With an earlier version, before
+Doom, `build.tcl` built the whole KV260 design too, with every signal in time at 150 MHz. **It has not run on a board yet.**
 
 You need Vivado's free Standard edition, with *Zynq UltraScale+ MPSoCs* ticked in the installer (and
 *Kria SOMs*, if it is listed). Open a terminal in this folder. On Linux, first run
@@ -269,7 +271,7 @@ savings at 4 px, against the exact picture:
 
 ### Two layers are enough
 
-Only soft edges use the see-through layers. When a pixel has one too many, the two closest in
+Soft edges and [glass](#glass) use the see-through layers. When a pixel has one too many, the two closest in
 depth merge: coverages add up, and the color comes from whichever covers more. Throwing away the
 farthest, as this machine used to, lets background show through.
 
@@ -400,6 +402,303 @@ Three moments of the same walk, one pixel per clock, every pixel checked:
 **Here sloppiness does save time**: smooth textures cost 29% when exact, and next to nothing when blocks share.
 An exact pixel often needs four new texels, one per clock. A block needs them once.
 
+## Your own models
+
+`engine/` is a starting point for an engine written in C++ that uses GLB files:
+
+```
+make view MODEL=thing.glb LOOK=pen                          # a picture at once, no circuit
+make view MODEL=thing.glb LOOK=chalk RUN="frames 60 spin 6" # a turn around it, with its animation
+make glb  MODEL=thing.glb LOOK=pen                          # the circuit draws it, every pixel checked
+```
+
+The looks are `plain`, `outlines`, `pen`, `comic`, `chalk` and `blueprint`, and `RUN` can change
+them: `budget`, `wobble`, `flatten`, `grain`, `fade`, `ink`, `paper`, `crease` and more (run
+`build/glb/preview` by itself for the list). `make view` needs only a C++ compiler and `curl`, `make glb`
+also Verilator. Without `MODEL` they fetch a sample fox. Pictures go to `build/pictures-view` and
+`build/pictures-glb`.
+
+| File | What it does | Needs |
+|---|---|---|
+| `scene.h`, `scene.cpp` | meshes, images, matrices and a camera in; the machine's list of triangles out | `sloppy.h` |
+| `looks.h` | the looks, and the settings for one | `scene.h` |
+| `glb.h`, `glb.cpp` | loads GLB and glTF files, and moves them | [cgltf](https://github.com/jkuhlmann/cgltf), [stb_image](https://github.com/nothings/stb) (fetched) |
+| `grade.h` | Oklab, color grades and the table for them, see [Colors](#colors-and-grading) | |
+| `preview.cpp`, `viewer.h` | `make view` | the answer key in `sim/` |
+
+An engine with a loader of its own only needs the first two. The processor does what a graphics
+card's vertex step would: move, light and cut the triangles. Outlines need a number for each surface, and
+`number_surfaces` finds those: triangles that meet at less than 35 degrees belong together, and
+surfaces that touch get different numbers.
+
+These took this long on the circuit at 150 MHz (1008x672, two frames each):
+
+| Model | Triangles | Look | ms |
+|---|---|---|---|
+| Fox | 576 | plain | 4.2 |
+| Lantern | 5394 | outlines | 4.5 |
+| Milk truck | 3624 | pen | 4.8 |
+| Milk truck, from up close | 3624 | pen | 5.9 |
+| Boom box | 6036 | comic | 4.9 |
+| Avocado | 682 | chalk | 4.1 |
+| Walking man | 4672 | blueprint | 4.4 |
+
+Most of that is the picture itself, not the model: an almost empty one takes 3.8 ms.
+
+What it can't show: images that are clearer in some places than in others (they get one opacity), reflections in glass,
+shapes that morph, and compressed GLB files (Draco,
+meshopt, KTX2, WebP). Images are stored as squares of at most 1024. `make view` says what it left out of a file.
+
+`make test-engine` checks `scene.cpp` against rays: 291 stretched, turned and mirrored boxes seen from inside, where
+nothing may show through and the images must be in the right place.
+
+The samples are from Khronos's [glTF-Sample-Assets](https://github.com/KhronosGroup/glTF-Sample-Assets), and aren't
+part of this repository. The milk truck and the walking man are by Cesium (CC BY 4.0), the fox is by PixelMannen (CC0), with
+animation by tomkranis and conversion by @AsoboStudio and @scurest (both CC BY 4.0); the lantern, boom box and avocado are Microsoft's (CC0).
+
+## Glass
+
+A triangle can be glass: `SLOPPY_GLASS(opacity)` in its `how`, or `material.opacity` in `engine/`, says how much of
+what's behind it is hidden. **Nothing has to be sorted.** Each pixel already kept two see-through layers in order of depth, for
+soft edges, and glass uses the same two. All looks, images and light work on it. GLB files that say `BLEND` or have
+transmission come out as glass.
+
+| | How it blends |
+|---|---|
+| Soft edges | They add up: two halves of a pixel make a whole one |
+| Glass | It multiplies: behind two panes that each hide half, a quarter is left |
+
+- **Up to two panes in front of something are right,** in any order: `make test-engine` finds no color more than 1.6 of 255 off.
+- **With more, the two that are closest together become one,** in the color of whichever hides more. Random stacks of up to four panes
+  in random colors are 2 to 4 of 255 off on average, and up to six 5 to 8. Panes of the same color hardly show it.
+- **Glass has hard edges,** even with soft edges on, or every seam between a pane's triangles would show as a line.
+- **With soft edges on, only one pane is sure to be right.** The seams of the solid triangles behind it need layers as well.
+- **Glass has no outlines,** but lines behind it show through.
+
+On the circuit at 150 MHz, with every pixel checked: a vase of flowers takes 8.1 ms (14,036 triangles, plain), a candle in a glass 7.7 ms
+from close by, and a broken window 4.6 ms. Solid scenes take as long as before. It needs about 1% more logic (23,600
+LUT4 and 67,300 registers for two pipes, as Yosys counts), 6 more multipliers and no more memory. The clock speed hasn't been measured
+again with it.
+
+The candle and the window are by Eric Chadwick for Wayfair (CC BY 4.0). The vase is by Eric Chadwick, with flowers by Rico Cilliers (CC0).
+
+## Shadows
+
+```
+make view MODEL=thing.glb LOOK=pen RUN="ground f0f0f0 tilt 25"
+```
+
+A shadow is the model once more, flattened onto the ground along the light and drawn as black glass. In `engine/`:
+
+```
+sloppy::Ground ground;                         // a point on it, which way is up, and where it ends, if it does
+scene.draw(floor, floor_material, place);      // the ground itself is a mesh like any other
+scene.shadow(mesh, material, model_matrix, ground);
+scene.draw(mesh, material, model_matrix);      // in any order
+```
+
+Flattened triangles overlap, and glass would get darker with every one. So the circuit has one new rule: `SLOPPY_SHADOW(opacity)` is
+glass that a pixel has only once. Where a second one lands, the darker of the two stays. The rest is up to
+`scene.shadow`: it leaves out what's under the ground, cuts the shadow off where the ground ends, keeps the holes of cutout images,
+makes the shadows of glass lighter, and works out from the light how dark they are (or set `scene.light.shadow`). With a look that
+wobbles, set `scene.sway = sloppy::sway_of(look)`, or the ground pokes through.
+
+**Only flat ground gets these.** Things don't shade each other or themselves: [full shadows](#full-shadows) do that, but need the scene drawn twice. These have hard edges, and each takes one of a pixel's two
+see-through layers, so behind two panes of glass it's approximate.
+
+With a square of ground and a shadow, on the circuit at 150 MHz, every pixel checked:
+
+| Model | Look | ms |
+|---|---|---|
+| Fox | plain | 6.1 (4.1 without ground and shadow) |
+| Lantern | comic | 6.4 |
+| Walking man | outlines | 6.8 |
+| Milk truck | pen | 8.0 |
+| Flowers in glass vases | plain | 13.9 |
+
+`make test-engine` compares 550 random shadows with rays from the ground to the light. The rule adds about 1% more logic (23,900 LUT4 and 67,500
+registers for two pipes), and 4 more memory blocks.
+
+## Shine
+
+Metal shows what's around it in its own color. Paint and plastic show it on top of theirs, much fainter. Both keep their own
+image. In `engine/`:
+
+```
+int chrome = scene.add_shine(0.05f, true);     // how rough, 0 to 1, and whether it's metal; once, for all chrome
+material.shine = chrome;
+```
+
+What's around is a picture made once: a sky, a bright horizon, the ground (`sloppy::Surroundings`), and the sun where `scene.light` has it. The
+rougher the thing, the more blurred the picture. It stays put in the world, so highlights move as they should when the camera
+or the thing turns. It isn't the scene itself: things don't see each other.
+
+**In the circuit** this is the light map's path, which already read a second image and multiplied the color by it. New are a place on that
+image for each corner, separate from the texture's, and adding instead of multiplying, for gloss. See `sloppy_shine` in
+`software/sloppy.h`. A triangle has either a light map or shine. Where on the picture a pixel looks is blended straight from the corners, without the
+correction for distance. `make test-engine` compares metal balls with rays: 1.2 to 1.4 of 255 off on average.
+
+On the circuit at 150 MHz, every pixel checked:
+
+| Model | Triangles | With shine | Without |
+|---|---|---|---|
+| Boom box, plain | 6,036 | 5.4 ms | 5.1 ms |
+| Toy car on a cloth, plain, close by | 108,936 | 39.5 ms | 39.5 ms |
+
+The car takes long because of its many triangles, not its shine.
+
+- **A triangle is all metal or not at all,** and has one roughness. The GLB loader splits a model along that, so where an image changes from one to the other,
+  the edges of triangles can show faintly.
+- **Glass gets gloss too, but faint,** as it's see-through like the rest of the pane.
+- It adds about 1% more logic (24,200 LUT4 and 68,900 registers for two pipes), 12 multipliers and 3 memory blocks.
+
+The toy car is by Guido Odendahl and Eric Chadwick (CC0).
+
+## Bumps
+
+Dents, seams and wood grain that aren't in the shape, from an ordinary normal map. In `engine/`:
+
+```
+int carved = scene.add_bumps(normal_map, w, h, image);     // lies on that image, or on just a color without one
+material.bumps = carved;
+```
+
+A normal map says for each texel which way the surface leans. Normally a card turns that, the light and the eye into the same
+directions for every pixel and works out the light there. Here the program works out three things for each corner, once: the light on it, and
+how much lighter it would get by leaning a bit to the right or a bit up on the image. The machine blends the last two
+between the corners, multiplies them by how far the texel leans, and that's the change in light: two small multiplications a pixel.
+It takes the light's shape for a straight line, so very steep bumps come out a bit wrong.
+
+**In the circuit** this is the light map's path again. New are smaller versions of its image, so that bumps don't
+flicker far away, and those multiplications. See `sloppy_bumps` in `software/sloppy.h`. `make test-engine` compares wavy sheets, turned and
+mirrored every way, with the real light: 4.8 of 255 off on average, and 15 without bumps.
+
+On the circuit at 150 MHz, every pixel checked:
+
+| Model | Triangles | With bumps | Without |
+|---|---|---|---|
+| Corset, plain | 18,324 | 9.5 ms | 7.4 ms |
+| Corset, plain, close by | 18,324 | 8.0 ms | 7.2 ms |
+| Damaged helmet, plain | 15,452 | 7.1 ms | 7.1 ms |
+
+The time goes to looking up bumps where there is a new texel for every pixel: the light's path reads four texels one by one, and the
+texture's reads them all at once. A larger cache made no difference.
+
+- **A triangle has a light map, shine or bumps, one of them.** Metal with bumps still reflects, but worked out at its corners, so less
+  sharply. Gloss with bumps can't show on black, as it's multiplied by the image. So the GLB loader keeps sharp shine where most of
+  a surface is flat, and gives up its bumps.
+- **Bumps throw no shadows** and the outline of a thing stays as it is.
+- It adds about 1% more logic (24,500 LUT4 and 69,700 registers for two pipes), 4 multipliers and 2 memory blocks.
+
+The corset is by Microsoft and UX3D (CC0). The damaged helmet is by theblueturtle_ (CC BY-NC) and ctxwing (CC BY).
+
+## Full shadows
+
+Shadows of anything on anything: a handle on its own box, a car on the cloth below it.
+
+```
+make view MODEL=thing.glb LOOK=pen RUN="ground f0f0f0 tilt 25 shadows 3"        # 0 for hard edges, up to 7 for very soft ones
+```
+
+The machine draws the scene twice. First as the sun sees it, into a picture that keeps depths instead of colors: that's the map.
+Then the real picture. When a pixel of that leaves the machine, it looks up its own place on the map. If something there is nearer the sun, it's in
+shadow. In `engine/`:
+
+```
+uint32_t map = scene.set_aside(sloppy_picture_bytes(machine));            // once
+scene.begin_map(middle, radius);                                          // shadows fall from and on what's in this ball
+scene.cast(mesh, material, model_matrix);                                 // everything that throws one
+sloppy::apply_map(machine, scene, map);    sloppy_draw(...); sloppy_end(machine);            // wait until it's done
+scene.begin(camera); scene.draw(mesh, material, model_matrix);            // the picture, as always
+sloppy::apply(machine, look, ...); sloppy::apply_shadows(machine, scene, map); sloppy_draw(...);
+```
+
+If neither the sun nor the things in its light move, the same map will do for the next picture too.
+
+- **Only pixels that end up in the picture look at the map**, once each, however many triangles were drawn there.
+- **Soft edges are sloppy on purpose.** Normally a card reads the map many times for each pixel. Here the four pixels of each 2x2 square look a bit to
+  four different sides, and each pixel takes the average with its neighbours. So there are five steps from light to dark, which show
+  as bands when the edge is very soft.
+- **A shadow takes away only the sun's part of the light.** Each corner says how much that is, 0 to 31 in 32, in 15 bits of a triangle that were free. What
+  glows, and outlines, stay as they are.
+- **Glass throws no shadow and gets none**, but what's behind it does. Bumps throw none either.
+- **The map is as large as the picture**, so a large ball means coarse shadows with jagged edges. There is one sun and one map.
+- What nearly touches can lose a bit of its shadow, as surfaces move a little away from the sun on the map. Without that, they would shade themselves.
+
+On the circuit at 150 MHz, every pixel of both the map and the picture checked:
+
+| Model | Triangles | Look | Full shadows | Of which the map | Only on the ground |
+|---|---|---|---|---|---|
+| Fox | 576 | pen | 7.5 ms | 2.5 ms | 5.0 ms |
+| Walking man | 4,672 | comic | 8.4 ms | 3.2 ms | 5.9 ms |
+| Lantern | 5,394 | plain | 8.9 ms | 3.1 ms | 6.3 ms |
+| Boom box | 6,036 | plain | 9.8 ms | 3.6 ms | 7.5 ms |
+| Damaged helmet | 15,452 | plain | 14.0 ms | 5.6 ms | 11.4 ms |
+| Corset | 18,324 | plain | 15.3 ms | 5.6 ms | 12.6 ms |
+| Toy car, without ground | 108,936 | plain | 67.4 ms | 26.5 ms | none: 40.9 ms |
+
+What shadows cost is the drawing of the map. Looking things up in it is as good as free: the rest takes no longer than with shadows on the ground
+only, or for the car none. So for a sun and things that stand still they cost nothing extra.
+
+`make test-engine` compares 60 scenes of boxes floating every which way with rays to the sun. Of 1.65 million pixels, 20 were wrong, where boxes go through
+each other. It leaves out the edges of shadows, by a few of the map's pixels. Shadows add about 16% more logic (28,300 LUT4 and 78,500 registers for two pipes), 38 multipliers and
+46 memory blocks.
+
+## Colors and grading
+
+```
+make view MODEL=thing.glb RUN="ground 6080c0 shadows 3 exposure 1.8 color 3"        # or make glb, for the circuit
+```
+
+`color` goes up in steps:
+
+1. **Colors brighter than white are kept until the end.** Cutting red, green and blue off at 255, each by itself, turns a fox in strong light
+   yellow. So they have 10 bits on the chip, where 510 is white, and at the end what's too bright is squeezed in without changing its hue.
+2. **Light is added right.** A screen's numbers aren't amounts of light: they can be multiplied as if they were, but not added. So `Light::added_right`
+   adds the sun to the rest of the light before turning the sum into such a number, once for each corner. The machine goes by squares, which are close to
+   amounts of light: it blends glass and soft edges as squares and takes the root at the end, and darkens shadows by the root of what's left of the light.
+3. **And it's graded in [Oklab](https://bottosson.github.io/posts/oklab)**: `chroma`, `contrast`, `lift` and `turn-hue FROM,BY,WIDTH`. Without those it's a sample grade.
+
+In `engine/`:
+
+```
+scene.wide = scene.light.added_right = true;
+uint32_t table = scene.set_aside(SLOPPY_TABLE_BYTES);                     // once
+sloppy::write_table(scene.memory(table), grade);                          // when the grade changes
+sloppy::apply(machine, look, ...); sloppy::apply_colors(machine, scene, table);        // each frame
+```
+
+The grade is a table: a grid of 17x17x17 colors, with the color to show for each, and a blend of the closest four in between. So it can be anything that depends on
+nothing but a pixel's color. For a grade of your own, set `Grade::own` in `engine/grade.h`: it gets lightness, a and b, once for each of the 4,913 points.
+The machine reads the table from memory, 20 KB, at the start of every frame. So several can wait in memory, and another one is just another address.
+Ink and paper aren't graded, so they have just the colors a look asks for. The rest is, also glass and shadows.
+
+**It costs no time that shows.** On the circuit at 150 MHz, every pixel checked:
+
+| Model | Look | With `color 3` | Without |
+|---|---|---|---|
+| Fox | plain, full shadows | 8.0 ms | 8.0 ms |
+| Boom box | plain, full shadows | 10.0 ms | 10.0 ms |
+| Milk truck | comic | 6.8 ms | 6.8 ms |
+| Toy car, 104,180 triangles | plain, full shadows | 71.8 ms | 71.8 ms |
+
+- **Sloppy where it's cheap to be:** gloss should be added as the root of two squares. It's the most of four simple sums instead, about 3% off at most, and takes no multipliers.
+- **The table is sloppy too.** This is how far it is from working out every pixel, on whole pictures with the sample grade, in steps of 255. The machine has 17 points:
+
+| Picture | 17 points: average | 99% within | 33 points: average | 99% within |
+|---|---|---|---|---|
+| Toy car | 1.1 | 8 | 0.2 | 2 |
+| Fox | 0.8 | 13 | 0.2 | 4 |
+| Milk truck | 2.4 | 13 | 0.9 | 5 |
+| Boom box | 0.8 | 2 | 0.1 | 1 |
+
+- Single pixels are up to 43 off, or 36 with 33 points.
+- Textures are still blended, and made smaller, by the screen's numbers.
+- It adds about 18% more logic (33,300 LUT4 and 88,300 registers for two pipes), 42 multipliers and 27 memory blocks, 16 of them for the table.
+
+`make test-engine` checks Oklab against its author's numbers, that a grade that does nothing changes nothing, that squeezing colors in turns no hue by more than 0.1 degrees,
+and half of the scenes with shadows from a map with light added right.
+
 ## Two pixels per clock
 
 In Doom and Quake the time went into visiting pixels, one per clock. So now two pixel pipes work side by
@@ -478,19 +777,21 @@ As Yosys counts it for a Lattice ECP5, the whole machine with textures at 1008x6
 | | Registers | Logic cells (LUT4) | Multipliers | Memory blocks (18 Kbit) |
 | --- | --- | --- | --- | --- |
 | One pipe, before the slimming | 46,600 | 18,700 | 113 | 126 |
-| One pipe, now | 43,100 | 15,100 | 126 | 199 |
+| One pipe, after the slimming | 43,100 | 15,100 | 126 | 199 |
 | Two pipes, before the slimming | 68,000 | 26,100 | 196 | 168 |
-| Two pipes, now | 66,500 | 23,400 | 216 | 243 |
+| Two pipes, after the slimming | 66,500 | 23,400 | 216 | 243 |
+| Two pipes, now, with glass, shine, bumps, shadows and colors | 88,300 | 33,300 | 318 | 325 |
 
 It got smaller although it does more, because the 64 pixel testers no longer each step three 33-bit numbers. One
 set steps for all of them, and a tester keeps three signs. That took out 6,000 registers, and two signals that had to
 reach 6,300 places in one clock. Triangle setup lost a similar one, with 2,400 places. The memory went into the shared store.
 
-**How fast its clock can be isn't known yet.** All times above assume 150 MHz. The slowest step of plain logic went from
-3.5 to 2.3 ns, and estimates after placing rose from 52 to as much as 79 MHz, before the styles and the store. (The version of
-the Doom days had an estimate of 78, and ended at 109.) But the open tools don't manage to connect all the
-wires on that chip any more, so there is no final number. Two pipes don't even fit. A Kria's chip is
-larger and faster: `vivado/timing.tcl` answers it for that one.
+**On a Kria's chip it runs at up to 172.8 MHz** with two pipes, styles and store, says Vivado's `timing.tcl` when it aims for
+150. So the 150 MHz that all times above assume is within reach. Vivado stops trying at its goal, so the limit may be higher.
+That is the machine by itself; the design for the whole board still has to be built with this version.
+**Glass and everything after it came later, and their clock speed hasn't been measured.**
+
+The ECP5 is too small for it: two pipes don't fit, and with one the open tools don't manage to connect all the wires.
 
 ## In Vortex
 
