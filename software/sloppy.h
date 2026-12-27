@@ -38,6 +38,7 @@ enum {
   SLOPPY_TEXTURES = 0x20,      /* see rtl/texture_unit.v for the format */
   SLOPPY_TEXTURE_COUNT = 0x24, /* 0, 1, 2 for 1, 2, 4 */
   SLOPPY_RESET = 0x28,         /* any write, between frames: empties the texture cache */
+  SLOPPY_STYLE = 0x2c,         /* see sloppy_style */
   SLOPPY_DRAW_ADDRESS = 0x30,
   SLOPPY_DRAW_COUNT = 0x34,    /* writing this queues the draw */
   SLOPPY_END = 0x38,           /* any write ends the frame */
@@ -50,6 +51,8 @@ enum {
   SLOPPY_BACKGROUND = 0x58,    /* 0xrrggbb */
   SLOPPY_SHOWN = 0x5c,         /* picture being shown */
   SLOPPY_MISSED = 0x60,        /* screen frames that memory was too slow for */
+  SLOPPY_FAR01 = 0x64,         /* see sloppy_distance */
+  SLOPPY_FAR2 = 0x68,
   SLOPPY_COUNTS = 0x80         /* 11 words, in the order of the names below */
 };
 enum { SLOPPY_TRIANGLES, SLOPPY_COPIES, SLOPPY_TILES, SLOPPY_TESTS, SLOPPY_COLORS, SLOPPY_SOLID, SLOPPY_LAYERS,
@@ -153,6 +156,23 @@ static inline void sloppy_put(void *to, uint32_t bytes, const sloppy_corner c[3]
 /* Settings hold until changed. During a frame they wait for the next one. */
 static inline void sloppy_settings(sloppy_t m, uint32_t budget, uint32_t switches, uint32_t clocks_per_color) {
   SLOPPY_WRITE(m, SLOPPY_SET, (budget & 127) | switches | clocks_per_color << 16);
+}
+/* How things look, apart from the budget. All 0 is off.
+ * smooth: blend between texels, for every pixel. With SLOPPY_COARSER_COLORS a block of
+ *   pixels then shares the choice of texels, not one color, so there are no squares.
+ *   Only the first of the frame's textures is used.
+ * flatten, 0 to 3: read textures that many sizes smaller, which leaves broad areas of
+ *   color. Triangles with SLOPPY_FINE stay as they are.
+ * bands, 0 to 7: light comes in steps of 1 << bands, where 128 is normal light. */
+static inline void sloppy_style(sloppy_t m, int smooth, uint32_t flatten, uint32_t bands) {
+  SLOPPY_WRITE(m, SLOPPY_STYLE, (smooth ? 1u : 0u) | (flatten & 3) << 1 | (bands & 7) << 4);
+}
+/* Be sloppier with what's farther away. Colors and light can use 2x2 blocks, and flatten
+ * can be 1, only where the depth is at most far1. The same for 4x4 and far2, and for 8x8
+ * and far3. It goes by the first visible pixel in each 8x8 tile. All 65535 is off. */
+static inline void sloppy_distance(sloppy_t m, uint32_t far1, uint32_t far2, uint32_t far3) {
+  SLOPPY_WRITE(m, SLOPPY_FAR01, (far1 & 0xffff) | far2 << 16);
+  SLOPPY_WRITE(m, SLOPPY_FAR2, far3 & 0xffff);
 }
 static inline void sloppy_sort_room(sloppy_t m, uint32_t address) { SLOPPY_WRITE(m, SLOPPY_SORT, address); }
 static inline void sloppy_picture(sloppy_t m, uint32_t address) { SLOPPY_WRITE(m, SLOPPY_PICTURE, address); }

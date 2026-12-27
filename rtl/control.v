@@ -31,6 +31,7 @@ module control #(
   output reg [6:0]   budget,
   output reg         use_lod, use_coarse, use_soft, use_coarse_light,
   output reg [7:0]   shade_clocks,
+  output reg [53:0]  style,            // {far 8x8, 4x4, 2x2, bands, flatten, smooth}
   output reg [31:0]  sort_base, picture_base, tex_base,
   output reg [1:0]   tex_count_log,
   output reg [15:0]  obj_err0, obj_err1, obj_err2, obj_focal_scale,
@@ -87,6 +88,7 @@ module control #(
 
   // {budget and switches, addresses}: as written, before the frame takes them
   reg  [18:0] set;
+  reg  [53:0] set_style;
   reg  [31:0] set_sort, set_picture, set_tex;
   reg  [1:0]  set_count;
   reg         was_done, was_between, was_refused, was_error, was_full;
@@ -98,13 +100,14 @@ module control #(
   always @(posedge clk) begin
     if (!started) begin
       {shade_clocks, use_coarse_light, use_soft, use_coarse, use_lod, budget} <= set;
+      style <= set_style;
       sort_base <= set_sort; picture_base <= set_picture; tex_base <= set_tex; tex_count_log <= set_count;
     end
     end_frame <= 1'b0;
     if (reset) begin
       started <= 1'b0; ending <= 1'b0; sent <= 1'b0; irq_on <= 7'd0; resetting <= 4'd15; machine_reset <= 1'b1;
       was_done <= 1'b0; was_between <= 1'b0; was_refused <= 1'b0; was_error <= 1'b0; was_full <= 1'b0;
-      set <= {8'd1, 11'd0}; set_sort <= 32'd0; set_picture <= 32'd0; set_tex <= 32'd0; set_count <= 2'd0;
+      set <= {8'd1, 11'd0}; set_style <= {48'hffffffffffff, 6'd0}; set_sort <= 32'd0; set_picture <= 32'd0; set_tex <= 32'd0; set_count <= 2'd0;
       screen_on <= 1'b0; screen_base <= 32'd0; background <= 24'd0; list <= 32'd0;
       obj_err0 <= 16'd0; obj_err1 <= 16'd0; obj_err2 <= 16'd0; obj_focal_scale <= 16'd0; obj_distance <= 20'd0;
     end else begin
@@ -129,6 +132,7 @@ module control #(
         6'h07: set_picture <= {d[31:12], 12'd0};
         6'h08: set_tex <= {d[31:12], 12'd0};
         6'h09: set_count <= d[1:0];
+        6'h0b: set_style[5:0] <= {d[6:4], d[2:0]};
         6'h0c: list <= d;
         6'h10: {obj_err1, obj_err0} <= d;
         6'h11: {obj_focal_scale, obj_err2} <= d;
@@ -136,6 +140,8 @@ module control #(
         6'h14: screen_base <= {d[31:12], 12'd0};
         6'h15: screen_on <= d[0];
         6'h16: background <= d[23:0];
+        6'h19: set_style[37:6] <= d;
+        6'h1a: set_style[53:38] <= d[15:0];
         default: ;
       endcase
       // something new wins over clearing the old
@@ -173,12 +179,15 @@ module control #(
           6'h07: rdata <= set_picture;
           6'h08: rdata <= set_tex;
           6'h09: rdata <= {30'd0, set_count};
+          6'h0b: rdata <= {25'd0, set_style[5:3], 1'b0, set_style[2:0]};
           6'h13: rdata <= {30'd0, obj_level};
           6'h14: rdata <= screen_base;
           6'h15: rdata <= {31'd0, screen_on};
           6'h16: rdata <= {8'd0, background};
           6'h17: rdata <= shown;
           6'h18: rdata <= missed;
+          6'h19: rdata <= set_style[37:6];
+          6'h1a: rdata <= {16'd0, set_style[53:38]};
           default: rdata <= ra[5] && ra[4:0] < 5'd11 ? counts[ra[3:0]*32 +: 32] : 32'd0;
         endcase
       end

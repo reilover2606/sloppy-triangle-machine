@@ -23,6 +23,7 @@ inline uint32_t texture_texel(const uint8_t* memory, uint32_t start, int level, 
 
 struct Textures {
   static const uint32_t BYTES = 4u << 23;
+  inline static uint32_t address = 0;       // where the bench has put them
   std::vector<uint32_t> size[4][9];         // size[image][level][y * width + x], blue lowest
   // noisy: every texel of every size is random, to catch any wrong address
   explicit Textures(bool noisy, unsigned seed = 99) {
@@ -64,8 +65,8 @@ struct Textures {
   }
 };
 // how much smaller a version a triangle reads: halvings until texels are about as big as colors
-inline int golden_shrink(int64_t texels, int64_t pixels, int rate) {
+inline int golden_shrink(int64_t texels, int64_t pixels) {
   auto length = [](int64_t v) { int n = 0; while (v) { n++; v >>= 1; } return n; };
   const int d = length(texels < 0 ? -texels : texels) - length(pixels);
-  return std::min(8, (d > 0 ? d / 2 : 0) + (rate == 4 ? 2 : rate == 2 ? 1 : 0));
+  return std::min(8, d > 0 ? d / 2 : 0);
 }

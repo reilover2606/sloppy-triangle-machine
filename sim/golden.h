@@ -10,7 +10,11 @@
 // x, y in 1/16 pixel; u, v in 1/16 texel. texture: 0 for the frame's, or as in texture_unit.
 struct Tri { int x[3], y[3], z[3]; uint8_t c[3][3]; int u[3] = {}, v[3] = {}; uint32_t texture = 0; bool perspective = false, holes = false, fine = false, glow = false;
              uint32_t light = 0; int lu = 0, lv = 0; };      // light: 0 for none, or as in light_unit
-struct Config { int budget = 0; bool lod = false, coarse = false, soft = false, coarse_light = false; int shade_clocks = 1, textures = 0; };
+struct Config {
+  int budget = 0; bool lod = false, coarse = false, soft = false, coarse_light = false; int shade_clocks = 1, textures = 0;
+  bool smooth = false; int flatten = 0, bands = 0;       // blend textures; how many sizes smaller; lowest bits of light to drop
+  int far[3] = {65535, 65535, 65535};                    // depths from which on blocks may be 2x2, 4x4, 8x8
+};
 struct Pixel { uint8_t r, g, b; uint16_t back; bool operator==(const Pixel& o) const {
   return r == o.r && g == o.g && b == o.b && back == o.back; } };
 struct Counts { uint32_t triangles = 0, tiles = 0, ztests = 0, colors = 0, solid = 0, layers = 0, merged = 0, lights = 0; };
@@ -50,10 +54,10 @@ class Golden {
   void draw(const Tri& t, const Config& cfg) {
     n.triangles++;
     const bool soft = cfg.soft && cfg.budget;
-    const int rate = !cfg.coarse || t.fine ? 1 : cfg.budget >= 48 ? 4 : cfg.budget >= 16 ? 2 : 1;
+    const int most = cfg.budget >= 96 ? 3 : cfg.budget >= 48 ? 2 : cfg.budget >= 16 ? 1 : 0;      // blocks are 1 << this wide
+    const int most_color = cfg.coarse && !t.fine ? most : 0, most_light = cfg.coarse_light ? most : 0, flatten = t.fine ? 0 : cfg.flatten;
     auto edge = [&](int a, int b, int64_t px, int64_t py) {
       return int64_t(t.x[b] - t.x[a]) * (py - t.y[a]) - int64_t(t.y[b] - t.y[a]) * (px - t.x[a]); };
-    const int light_rate = !cfg.coarse_light ? 1 : cfg.budget >= 96 ? 8 : cfg.budget >= 48 ? 4 : cfg.budget >= 16 ? 2 : 1;
     const int64_t area = edge(0, 1, t.x[2], t.y[2]);
     if (area <= 0) return;
     const int pad = soft ? (cfg.budget + 1) / 2 : 0;
@@ -74,11 +78,14 @@ class Golden {
                                        : int64_t((unsigned __int128)e * recip >> 24); };
     const int64_t flat = int64_t(t.u[1] - t.u[0]) * (t.v[2] - t.v[0]) - int64_t(t.v[1] - t.v[0]) * (t.u[2] - t.u[0]);
     const int smaller = t.texture & 15, count = t.texture ? 1 : cfg.textures;
-    const int even_shrink = std::min(8 - smaller, golden_shrink(flat, area, rate));
+    const int even_shrink = std::min(8 - smaller, golden_shrink(flat, area));
     const int steps = golden_log(flat < 0 ? -flat : flat) - golden_log(area) + golden_log(t.z[0]) + golden_log(t.z[1]) + golden_log(t.z[2]);
-    // colors last only as long as one triangle; blocks never cross a tile
-    std::vector<int> have((x1 / rate - x0 / rate + 1) * (y1 / rate - y0 / rate + 1), -1);
-    std::vector<int> cells(t.light ? (x1 / light_rate - x0 / light_rate + 1) * (y1 / light_rate - y0 / light_rate + 1) : 0, -1);
+    // Colors last only as long as one triangle in one tile. The first pixel there that can be
+    // seen decides how large the blocks are, and the first in each block what all of it uses.
+    struct Shared { int color = -1, light = -1, level = -1, u, v; };
+    struct Tile { int coarse = -1; Shared color[16], light[16]; };
+    const int across = x1 / 8 - x0 / 8 + 1;
+    std::vector<Tile> shared(across * (y1 / 8 - y0 / 8 + 1));
     for (int y = y0; y <= y1; y++) for (int x = x0; x <= x1; x++) {
       const int64_t e0 = edge(0, 1, x * 16 + 8, y * 16 + 8), e1 = edge(1, 2, x * 16 + 8, y * 16 + 8),
                     e2 = edge(2, 0, x * 16 + 8, y * 16 + 8);
@@ -92,7 +99,14 @@ class Golden {
       const int z = mix(t.z[0], t.z[1], t.z[2]);
       Layer& s = solid[y * W + x];
       if (z <= s.z) continue;
-      int& kept = have[(y / rate - y0 / rate) * (x1 / rate - x0 / rate + 1) + x / rate - x0 / rate];
+      Tile& tile = shared[(y / 8 - y0 / 8) * across + x / 8 - x0 / 8];
+      if (tile.coarse < 0) tile.coarse = (z <= cfg.far[0]) + (z <= cfg.far[0] && z <= cfg.far[1]) + (z <= cfg.far[0] && z <= cfg.far[1] && z <= cfg.far[2]);
+      const int rate = std::min(most_color, tile.coarse), light_rate = std::min(most_light, tile.coarse);
+      Shared alone, alone_light;
+      auto block = [&](int r) { return (y % 8 >> r) * 4 + (x % 8 >> r); };
+      Shared& own = rate ? tile.color[block(rate)] : alone;
+      Shared& lamp = light_rate ? tile.light[block(light_rate)] : alone_light;
+      int kept = own.color;
       int u = mix(t.u[0], t.u[1], t.u[2]), v = mix(t.v[0], t.v[1], t.v[2]);
       uint64_t zs = 0;
       if (t.perspective) {                        // u*z over z, both blended
@@ -101,29 +115,50 @@ class Golden {
         for (int q = 0; q < 3; q++) { const uint64_t s = w[q] * t.z[q]; uz += s * t.u[q]; vz += s * t.v[q]; zs += s; }
         u = int(uz / zs); v = int(vz / zs);
       }
-      int light[3] = {128, 128, 128};
-      if (t.light) {                              // blended from the four around it, which a block shares
-        const int pu = ((u << 4 >> (t.light & 15)) + t.lu) & 0x3ffff, pv = ((v << 4 >> (t.light & 15)) + t.lv) & 0x3ffff;
-        int& cell = cells[(y / light_rate - y0 / light_rate) * (x1 / light_rate - x0 / light_rate + 1) + x / light_rate - x0 / light_rate];
-        if (cell < 0) { cell = pv >> 8 << 10 | pu >> 8; n.lights++; }
-        const int cu = cell & 1023, cv = cell >> 10;
-        auto past = [](int p, int c) { const int d = (p - (c << 8)) & 0x3ffff; return d >= 0x20000 ? 0 : std::min(d, 256); };
-        const int fu = past(pu, cu), fv = past(pv, cv);
+      // between four texels of one size of a texture, which a block shares
+      auto between = [&](Shared& q, bool chosen, uint32_t start, int size, int pu, int pv, int out[3]) {
+        if (!chosen) { q.u = pu >> 8; q.v = pv >> 8; }
+        auto past = [](int d) { return std::min(256, std::max(0, d)); };
+        const int fu = past(pu - q.u * 256), fv = past(pv - q.v * 256), side = 1024 >> size;
         uint32_t s[4];
-        for (int q = 0; q < 4; q++) s[q] = texture_texel(memory, t.light & ~63u, 0, (cu + q % 2) & 1023, (cv + q / 2) & 1023);
+        for (int k = 0; k < 4; k++) s[k] = texture_texel(memory, start, size, (q.u + k % 2) & (side - 1), (q.v + k / 2) & (side - 1));
         for (int i = 0; i < 3; i++) {
-          auto of = [&](int q) { return int(s[q] >> (16 - 8 * i) & 255); };
-          light[i] = ((of(0) * (256 - fu) + of(1) * fu) * (256 - fv) + (of(2) * (256 - fu) + of(3) * fu) * fv) >> 16;
+          auto of = [&](int k) { return int(s[k] >> (16 - 8 * i) & 255); };
+          out[i] = ((of(0) * (256 - fu) + of(1) * fu) * (256 - fv) + (of(2) * (256 - fu) + of(3) * fu) * fv) >> 16;
+        }
+        return s[(fv >= 128) * 2 + (fu >= 128)];
+      };
+      int light[3] = {128, 128, 128};
+      if (t.light) {
+        auto place = [&](int c, int off) { return int32_t(uint32_t((c << 4 >> (t.light & 15)) + off) << 11) >> 11; };      // 21 bits
+        const bool chosen = lamp.light >= 0;
+        between(lamp, chosen, t.light & ~63u, 0, place(u, t.lu), place(v, t.lv), light);
+        if (!chosen) { lamp.light = 0; n.lights++; }
+        if (cfg.bands) {                          // the brightest of the three moves to the middle of its step, the others along with it
+          const int top = std::max({light[0], light[1], light[2]}), by = (top >> cfg.bands << cfg.bands | 1 << (cfg.bands - 1)) - top;
+          for (int& l : light) l = std::min(255, std::max(0, l + by));
         }
       }
-      if (kept < 0) {
-        n.colors++;
-        kept = 0;
+      auto size_here = [&] {
         int shrink = even_shrink;
         if (t.perspective) {
           const int here = steps + 3 * 16 * 8 - 3 * golden_log(zs);
-          shrink = std::min(8 - smaller, std::min(8, (here < 0 ? 0 : here / 16) + (rate == 4 ? 2 : rate == 2 ? 1 : 0)));
+          shrink = std::min(8, here < 0 ? 0 : here / 16);
         }
+        return std::min(8 - smaller, shrink + rate + std::min(flatten, tile.coarse));
+      };
+      if (cfg.smooth && count) {
+        if (own.level < 0) { own.level = size_here(); n.colors++; }
+        int wash[3];
+        const uint32_t near = between(own, own.color >= 0, t.texture ? t.texture & ~63u : Textures::address, own.level + smaller,
+                                      (u << 4 >> own.level) - 128, (v << 4 >> own.level) - 128, wash);
+        own.color = 0;
+        kept = t.holes && !(near >> 31) ? 1 << 24 : t.glow && !(near >> 24 & 1) ? 1 << 25 : 0;
+        for (int i = 0; i < 3; i++) kept |= std::min(255, (kept >> 25 ? 128 : mix(t.c[0][i], t.c[1][i], t.c[2][i])) * wash[i] >> 7) << (8 * i);
+      } else if (kept < 0) {
+        n.colors++;
+        kept = 0;
+        const int shrink = size_here();
         const int side = 1024 >> (shrink + smaller), tx = (u / 16 % 1024 >> shrink) % side, ty = (v / 16 % 1024 >> shrink) % side;
         uint32_t texel[4] = {};
         for (int q = 0; q < count; q++) texel[q] = t.texture ? own_texel(t.texture, shrink + smaller, tx, ty) : art->size[q][shrink][ty * side + tx];
@@ -139,6 +174,7 @@ class Golden {
           }
           kept |= c << (8 * i);
         }
+        own.color = kept;
       }
       if (kept >> 24 & 1) continue;
       Layer it{z, cov, {uint8_t(kept), uint8_t(kept >> 8), uint8_t(kept >> 16)}};

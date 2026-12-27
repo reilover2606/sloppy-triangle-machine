@@ -18,6 +18,7 @@ module sloppy_machine #(
   input      [6:0]   budget,         // pixels, 4 fraction bits: 16 is one pixel
   input              use_lod, use_coarse, use_soft, use_coarse_light,
   input      [7:0]   shade_clocks,   // clocks one color takes, at least 1
+  input      [53:0]  style,          // see pixel_pipe
   // triangle budget: ask before sending an object (answers 4 clocks later)
   input      [15:0]  obj_err0, obj_err1, obj_err2,
   input      [15:0]  obj_focal_scale,
@@ -66,7 +67,7 @@ module sloppy_machine #(
   reg [1:0] rate_log, light_log;
   always @(posedge clk) begin
     soft_on  <= use_soft && budget != 0;
-    rate_log <= !use_coarse ? 2'd0 : budget >= 7'd48 ? 2'd2 : budget >= 7'd16 ? 2'd1 : 2'd0;
+    rate_log <= !use_coarse ? 2'd0 : budget >= 7'd96 ? 2'd3 : budget >= 7'd48 ? 2'd2 : budget >= 7'd16 ? 2'd1 : 2'd0;
     light_log <= !use_coarse_light ? 2'd0 : budget >= 7'd96 ? 2'd3 : budget >= 7'd48 ? 2'd2 : budget >= 7'd16 ? 2'd1 : 2'd0;
   end
 
@@ -88,7 +89,7 @@ module sloppy_machine #(
     .x_first(x_first), .x_last(x_last), .y_first(y_first), .y_last(y_last),
     .in_valid(tri_valid && state == S_DRAW), .in_ready(setup_ready),
     .in_x(tri_x), .in_y(tri_y), .in_z(tri_z), .in_rgb(tri_rgb),
-    .in_u(tri_u), .in_v(tri_v), .in_tex(tri_tex), .in_light(tri_light), .rate_log(rate_log),
+    .in_u(tri_u), .in_v(tri_v), .in_tex(tri_tex), .in_light(tri_light),
     .out_valid(setup_valid), .out_ready(!q_full), .out_data(setup_data), .idle(setup_idle));
   // the walker first looks at a triangle a clock after it sees there is one
   sync_fifo #(.DW(BW), .LOG(2), .ROOM(1), .LATE(1)) queue (
@@ -127,7 +128,7 @@ module sloppy_machine #(
   wire [39:0] solid_q, p_solid_d;
   wire [K*48-1:0] layers_q, p_layers_d;
   pixel_pipe #(.EW(EW), .DW(DW), .AW(AW), .WIDTH(WIDTH), .K(K), .MEM(MEM), .TEXTURE(TEXTURE)) pipe (
-    .clk(clk), .reset(reset), .soft_on(soft_on), .coarse_log(rate_log), .light_log(light_log), .shade_clocks(shade_clocks),
+    .clk(clk), .reset(reset), .soft_on(soft_on), .coarse_log(rate_log), .light_log(light_log), .style(style), .shade_clocks(shade_clocks),
     .dex(dex), .dey(dey), .area(area), .recip(recip), .band(band), .rband(rband), .z(z), .rgb(rgb),
     .u(tex_u), .v_tex(tex_v), .level(level), .lod(lod), .tex(tex), .light(light),
     .tex_base(tex_base), .tex_count_log(tex_count_log),

@@ -18,7 +18,7 @@ module timing_control (input clk, pclk, reset, din, output reg dout, output reg 
   control #(.WIDTH(1008), .HEIGHT(672), .TEXTURE(1)) registers (
     .clk(clk), .reset(rst), .awvalid(awv), .awready(out[0]), .awaddr(awa), .wvalid(wv), .wready(out[1]), .wdata(wd), .wstrb(ws),
     .bvalid(out[2]), .bready(br), .arvalid(arv), .arready(out[3]), .araddr(ara), .rvalid(out[4]), .rready(rr), .rdata(out[36:5]),
-    .irq(out[37]), .machine_reset(out[38]), .budget(out[45:39]), .use_lod(out[46]), .use_coarse(out[47]), .use_soft(out[48]), .use_coarse_light(out[339]),
+    .irq(out[37]), .machine_reset(out[38]), .budget(out[45:39]), .use_lod(out[46]), .use_coarse(out[47]), .use_soft(out[48]), .use_coarse_light(out[339]), .style(out[393:340]),
     .shade_clocks(out[56:49]), .sort_base(out[88:57]), .picture_base(out[120:89]), .tex_base(out[152:121]), .tex_count_log(out[154:153]),
     .obj_err0(out[170:155]), .obj_err1(out[186:171]), .obj_err2(out[202:187]), .obj_focal_scale(out[218:203]), .obj_distance(out[238:219]),
     .obj_level(lv), .draw_valid(out[239]), .draw_ready(dr), .draw_addr(out[271:240]), .draw_count(out[295:272]), .end_frame(out[296]),
@@ -29,6 +29,6 @@ module timing_control (input clk, pclk, reset, din, output reg dout, output reg 
     .clk(clk), .reset(rst), .on(on), .base(sb), .background(bg), .shown(shown), .between(bt), .missed(missed),
     .arvalid(out[297]), .arready(var), .araddr(out[329:298]), .arlen(out[337:330]), .rvalid(vrv), .rready(out[338]), .rdata(vd),
     .pclk(pclk), .preset(prst), .vid_de(de), .vid_hsync(hs), .vid_vsync(vs), .vid_rgb(rgb));
-  assign out[OUT-1:340] = 0;
+  assign out[OUT-1:394] = 0;
   always @(posedge pclk) begin prst <= reset; pout <= ^{de, hs, vs, rgb}; end
 endmodule

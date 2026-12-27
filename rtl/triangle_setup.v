@@ -23,7 +23,6 @@ module triangle_setup #(
   input      [47:0]  in_u, in_v,    // {c, b, a}, texels, 4 fraction bits
   input      [39:0]  in_tex,        // see texture_unit
   input      [67:0]  in_light,      // see light_unit
-  input      [1:0]   rate_log,      // coarser colors read smaller textures
   output             out_valid,
   input              out_ready,
   output     [BW-1:0] out_data,
@@ -134,7 +133,7 @@ module triangle_setup #(
     apart = $signed({1'b0, a}) - $signed({1'b0, b});
   endfunction
   wire [47:0] z = corners[119:72], u = corners[167:120], v = corners[215:168];
-  wire        perspective = corners[248], fine = corners[250];
+  wire        perspective = corners[248];
   reg  [5:0]  step;                          // clocks since this triangle came in
   reg  [47:0] left_z, left_u, left_v;        // corners still to multiply, next one lowest
   reg  [15:0] times_a, times_b;
@@ -163,8 +162,8 @@ module triangle_setup #(
   log_steps #(.N(36)) logarithm (.clk(clk), .value(measured), .log(log));
   wire       [11:0] part = {3'd0, log[8:3], perspective ? log[2:0] : 3'd0};
   reg signed [11:0] lod;
-  reg        [3:0]  level;                   // without perspective
-  wire       [5:0]  wanted = (lod < 0 ? 6'd0 : lod[9:4]) + {4'd0, fine ? 2'd0 : rate_log};
+  reg        [3:0]  level;                   // without perspective, a color for every pixel
+  wire       [5:0]  wanted = lod < 0 ? 6'd0 : lod[9:4];
   always @(posedge clk) begin
     ub <= apart(u[31:16], u[15:0]); uc <= apart(u[47:32], u[15:0]);
     vb <= apart(v[31:16], v[15:0]); vc <= apart(v[47:32], v[15:0]);

@@ -96,6 +96,9 @@ int main(int argc, char** argv) {
     else if (a == "budget") config.budget = std::min(127, number()); else if (a == "soft") config.soft = true;
     else if (a == "colors") config.coarse = true; else if (a == "light") config.coarse_light = true;
     else if (a == "sharp") card_sharp = 1;
+    else if (a == "smooth") config.smooth = true; else if (a == "flatten") config.flatten = std::min(3, number());
+    else if (a == "bands") config.bands = std::min(7, number());
+    else if (a == "far") for (int& f : config.far) f = std::min(65535, number());
     else die("don't know what " + a + " means");
   }
   std::string commands; std::vector<std::pair<int, std::string>> later;

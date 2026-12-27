@@ -28,6 +28,7 @@ module tiled_machine #(
   // settings: see sloppy_machine
   input      [6:0]   budget,
   input              use_lod, use_coarse, use_soft, use_coarse_light,
+  input      [53:0]  style,
   input      [7:0]   shade_clocks,
   input      [15:0]  obj_err0, obj_err1, obj_err2,
   input      [15:0]  obj_focal_scale,
@@ -180,7 +181,7 @@ module tiled_machine #(
   wire [31:0] m_tiles, m_ztests, m_colors, m_solid, m_layers, m_merged, m_misses;
   assign q_take = q_tri ? m_tri_ready : m_ready;
   sloppy_machine #(.WIDTH(64), .HEIGHT(64), .K(K), .TEXTURE(TEXTURE)) machine (
-    .clk(clk), .reset(reset), .budget(budget), .use_lod(use_lod), .use_coarse(use_coarse), .use_soft(use_soft), .use_coarse_light(use_coarse_light),
+    .clk(clk), .reset(reset), .budget(budget), .use_lod(use_lod), .use_coarse(use_coarse), .use_soft(use_soft), .use_coarse_light(use_coarse_light), .style(style),
     .shade_clocks(shade_clocks), .obj_err0(obj_err0), .obj_err1(obj_err1), .obj_err2(obj_err2),
     .obj_focal_scale(obj_focal_scale), .obj_distance(obj_distance), .obj_level(obj_level),
     .x_first({col, 6'd0}), .x_last(x_far > XLAST[9:0] ? XLAST[9:0] : x_far),

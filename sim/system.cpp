@@ -132,6 +132,7 @@ static const uint32_t REC = TEXTURE ? 64 : 32, PICTURES[2] = {0x100000, 0x500000
                       LISTS = ART + (TEXTURE ? Textures::BYTES : 0);
 static void power_on(size_t lists, Speed s, const Textures* art) {
   ram = new Memory<DrawPort>(LISTS + lists, s); screen_ram = new Memory<ScreenPort>(*ram, s);
+  Textures::address = ART;
   if (art) art->write(ram->at(ART));
   d = new Vsloppy_system; d->aresetn = 0; d->m_axi_rresp = d->m_axi_bresp = d->v_axi_rresp = 0; d->aclk = d->pclk = 0;
   d->s_axi_awvalid = d->s_axi_wvalid = d->s_axi_bready = d->s_axi_arvalid = d->s_axi_rready = 0;
@@ -169,6 +170,8 @@ static Tri get(uint32_t a) {                       // and back, for triangles th
 static void configure(const Config& c) {
   sloppy_settings(dev, c.budget, (c.lod ? SLOPPY_FEWER_TRIANGLES : 0) | (c.coarse ? SLOPPY_COARSER_COLORS : 0) | (c.coarse_light ? SLOPPY_COARSER_LIGHT : 0) |
                    (c.soft ? SLOPPY_SOFT_EDGES : 0), c.shade_clocks);
+  sloppy_style(dev, c.smooth, uint32_t(c.flatten), uint32_t(c.bands));
+  sloppy_distance(dev, uint32_t(c.far[0]), uint32_t(c.far[1]), uint32_t(c.far[2]));
 }
 static void check(uint32_t base, const Golden& g, const std::string& name) {
   const auto b = g.finish(); const uint32_t stride = sloppy_picture_stride(dev);
@@ -223,6 +226,7 @@ static int run_random(int frames, unsigned seed) {
     screen_ram->speed = {"", R(0, 5) ? R(1, 60) : late, R(0, 10), R(0, 3) ? 1 : R(2, 8)};     // sometimes the answers come just before the next frame's picture screen_ram->chaos = R(0, 1);
     Config c; static const int budgets[] = {0, 4, 16, 17, 48, 64, 127};
     c.budget = budgets[R(0, 6)]; c.lod = R(0, 1); c.coarse = R(0, 1); c.soft = R(0, 1); c.shade_clocks = R(0, 3) ? 1 : R(2, 9); c.coarse_light = R(0, 1);
+    random_style(c, R);
     if (TEXTURE) {
       c.textures = 1 << R(0, 2);
       if (f % 4 == 3) { art = sets[f / 4 % 2 ^ 1]; art->write(ram->at(ART)); }
@@ -248,7 +252,7 @@ static int run_random(int frames, unsigned seed) {
         put(at + REC * i, t); g.draw(t, c);
       }
       sloppy_draw(dev, at, count); at += REC * count; left -= count;
-      if (!R(0, 5)) { Config other = c; other.budget ^= 64; other.coarse ^= 1; configure(other); configure(c); configure(other); }   // must wait for the next frame
+      if (!R(0, 5)) { Config other = c; other.budget ^= 64; other.coarse ^= 1; other.smooth ^= 1; other.far[1] ^= 999; configure(other); configure(c); configure(other); }   // must wait for the next frame
     }
     if (sloppy_status(dev) & SLOPPY_REFUSED) die(name + ": a write was refused");
     if (by_irq && d->irq) die(name + ": interrupt too soon");

@@ -19,7 +19,7 @@ module timing_top #(parameter WIDTH = 64, parameter HEIGHT = 48, parameter K = 2
   end
   sloppy_machine #(.WIDTH(WIDTH), .HEIGHT(HEIGHT), .K(K), .TEXTURE(TEXTURE)) machine (
     .clk(clk), .reset(rst),
-    .budget(in[6:0]), .use_lod(in[7]), .use_coarse(in[8]), .use_soft(in[9]), .use_coarse_light(1'b0), .shade_clocks(in[17:10]),
+    .budget(in[6:0]), .use_lod(in[7]), .use_coarse(in[8]), .use_soft(in[9]), .use_coarse_light(1'b0), .style({48'hffffffffffff, 6'd0}), .shade_clocks(in[17:10]),
     .obj_err0(in[33:18]), .obj_err1(in[49:34]), .obj_err2(in[65:50]), .obj_focal_scale(in[81:66]),
     .obj_distance(in[101:82]), .obj_level(out[1:0]),
     .tri_valid(in[102]), .tri_ready(out[2]), .tri_x(in[150:103]), .tri_y(in[198:151]), .tri_z(in[246:199]),

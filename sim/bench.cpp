@@ -21,7 +21,7 @@ static Vsloppy_machine* m;
 static void tick() { m->clk = 0; m->eval(); m->clk = 1; m->eval(); m->clk = 0; m->eval(); }
 
 static void settle(const Config& c) {
-  m->budget = c.budget; m->use_lod = c.lod; m->use_coarse = c.coarse; m->use_soft = c.soft; m->use_coarse_light = 0;
+  m->budget = c.budget; m->use_lod = c.lod; m->use_coarse = c.coarse; m->use_soft = c.soft; m->use_coarse_light = 0; m->style = style_bits(c);
   m->shade_clocks = c.shade_clocks; m->eval();
 }
 static void wait_ready() {
@@ -100,7 +100,7 @@ static int run_random(int frames, unsigned seed) {
     Config c;
     static const int budgets[] = {0, 4, 8, 15, 16, 17, 32, 47, 48, 64, 127};
     c.budget = budgets[R(0, 10)]; c.coarse = R(0, 1); c.soft = R(0, 1); c.shade_clocks = R(0, 3) ? 1 : R(1, 9);
-    settle(c); wait_ready();
+    random_style(c, R); settle(c); wait_ready();
     Golden g(WIDTH, HEIGHT, LAYERS);
     std::vector<Tri> list;
     const int style = f % 6;

@@ -31,7 +31,8 @@ processor -> control (AXI4-Lite registers, interrupt) -> tiled_machine <-> memor
 | `tiled_machine.v` | The machine with outside memory, behind one 128-bit AXI4 port |
 | `list_reader.v`, `sorter.v`, `square_reader.v`, `pixel_writer.v` | Its stages |
 | `texture_unit.v` | Reads textures through a 32 KB cache, multiplies them into the colors |
-| `light_unit.v` | Blends light from a light map, apart from the texture, for single pixels or whole blocks |
+| `light_unit.v` | Works out the light on each pixel from a light map, apart from the texture |
+| `cell_pick.v`, `cell_blend.v` | Find the four texels around a pixel and blend them, for light and smooth textures |
 | `perspective_divide.v`, `log_steps.v` | Correct a texture for distance, and pick its size, pixel by pixel |
 | `ask_share.v`, `read_share.v` | Let light, textures and triangles share the memory port |
 | `record_reader.v`, `burst_writer.v` | The reading and writing halves of the memory port |
@@ -349,6 +350,31 @@ make quake QUAKE_RUN='frames 2 skip 30 colors light sharp budget 64'        # sl
 ```
 
 `build/quake/bench` lists its other options, and can run any of Quake's commands at set moments.
+
+### Styles
+
+What sloppiness looks like can be chosen, with `sloppy_style` and `sloppy_distance` in
+[`software/sloppy.h`](software/sloppy.h). They change the picture, not the budget:
+
+- **Smooth textures.** Every pixel blends the four texels around it. With coarser colors, a block shares the
+  choice of the four instead of one color, so sloppiness turns into softness instead of squares.
+- **Sloppier with distance.** Three depths decide from where on blocks may be 2x2, 4x4 and 8x8.
+- **Flatten** reads textures up to three sizes smaller, which leaves broad areas of color.
+- **Bands** make light fall in steps, like in a comic. The steps are in brightness, so the color stays.
+
+Three moments of the same walk, one pixel per clock, every pixel checked:
+
+| Style | Options for `build/quake/bench` | Average | Worst |
+| --- | --- | --- | --- |
+| Square texels, exact | | 19.7 ms | 20.9 ms |
+| Square texels, coarser | `colors light sharp` | 19.6 ms | 20.8 ms |
+| Smooth textures, exact | `smooth` | 25.4 ms | 26.5 ms |
+| Sloppier with distance | `smooth colors light budget 100 far 700 400 200` | 21.3 ms | 22.3 ms |
+| Painted, light in steps | `smooth colors light flatten 1 bands 6 sharp` | 19.9 ms | 21.1 ms |
+| Watercolor, soft edges | `smooth colors light flatten 1 soft sharp` | 22.9 ms | 24.5 ms |
+
+**Here sloppiness does save time**: smooth textures cost 29% when exact, and next to nothing when blocks share.
+An exact pixel often needs four new texels, one per clock. A block needs them once.
 
 ## In Vortex
 

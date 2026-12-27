@@ -28,6 +28,15 @@ template <class R> void random_texture(Tri& t, R pick, uint32_t art) {
   }
   if (pick(0, 3) == 0) for (int& z : t.z) z = z >> 8 | 1;                     // far away
 }
+// distance limits, light steps and the rest, some of the time
+template <class R> void random_style(Config& c, R pick) {
+  if (pick(0, 1)) { for (int& f : c.far) f = pick(0, 65535); if (pick(0, 1)) std::sort(c.far, c.far + 3, [](int a, int b) { return a > b; }); }
+  if (!TEXTURE) return;
+  c.smooth = pick(0, 1); c.flatten = pick(0, 1) ? pick(0, 3) : 0; c.bands = pick(0, 1) ? pick(0, 7) : 0;
+}
+inline uint64_t style_bits(const Config& c) {
+  return uint64_t(c.smooth) | uint64_t(c.flatten) << 1 | uint64_t(c.bands) << 3 | uint64_t(c.far[0]) << 6 | uint64_t(c.far[1]) << 22 | uint64_t(c.far[2]) << 38;
+}
 struct Object { std::vector<int> err; int scale, dist; std::vector<std::vector<float>> level; };
 inline Tri quantize(const float* v, int up) {
   Tri t;
