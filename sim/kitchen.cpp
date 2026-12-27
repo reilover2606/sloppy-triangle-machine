@@ -58,9 +58,9 @@ class Bench {
     for (size_t i = 0; i < work.size(); i++) first[i + 1] = first[i] + int64_t(work[i].jobs.size());
     const int64_t all = first[work.size()];
     std::vector<int> material_of(work.size());
-    size_t prepared = 0, ready = 0, now = 0;               // triangles whose loads are planned, are done, and the one whose pixels go in
+    size_t prepared = 0, loaded = 0, ready = 0, now = 0;               // triangles whose loads are planned, are done, and the one whose pixels go in
     std::vector<size_t> ends;                              // how many loads each needs done
-    int64_t came = 0; size_t in_job = 0; int silent = 0;
+    int64_t came = 0; size_t in_job = 0; int silent = 0, pause = 0;
     int last_tile = -1; bool offered = false;
     while (came < all) {
       // plan the next triangle's corners, and its material if it isn't there
@@ -101,7 +101,9 @@ class Bench {
       m.load_valid = load_next < loads.size() && !(chaos && rng() % 4 == 0);
       if (m.load_valid) { const Load& l = loads[load_next]; m.load_kind = l.kind; m.load_at = l.at; for (int k = 0; k < 18; k++) m.load[k] = l.v[k]; m.load[17] &= (1u << 23) - 1; }
       while (now < ready && in_job == work[now].jobs.size()) { now++; in_job = 0; last_tile = -1; }
-      if (!offered) offered = now < ready && !(chaos && rng() % 5 == 0);
+      if (chaos && !offered && rng() % 1500 == 0) pause = 1500;             // long enough for everything inside to finish
+      if (pause) pause--;
+      if (!offered) offered = !pause && now < ready && !(chaos && rng() % 5 == 0);
       m.in_valid = offered;
       if (offered) {
         const Golden::Job& j = work[now].jobs[in_job];
@@ -113,7 +115,8 @@ class Bench {
       ram.chaos = chaos;
       ram.before(&port);
       if (!ram.problem.empty()) return ram.problem;
-      if (m.load_valid && m.load_ready) { load_next++; if (load_next == loads.size()) ready = prepared; }
+      ready = loaded;                                          // a clock later
+      if (m.load_valid && m.load_ready) { load_next++; if (load_next == loads.size()) loaded = prepared; }
       if (offered && m.in_ready) { last_tile = work[now].jobs[in_job].tile; in_job++; offered = false; }
       if (m.out_valid && m.out_ready) {
         size_t w = size_t(std::upper_bound(first.begin(), first.end(), came) - first.begin()) - 1;

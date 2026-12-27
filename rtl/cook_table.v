@@ -11,7 +11,7 @@ module cook_table (
   // five tables of 64: 1/x, 1/root of x, 1/root of 2x, log, 2^x
   reg  [29:0] mem [0:511];             // {there, how far to the next}
   reg  [63:0] here, next, v, b;
-  integer     f, i, k;
+  integer     f, i, k, h;
   initial begin
     here = 64'd0; next = 64'd0; v = 64'd0; b = 64'd0;
     for (i = 0; i < 512; i = i + 1) mem[i] = 30'd0;
@@ -54,15 +54,17 @@ module cook_table (
   reg  [16:0] size2;
   always @* begin
     top = 5'd0;
-    for (k = 0; k < 17; k = k + 1) if (size1[k]) top = k[4:0];
+    for (h = 0; h < 17; h = h + 1) if (size1[h]) top = h[4:0];
   end
   // 3: what's after that bit
   wire [33:0] shifted = {17'd0, size2} << (5'd17 - top2);
   reg  [16:0] rest3;
+  wire [16:0] rest2 = kind2 == 2'd3 ? {raw2[11:0], 5'd0} : shifted[16:0];
+  wire [2:0]  table2 = kind2 == 2'd0 ? 3'd0 : kind2 == 2'd1 ? (top2[0] ? 3'd2 : 3'd1) : kind2 == 2'd2 ? 3'd3 : 3'd4;
   reg  [2:0]  table3;
   reg  signed [5:0] by3, by4, by5;                      // how far to shift what's found to the right
   reg  signed [17:0] base3, base4, base5;
-  reg  [29:0] entry4;
+  reg  [29:0] entry3, entry4;                           // read a clock early, so that it's there in time for the product
   reg  [10:0] part4;
   reg         less4, less5;
   reg  [22:0] far5;
@@ -80,12 +82,11 @@ module cook_table (
     size1 <= x[17] && kind != 2'd3 ? flipped[16:0] : x[16:0]; raw1 <= x; kind1 <= kind; minus1 <= kind == 2'd0 && x[17];
     none1 <= kind != 2'd3 && (x == 18'd0 || (kind != 2'd0 && x[17]));
     top2 <= top; size2 <= size1; raw2 <= raw1; kind2 <= kind1; minus2 <= minus1; none2 <= none1;
-    rest3 <= kind2 == 2'd3 ? {raw2[11:0], 5'd0} : shifted[16:0];
-    table3 <= kind2 == 2'd0 ? 3'd0 : kind2 == 2'd1 ? (top2[0] ? 3'd2 : 3'd1) : kind2 == 2'd2 ? 3'd3 : 3'd4;
+    rest3 <= rest2; table3 <= table2; entry3 <= mem[{table2, rest2[16:11]}];
     by3 <= kind2 == 2'd0 ? $signed({1'b0, top2}) - 6'sd7 : kind2 == 2'd1 ? $signed({2'd0, top2[4:1]}) - 6'sd1 : kind2 == 2'd2 ? 6'sd5
          : raw2[17:16] == 2'b10 ? 6'sd31 : 6'sd4 - $signed(raw2[17:12]);
     base3 <= {{1'b0, top2} - 6'd12, 12'd0}; kind3 <= kind2; minus3 <= minus2; none3 <= none2;
-    entry4 <= mem[{table3, rest3[16:11]}]; part4 <= rest3[10:0]; less4 <= table3 < 3'd3; by4 <= by3; base4 <= base3; kind4 <= kind3; minus4 <= minus3; none4 <= none3;
+    entry4 <= entry3; part4 <= rest3[10:0]; less4 <= table3 < 3'd3; by4 <= by3; base4 <= base3; kind4 <= kind3; minus4 <= minus3; none4 <= none3;
     far5 <= {11'd0, entry4[11:0]} * {12'd0, part4}; at5 <= entry4[29:12]; less5 <= less4; by5 <= by4; base5 <= base4; kind5 <= kind4; minus5 <= minus4; none5 <= none4;
     found6 <= found5; by6 <= by5; base6 <= base5; kind6 <= kind5; minus6 <= minus5; none6 <= none5;
     y <= none6 ? (kind6 == 2'd2 ? -18'sd131071 : 18'sd131071) : kind6 == 2'd2 ? base6 + whole : minus6 ? -whole : whole;

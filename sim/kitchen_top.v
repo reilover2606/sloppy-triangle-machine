@@ -11,7 +11,7 @@ module kitchen_top #(parameter COOKS_LOG = 3, parameter LINES_LOG = 8, parameter
   wire [31:0]  addr;
   wire [127:0] rdata;
   kitchen #(.COOKS_LOG(COOKS_LOG), .LINES_LOG(LINES_LOG)) dut (
-    .clk(clk), .reset(reset), .load_valid(load_valid), .load_ready(load_ready), .load_kind(load_kind), .load_at(load_at), .load(load),
+    .clk(clk), .reset(reset), .load_in_valid(load_valid), .load_ready(load_ready), .load_in_kind(load_kind), .load_in_at(load_at), .load_in(load),
     .in_valid(in_valid), .in_ready(in_ready), .in_new(in_new), .in_block(in_block), .in_triangle(in_triangle), .in_material(in_material), .in_a(in_a), .in_b(in_b), .in_pa(in_pa), .in_pb(in_pb),
     .in_uv(in_uv), .in_smaller(in_smaller), .in_level(in_level), .in_block_level(in_block_level), .in_glows(in_glows), .in_wide(in_wide), .in_x(in_x), .in_y(in_y), .in_z(in_z),
     .out_valid(out_valid), .out_ready(out_ready), .out(out), .ev_steps(ev_steps), .ev_look(ev_look), .ev_miss(ev_miss), .ev_wait(ev_wait),

@@ -52,16 +52,15 @@ module cook_entrance #(parameter CL = 3, parameter PW = 160) (
   reg  [PW-1:0] q;
   reg  [566:0] q_corners;
   reg  [35:0]  q_recipe;
-  reg  [7:0]   q_done;                       // what it already has
+  reg  [7:0]   self_left;                    // what it still needs
   wire         self_goes = q_valid && !load_put && !block_goes;
-  wire [7:0]   self_left = q_recipe[34:27] & ~q_done;
   wire [7:0]   self_others = self_left & (self_left - 8'd1);     // without the one that goes now
   wire         leave = self_goes && self_others == 8'd0;
   wire         q_ready = !q_valid || leave;
   assign       l_pop = !l_empty && q_ready;
   always @(posedge clk) begin
     if (l_pop) begin q <= l; q_at <= l_at; {q_child, q_parent, q_number} <= l_first; q_corners <= corners; q_recipe <= recipe; end
-    q_done <= l_pop ? 8'd0 : self_goes ? q_recipe[34:27] & ~self_others : q_done;
+    self_left <= l_pop ? recipe[34:27] : self_goes ? self_others : self_left;
     on_way <= reset ? 3'd0 : on_way + {2'd0, pick} - {2'd0, l_pop};
     if (reset) q_valid <= 1'b0; else if (q_ready) q_valid <= !l_empty;
   end
@@ -117,7 +116,8 @@ module cook_entrance #(parameter CL = 3, parameter PW = 160) (
     wire [9:0]  c [0:2];
     for (m = 0; m < 3; m = m + 1) begin : g_corner
       wire [7:0] shade = g == 3 ? {3'd0, n_corners[480+29*m+24 +: 5]} : n_corners[480+29*m+8*(g%3) +: 8];
-      assign c[m] = which[2] ? n_corners[160*m+40*which[1:0]+10*g +: 10] : {2'd0, shade};
+      wire [9:0] of0 = n_corners[160*m+10*g +: 10], of1 = n_corners[160*m+40+10*g +: 10], of2 = n_corners[160*m+80+10*g +: 10], of3 = n_corners[160*m+120+10*g +: 10];
+      assign c[m] = !which[2] ? {2'd0, shade} : which[1] ? (which[0] ? of3 : of2) : (which[0] ? of1 : of0);
     end
     reg  signed [9:0]  a1, b1, c1, c2, c3, c4;
     reg  signed [10:0] da2, db2;

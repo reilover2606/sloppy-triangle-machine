@@ -52,10 +52,15 @@ module cook (
   integer i;
 
   // ------------------------------------------------------------------ threads
-  reg  [31:0] busy, ready, waits, open, finished, gone, is_block, fresh;
+  reg  [31:0] busy, ready, waits, open, finished, gone, is_block, fresh, parked;     // parked: waits for all its texels
   reg  [4:0]  parent_of [0:31];
-  reg  [8:0]  children [0:31];               // pixels that still need it
-  wire [31:0] over;                          // blocks that nobody needs any more
+  // Two counts whose difference is what's still inside. A thread that's free has none, so they never need to go back to 0
+  reg  [8:0]  came [0:31], went [0:31];      // pixels of a block
+  reg  [2:0]  sent [0:31], back_of [0:31];   // textures
+  reg  [4:0]  round;                         // one thread after the other: does anybody still need that block?
+  reg         clearing;
+  wire [8:0]  came_now = came[another_parent] + 9'd1;
+  wire [8:0]  went_now;
   wire        end_pixel, leave, leave_child;
   wire [4:0]  leave_thread, leave_parent;
 
@@ -71,15 +76,17 @@ module cook (
   always @(posedge clk) begin
     free_count <= count; room_for_block <= blocks < 6'd22;
     if (reset) begin free <= 1'b0; free_thread <= 5'd0; end
+    else if (clearing) free <= 1'b0;
     else if (take || !free) begin free <= others != 32'd0; free_thread <= other; end
   end
 
   // pick: the next one after the last that can go on
   reg         v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15, v16, v17;
   reg  [4:0]  who0;
-  wire [31:0] later = ready & ~((32'd2 << who0) - 32'd1);
+  reg  [31:0] later;
   reg  [4:0]  pick_any, pick_later;
   always @* begin
+    for (i = 0; i < 32; i = i + 1) later[i] = ready[i] && who0 < i[4:0];
     pick_any = 5'd0; pick_later = 5'd0;
     for (i = 31; i >= 0; i = i - 1) begin if (ready[i]) pick_any = i[4:0]; if (later[i]) pick_later = i[4:0]; end
   end
@@ -92,7 +99,7 @@ module cook (
   reg  [23:0] info1;
   reg  [8:0]  pc1;
   reg  [4:0]  who1;
-  reg  [63:0] steps [0:511];
+  (* no_rw_check *) reg [63:0] steps [0:511];          // never read where it's being written
   reg  [63:0] step2, step3;
   wire [8:0]  who_parent3;                   // {parent, material}
   wire [4:0]  who3;
@@ -126,7 +133,7 @@ module cook (
     for (g = 0; g < 3; g = g + 1) begin : g_source
       wire [13:0] from = step3[18+14*g +: 14];
       reg  [71:0] regs [0:511];
-      reg  [71:0] puts [0:511];
+      (* no_rw_check *) reg [71:0] puts [0:511];
       reg  [8:0]  reg_at, put_from;
       reg  [71:0] reg5, reg6, put5, put6;
       wire [9:0]  how6;                      // {from the inputs, minus, picks}
@@ -146,7 +153,12 @@ module cook (
         reg5 <= regs[reg_at]; put5 <= puts[put_from]; reg6 <= reg5; put6 <= put5;
         minus7 <= how6[8];
         for (i = 0; i < 4; i = i + 1) begin
-          some[18*i +: 18] <= all[18*how6[2*i +: 2] +: 18];
+          case (how6[2*i +: 2])
+            2'd0: some[18*i +: 18] <= all[17:0];
+            2'd1: some[18*i +: 18] <= all[35:18];
+            2'd2: some[18*i +: 18] <= all[53:36];
+            default: some[18*i +: 18] <= all[71:54];
+          endcase
           signs[18*i +: 18] <= minus7 ? 18'd0 - some[18*i +: 18] : some[18*i +: 18];
         end
       end
@@ -156,13 +168,16 @@ module cook (
   // ------------------------------------------------------------ what it does
   // texels on their way back wait for a clock in which no other result is written. A texture's own step has none, so there is one for each
   wire        t_empty;
-  wire [58:0] t_head;
-  wire        late = !t_empty && !writes15;
+  wire [58:0] t_first;
+  reg         t_valid;
+  reg  [58:0] t_head;                        // {thread, image, four numbers}
+  wire        late = t_valid && !writes15;
+  wire        t_next = !t_valid || late;
+  always @(posedge clk) begin if (t_next) t_head <= t_first; t_valid <= !reset && (!t_next || !t_empty); end
   reg  [10:0] places [0:127];                // where the texel of each of a thread's images goes: {scale, sat, target, mask}
   wire [10:0] place = places[t_head[58:52]];
   wire [4:0]  late_who = t_head[58:54];
-  reg  [2:0]  texels_out [0:31];             // on their way
-  reg  [31:0] parked;                        // waits for all of them
+  wire [2:0]  back_now = back_of[late_who] + 3'd1;
   wire        less10;
   reg         dies11, dies12;
   cook_math math (
@@ -170,7 +185,7 @@ module cook (
     .late(late), .late_value({5'd0, t_head[51:39], 5'd0, t_head[38:26], 5'd0, t_head[25:13], 5'd0, t_head[12:0]}), .late_scale(place[10:9]), .late_sat(place[8]),
     .result(result17));
   sync_fifo #(.DW(59), .LOG(7)) texels (
-    .clk(clk), .reset(reset), .push(back_valid), .pop(late), .din({back_thread, back}), .head(t_head), .empty(t_empty), .quiet(), .nearly_full());
+    .clk(clk), .reset(reset), .push(back_valid), .pop(t_next && !t_empty), .din({back_thread, back}), .head(t_first), .empty(t_empty), .quiet(), .nearly_full());
   reg         we16;
   reg  [12:0] to16;
   always @(posedge clk) begin
@@ -197,6 +212,9 @@ module cook (
   wire        over12 = v12 && op12[28:25] != TEX && !op12[29], last12 = op12[24] || dies12;
   wire        end_block = over12 && last12 && is_block[who12];
   assign      end_pixel = over12 && last12 && !is_block[who12];
+  wire        parent_done = !start_child || finished[start_parent] || (end_block && who12 == start_parent);
+  wire        over = busy[round] && is_block[round] && finished[round] && !open[round] && came[round] == went[round];
+  wire        all_back = late && parked[late_who] && back_now == sent[late_who] && !(asks8 && op8[4:0] == late_who);
   always @(posedge clk) begin
     v0 <= !reset && ready != 32'd0; who0 <= reset ? 5'd0 : pick;
     {v17, v16, v15, v14, v13, v12, v11, v10, v9, v8, v7, v6, v5, v4, v3, v2, v1} <= reset ? 17'd0 : {v16, v15, v14, v13, v12, v11, v10, v9, v8, v7, v6, v5, v4, v3, v2, v1, v0};
@@ -211,23 +229,26 @@ module cook (
       if (ready != 32'd0 && pick == i[4:0]) ready[i] <= 1'b0;
       if (over12 && !last12 && who12 == i[4:0]) ready[i] <= 1'b1;
       if (v3 && hurry3 && who3 == i[4:0]) ready[i] <= 1'b1;
-      if (late && late_who == i[4:0] && parked[i] && texels_out[i] == 3'd1 && !(asks8 && op8[4:0] == i[4:0])) begin ready[i] <= 1'b1; parked[i] <= 1'b0; end
+      if (all_back && late_who == i[4:0]) begin ready[i] <= 1'b1; parked[i] <= 1'b0; end
       if (asks8 && !op8[29] && op8[4:0] == i[4:0]) parked[i] <= 1'b1;
-      texels_out[i] <= texels_out[i] + {2'd0, asks8 && op8[4:0] == i[4:0]} - {2'd0, late && late_who == i[4:0]};
-      if (waits[i] && finished[parent_of[i]]) begin waits[i] <= 1'b0; ready[i] <= 1'b1; end
-      if (start && start_thread == i[4:0]) begin waits[i] <= start_child; if (!start_child) ready[i] <= 1'b1; end
+      if (waits[i] && end_block && parent_of[i] == who12) begin waits[i] <= 1'b0; ready[i] <= 1'b1; end
+      if (start && start_thread == i[4:0]) begin waits[i] <= !parent_done; if (parent_done) ready[i] <= 1'b1; end
       // blocks
       if (close) open[i] <= 1'b0;
       if (end_block && who12 == i[4:0]) begin finished[i] <= 1'b1; gone[i] <= dies12; end
-      children[i] <= children[i] + {8'd0, another && another_parent == i[4:0]} - {8'd0, leave && leave_child && leave_parent == i[4:0]};
-      if (over[i] || (leave && leave_thread == i[4:0])) busy[i] <= 1'b0;
-      if (take && free_thread == i[4:0]) begin busy[i] <= 1'b1; open[i] <= take_block; finished[i] <= 1'b0; children[i] <= {8'd0, another && another_parent == i[4:0]}; end
-      if (reset) begin children[i] <= 9'd0; texels_out[i] <= 3'd0; parked[i] <= 1'b0; {busy[i], ready[i], waits[i], open[i], finished[i], fresh[i]} <= 6'd0; end
+      if ((over && round == i[4:0]) || (leave && leave_thread == i[4:0])) busy[i] <= 1'b0;
+      if (take && free_thread == i[4:0]) begin busy[i] <= 1'b1; open[i] <= take_block; finished[i] <= 1'b0; end
+      if (reset) begin parked[i] <= 1'b0; {busy[i], ready[i], waits[i], open[i], finished[i], fresh[i]} <= 6'd0; end
     end
   end
-  generate for (g = 0; g < 32; g = g + 1) begin : g_over
-    assign over[g] = busy[g] && is_block[g] && finished[g] && !open[g] && children[g] == 9'd0;
-  end endgenerate
+  assign      went_now = went[leave_parent] + 9'd1;
+  always @(posedge clk) begin
+    round <= reset ? 5'd0 : round + 5'd1; clearing <= reset || (clearing && round != 5'd31);
+    if (clearing || another) came[clearing ? round : another_parent] <= clearing ? 9'd0 : came_now;
+    if (clearing || (leave && leave_child)) went[clearing ? round : leave_parent] <= clearing ? 9'd0 : went_now;
+    if (clearing || asks8) sent[clearing ? round : op8[4:0]] <= clearing ? 3'd0 : sent[op8[4:0]] + 3'd1;
+    if (clearing || late) back_of[clearing ? round : late_who] <= clearing ? 3'd0 : back_now;
+  end
 
   // ------------------------------------------------------------------ answers
   // A pixel's color is read once its last result is written, and turned from 18 bits into the machine's

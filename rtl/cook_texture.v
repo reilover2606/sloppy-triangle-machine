@@ -133,10 +133,13 @@ module cook_texture #(
   wire        busy3 = l3 && need != 4'd0;    // one of them a clock
   wire        ask_room = owed < 5'd28;
   wire [1:0]  which = need[0] ? 2'd0 : need[1] ? 2'd1 : need[2] ? 2'd2 : 2'd3;
-  wire [29:0] missing = lines3[30*which +: 30];
+  wire [29:0] missing = which[1] ? (which[0] ? lines3[119:90] : lines3[89:60]) : (which[0] ? lines3[59:30] : lines3[29:0]);
   wire        asks_now = busy3 && ask_room;
-  reg  [3:0]  same;                          // the same block as that one
-  always @* for (k = 0; k < 4; k = k + 1) same[k] = lines3[30*k +: 30] == missing;
+  // What's compared with the missing one is compared with all four a clock before, or beside it: there'd be no time for it after
+  reg  [15:0] same_as;                       // for each of the four: which others are the same block
+  wire [3:0]  same = same_as[4*which +: 4];
+  wire [119:0] lines2 = look2[119:0];
+  always @(posedge clk) if (!still) for (k = 0; k < 16; k = k + 1) same_as[k] <= lines2[30*(k/4) +: 30] == lines2[30*(k%4) +: 30];
   wire        leaves = l3 && ((need & ~(asks_now ? same : 4'd0)) == 4'd0) && (!busy3 || ask_room);
   wire        still = l3 && !leaves;         // it stays, and so does everything behind it
   wire        go = look_at != put_at && !q_hold && !clearing && !still;
@@ -157,18 +160,26 @@ module cook_texture #(
       if (!still) begin look_at <= look_at + {5'd0, go}; {l1, l2, l3} <= {go, l1, l2}; end
     end
   end
-  wire [S-1:0] missing_place = place_of(missing);
+  reg  [4*S-1:0] places3;
+  wire [4*S-1:0] places2;
+  wire [S-1:0] missing_place = places3[S*which +: S];
+  always @(posedge clk) if (!still) places3 <= places2;
   generate for (g = 0; g < 4; g = g + 1) begin : g_tags
     reg  [30:0] tags [0:(1<<S)-1];           // {valid, line}, the same in all four
     reg  [30:0] tag2;
     reg  [S-1:0] place2;
     wire [S-1:0] place1 = place_of(lines1[30*g +: 30]);
+    reg  [3:0]  at1, at2, line2;             // the same place as each of the four after it, and the same block
+    assign      places2[S*g +: S] = place2;
+    always @* for (k = 0; k < 4; k = k + 1) begin
+      at1[k] = place1 == places3[S*k +: S]; at2[k] = place2 == places3[S*k +: S]; line2[k] = lines2[30*g +: 30] == lines3[30*k +: 30];
+    end
     always @(posedge clk) begin
       if (clearing) tags[clear_at] <= 31'd0; else if (asks_now) tags[missing_place] <= {1'b1, missing};
       if (!still) begin
-        tag2 <= asks_now && place1 == missing_place ? {1'b1, missing} : tags[place1]; place2 <= place1;
-        here3[g] <= asks_now && place2 == missing_place ? look2[30*g +: 30] == missing : tag2 == {1'b1, look2[30*g +: 30]};
-      end else if (asks_now && place2 == missing_place) tag2 <= {1'b1, missing};
+        tag2 <= asks_now && at1[which] ? {1'b1, missing} : tags[place1]; place2 <= place1;
+        here3[g] <= asks_now && at2[which] ? line2[which] : tag2 == {1'b1, look2[30*g +: 30]};
+      end else if (asks_now && at2[which]) tag2 <= {1'b1, missing};
     end
   end endgenerate
   wire        a_empty;
@@ -176,16 +187,17 @@ module cook_texture #(
   assign      ask_valid = !a_empty;
   assign      ask_addr = {a_line[29:1], 2'd0, a_line[0]};
   sync_fifo #(.DW(30), .LOG(5)) asks (
-    .clk(clk), .reset(reset), .push(asks_now), .pop(ask_valid && ask_ready), .din(missing), .head(a_line), .empty(a_empty), .quiet(), .nearly_full());
+    .clk(clk), .reset(reset), .push(asks4), .pop(ask_valid && ask_ready), .din(missing4), .head(a_line), .empty(a_empty), .quiet(), .nearly_full());
 
   // ------------------------------------------------------------ fill, and read
   // Lookups are numbered as they leave. A place is free for a new block when the last one that reads it has done so, and a lookup can read when
   // as many blocks are in place as had been asked for when it left.
   localparam QW = TW + 23 + 6 + 4*S;
-  wire [QW-1:0] q;
+  wire [QW-1:0] q_first;
+  reg  [QW-1:0] q;                           // from a memory block, so it gets a register before anything is made of it
+  reg         q_valid;
   wire        q_empty, r_empty, f_empty, f_wait;
   wire [127:0] r_data;
-  wire [4*S-1:0] places3 = {place_of(lines3[119:90]), place_of(lines3[89:60]), place_of(lines3[59:30]), place_of(lines3[29:0])};
   reg  [7:0]  leaving, reading;              // numbers of the next to leave, and to read
   reg  [5:0]  asked_for, arrived;
   reg  [1:0]  beat;
@@ -196,17 +208,29 @@ module cook_texture #(
   wire        block_done = fills_beat && beat == 2'd3;
   reg         done1;
   wire [5:0]  enough = arrived - q[4*S +: 6];
-  wire        read = !q_empty && !enough[5];
+  wire        read = q_valid && !enough[5];
+  wire        q_next = !q_valid || read;
+  always @(posedge clk) begin if (q_next) q <= q_first; q_valid <= !reset && (!q_next || !q_empty); end
   wire [5:0]  asked_next = asked_for + {5'd0, asks_now};
   // who reads each place last. Neighbours' places end differently, so there are four of these
   wire [7:0]  last_of [0:3];
-  wire [7:0]  last = last_of[missing_place[1:0]];
-  wire [7:0]  ahead = last - reading;                        // it's still inside if it's between those two
-  wire        inside_still = ahead < leaving - reading;
+  // Looked up a clock after something is asked for, and noted a clock late too: so nobody waits for the one that asked
+  reg         asks4, asks5, leaves4;
+  reg  [29:0] missing4;
+  reg  [S-1:0] place4, place5;
+  reg  [4*S-1:0] places4;
+  reg  [7:0]  leaving4, leaving5, last5;
+  wire [7:0]  ahead = last5 - reading;                       // it's still inside if it's between those two
+  wire        inside_still = ahead < leaving5 - reading;
+  always @(posedge clk) begin
+    asks4 <= !reset && asks_now; asks5 <= !reset && asks4; leaves4 <= !reset && leaves;
+    missing4 <= missing; place4 <= missing_place; place5 <= place4; places4 <= places3;
+    leaving4 <= leaving; leaving5 <= leaving4; last5 <= last_of[place4[1:0]];
+  end
   sync_fifo #(.DW(S+9), .LOG(5)) to_fill (
-    .clk(clk), .reset(reset), .push(asks_now), .pop(block_done), .din({inside_still, last, missing_place}), .head({f_wait, f_after, f_place}), .empty(f_empty), .quiet(), .nearly_full());
+    .clk(clk), .reset(reset), .push(asks5), .pop(block_done), .din({inside_still, last5, place5}), .head({f_wait, f_after, f_place}), .empty(f_empty), .quiet(), .nearly_full());
   sync_fifo #(.DW(QW), .LOG(6), .ROOM(6)) lookups (
-    .clk(clk), .reset(reset), .push(leaves), .pop(read), .din({look3[LW-1:120], asked_next, places3}), .head(q), .empty(q_empty), .quiet(), .nearly_full(q_hold));
+    .clk(clk), .reset(reset), .push(leaves), .pop(q_next && !q_empty), .din({look3[LW-1:120], asked_next, places3}), .head(q_first), .empty(q_empty), .quiet(), .nearly_full(q_hold));
   sync_fifo #(.DW(128), .LOG(7)) answers (
     .clk(clk), .reset(reset), .push(rvalid), .pop(fills_beat), .din(rdata), .head(r_data), .empty(r_empty), .quiet(), .nearly_full());
   always @(posedge clk) begin
@@ -219,10 +243,10 @@ module cook_texture #(
   end
   generate for (g = 0; g < 4; g = g + 1) begin : g_last
     reg  [7:0]  lasts [0:(1<<(S-2))-1];
-    wire [3:0]  mine = {places3[3*S +: 2] == g[1:0], places3[2*S +: 2] == g[1:0], places3[S +: 2] == g[1:0], places3[0 +: 2] == g[1:0]};
-    wire [1:0]  which_one = mine[0] ? 2'd0 : mine[1] ? 2'd1 : mine[2] ? 2'd2 : 2'd3;
-    assign      last_of[g] = lasts[missing_place[S-1:2]];
-    always @(posedge clk) if (leaves && mine != 4'd0) lasts[places3[S*which_one+2 +: S-2]] <= leaving;
+    wire [3:0]  mine = {places4[3*S +: 2] == g[1:0], places4[2*S +: 2] == g[1:0], places4[S +: 2] == g[1:0], places4[0 +: 2] == g[1:0]};
+    wire [S-1:0] my_place = mine[0] ? places4[0 +: S] : mine[1] ? places4[S +: S] : mine[2] ? places4[2*S +: S] : places4[3*S +: S];
+    assign      last_of[g] = lasts[place4[S-1:2]];
+    always @(posedge clk) if (leaves4 && mine != 4'd0) lasts[my_place[S-1:2]] <= leaving4;
   end endgenerate
   // {who, glows, odd_y, odd_x, fy, fx, inner y odd, inner y even, inner x odd, inner x even}
   wire [TW+22:0] w = q[4*S+6 +: TW+23];
@@ -231,7 +255,7 @@ module cook_texture #(
   wire [TW+18:0] w3;
   delay #(.DW(TW+19), .N(3)) hold_w (.clk(clk), .d(w[TW+22:4]), .q(w3));
   generate for (g = 0; g < 4; g = g + 1) begin : g_data
-    reg  [63:0] data [0:(2<<S)-1];           // {block, upper or lower two rows}: two texels
+    (* no_rw_check *) reg [63:0] data [0:(2<<S)-1];           // {block, upper or lower two rows}: two texels
     reg         we;
     reg  [S:0]  at, to;
     reg  [63:0] d, d2;

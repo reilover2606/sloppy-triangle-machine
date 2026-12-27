@@ -18,11 +18,12 @@ module kitchen #(
   // 1: a material's four numbers, at {material, which}: c0 to c7, then the recipe's own. 2: its images, 32 bits each as in a triangle's record.
   // 3: its recipe {own_sun, what a pixel needs, what a block needs, it has a part for blocks, where a pixel's part is, a block's}
   // 4: a triangle's corners {3 times {sun, blue, green, red}, 3 times in3 to in0}
-  input              load_valid,
+  // It's there for pixels that come two clocks later.
+  input              load_in_valid,
   output             load_ready,
-  input      [2:0]   load_kind,
-  input      [8:0]   load_at,
-  input      [566:0] load,
+  input      [2:0]   load_in_kind,
+  input      [8:0]   load_in_at,
+  input      [566:0] load_in,
   // pixels
   input              in_valid,
   output             in_ready,
@@ -57,10 +58,19 @@ module kitchen #(
   integer i;
 
   // -------------------------------------------------------------- what's loaded
-  reg  [566:0] corners [0:63];
-  reg  [35:0]  recipes [0:15];       // {own_sun, a pixel's needs, a block's, it has a block's part, a pixel's start, a block's}
-  reg  [30:0]  images [0:63];
-  always @(posedge clk) if (load_valid && load_ready) case (load_kind)
+  reg          load_valid;
+  reg  [2:0]   load_kind;
+  reg  [8:0]   load_at;
+  reg  [566:0] load;
+  always @(posedge clk) begin load_valid <= !reset && load_in_valid; load_kind <= load_in_kind; load_at <= load_in_at; load <= load_in; end
+`ifdef YOSYS
+  (* no_rw_check *) reg [566:0] corners [0:63];        // a slot is never written while it's read
+`else
+  (* ram_style = "distributed" *) reg [566:0] corners [0:63];      // wide and short: not worth memory blocks
+`endif
+  (* no_rw_check *) reg [35:0] recipes [0:15];       // {own_sun, a pixel's needs, a block's, it has a block's part, a pixel's start, a block's}
+  (* no_rw_check *) reg [30:0] images [0:63];
+  always @(posedge clk) if (load_valid) case (load_kind)
     3'd2: images[load_at[5:0]] <= {load[31:6], load[4:0]};
     3'd3: recipes[load_at[3:0]] <= load[35:0];
     3'd4: corners[load_at[5:0]] <= load;
@@ -74,20 +84,34 @@ module kitchen #(
   wire [45:0]  c_answer [0:N-1];
   wire [65:0]  c_asked [0:N-1];
   // The one with the fewest pixels, in threads and in line, gets the next block, or pixel without one
-  reg  [CL-1:0] best, quietest;
-  reg  [9:0]   least;
+  // It's a tournament: a round each clock. So it's a few clocks old, which only makes the choice a bit worse
+  wire [CL-1:0] best;
+  reg  [CL-1:0] quietest;
   reg  [9:0]   busy_with [0:N-1], held [0:N-1];
-  always @* begin
-    best = {CL{1'b0}}; least = busy_with[0];
-    for (i = 1; i < N; i = i + 1) if (busy_with[i] < least) begin best = i[CL-1:0]; least = busy_with[i]; end
-  end
-  always @(posedge clk) quietest <= best;
+  generate for (g = 0; g < 2*N - 1; g = g + 1) begin : g_match      // the first is the final, and the last N are the cooks
+    wire [9:0]    load_of;
+    wire [CL-1:0] who;
+    if (g >= N - 1) begin : g_cook
+      localparam ME = g - (N - 1);
+      assign load_of = busy_with[ME]; assign who = ME[CL-1:0];
+    end else begin : g_two
+      reg  [CL+9:0] won;
+      wire          second = g_match[2*g+2].load_of < g_match[2*g+1].load_of;
+      assign {who, load_of} = won;
+      always @(posedge clk) won <= second ? {g_match[2*g+2].who, g_match[2*g+2].load_of} : {g_match[2*g+1].who, g_match[2*g+1].load_of};
+    end
+  end endgenerate
+  assign       best = g_match[0].who;
+  reg          quiet_free;                   // it has a thread for a block, and which
+  reg  [4:0]   quiet_thread;
+  wire [N-1:0] c_take;
+  always @(posedge clk) begin quietest <= best; quiet_free <= !reset && c_free[best] && c_room[best] && !c_take[best]; quiet_thread <= c_thread[best]; end
   wire         load_put = load_valid && load_kind == 3'd1;       // goes first
 
   // ------------------------------------------- in: does its block have a thread yet?
   // A block starts as soon as its first pixel is here. The pixels themselves then wait in line, so that the block is done when they get a thread
   localparam PW = 160;                       // {triangle, material, glows, wide, smaller, level, block's level, x, y, z, v, u, pb, pa, b, a}
-  reg          p_valid, p_new;
+  reg          p_valid, p_new, p_have;       // p_have: its block has a thread
   reg  [3:0]   p_block;
   reg  [PW-1:0] p;
   reg  [566:0] p_corners;
@@ -101,30 +125,31 @@ module kitchen #(
   wire         no_number = number[9] != first_out[9] && number[8:0] == first_out[8:0];
   wire [N-1:0] line_full;
   wire         blocks = p_recipe[18];
-  wire         fresh_block = p_valid && blocks && (p_new || !have[p_block]) && !p_more;
-  wire         take_block = fresh_block && !load_put && c_free[quietest] && c_room[quietest];
-  wire         block_goes = take_block || (p_more && !load_put);
-  wire [7:0]   block_left = take_block ? p_recipe[26:19] : p_needs;
+  wire         fresh_block = p_valid && blocks && !p_have;
+  wire         take_block = fresh_block && !load_put && quiet_free;
+  wire         block_goes = p_more && !load_put;                 // from the clock after
+  wire [7:0]   block_left = p_needs;
   wire [7:0]   block_others = block_left & (block_left - 8'd1);  // without the one that goes now
   wire         block_ends = block_goes && block_others == 8'd0;
-  wire [CL+4:0] block_at = take_block ? {quietest, c_thread[quietest]} : p_at;
-  wire [CL+4:0] home = block_goes ? block_at : blocks ? where[p_block] : {quietest, 5'd0};
-  wire         enter = p_valid && !no_number && !line_full[home[CL+4:5]] && (block_ends || (!fresh_block && !p_more));
+  wire [CL+4:0] block_at = p_at;
+  wire [CL+4:0] home = blocks ? where[p_block] : {quietest, 5'd0};
+  wire         enter = p_valid && !no_number && !line_full[home[CL+4:5]] && !fresh_block && !p_more;
   wire         close = enter && p_new && !blocks || take_block && p_new;        // those of the last tile get no more pixels
   assign       in_ready = !p_valid || enter;
   assign       load_ready = 1'b1;
   always @(posedge clk) begin
-    if (take_block) p_new <= 1'b0;           // should it have to wait here
+    if (take_block) begin p_new <= 1'b0; p_have <= 1'b1; end
     if (in_valid && in_ready) begin
+      p_have <= !in_new && have[in_block] && !(p_valid && p_new && !blocks);
       p_new <= in_new; p_block <= in_block; p_corners <= corners[in_triangle]; p_recipe <= recipes[in_material];
       p <= {in_triangle, in_material, in_glows, in_wide, in_smaller, in_level, in_block_level, in_x, in_y, in_z, in_uv, in_pb, in_pa, in_b, in_a};
     end
-    if (take_block) where[p_block] <= block_at;
-    p_at <= block_at; if (block_goes) p_needs <= block_others;
+    if (take_block) begin where[p_block] <= {quietest, quiet_thread}; p_at <= {quietest, quiet_thread}; end
+    if (take_block) p_needs <= p_recipe[26:19]; else if (block_goes) p_needs <= block_others;
     if (reset) begin p_valid <= 1'b0; have <= 16'd0; p_more <= 1'b0; end
     else begin
       if (in_ready) p_valid <= in_valid;
-      if (block_goes) p_more <= !block_ends;
+      if (take_block) p_more <= 1'b1; else if (block_ends) p_more <= 1'b0;
       if (take_block) have <= (p_new ? 16'd0 : have) | 16'd1 << p_block;
       else if (enter && p_new && !blocks) have <= 16'd0;
     end
@@ -136,13 +161,12 @@ module kitchen #(
   wire [N-1:0] c_waits;
   wire [14:0]  c_first [0:N-1];              // {of a block, its thread, number}
   wire [N-1:0] c_picked;
-  reg  [CL-1:0] pick, picked;
-  reg          any_pick;
+  wire [CL-1:0] pick;
+  reg  [CL-1:0] picked;
+  wire         any_pick;
+  wire [N-1:0] c_can;
   wire [GROUPS-1:0] room;                    // at that cook's entrance
-  always @* begin
-    pick = {CL{1'b0}}; any_pick = 1'b0;
-    for (i = 2*N - 1; i >= 0; i = i - 1) if (c_waits[i % N] && c_free[i % N] && room[i % GROUPS] && (i >= N || i[CL-1:0] > picked)) begin pick = i[CL-1:0]; any_pick = 1'b1; end
-  end
+  next_of #(.N(N), .W(CL)) next_pick (.wants(c_can), .last(picked), .turn(pick), .any(any_pick));
   wire         take_self = any_pick && !take_block;
   reg          k1, k2;
   reg  [CL+4:0] at1, at2;
@@ -151,6 +175,8 @@ module kitchen #(
   generate for (g = 0; g < N; g = g + 1) begin : g_line
     wire none;
     assign c_waits[g] = !none;
+    assign c_can[g] = !none && c_free[g] && room[g % GROUPS];
+    assign c_take[g] = c_picked[g] || (take_block && quietest == g[CL-1:0]);
     assign c_picked[g] = take_self && pick == g[CL-1:0];
     sync_fifo #(.DW(15), .LOG(LINE_LOG), .ROOM(2)) line (
       .clk(clk), .reset(reset), .push(enter && home[CL+4:5] == g[CL-1:0]), .pop(c_picked[g]), .din({blocks, home[4:0], number[8:0]}), .head(c_first[g]), .empty(none), .quiet(), .nearly_full(line_full[g]));
@@ -198,15 +224,13 @@ module kitchen #(
   end endgenerate
   wire         x_ready;
   reg          x_valid;
-  reg  [CL-1:0] turn, turn_next;
-  reg          any;
+  reg  [CL-1:0] turn;
+  wire [CL-1:0] turn_next;                   // the next cook that asks
+  wire         any;
   reg  [65:0]  x_ask;
   reg  [CL-1:0] x_cook;
   wire         x_go = !x_valid || x_ready;
-  always @* begin                    // the next cook that asks
-    turn_next = {CL{1'b0}}; any = 1'b0;
-    for (i = 2*N - 1; i >= 0; i = i - 1) if (c_ask[i % N] && (i >= N || i[CL-1:0] > turn)) begin turn_next = i[CL-1:0]; any = 1'b1; end
-  end
+  next_of #(.N(N), .W(CL)) next_ask (.wants(c_ask), .last(turn), .turn(turn_next), .any(any));
   reg          y_valid;
   reg  [CL+6:0] y_who;                       // {cook, thread, image}
   reg  [30:0]  y_image;
@@ -244,7 +268,7 @@ module kitchen #(
     cook one (
       .clk(clk), .reset(reset), .step_we(step_we), .step_at(step_at), .step_in(step),
       .put_we(load_put7 || (e_put[H] && e_at[H][CL+8:9] == g[CL-1:0])), .put_at(e_at[H][8:0]), .put(e_value[H]),
-      .free(c_free[g]), .free_thread(c_thread[g]), .free_count(c_count[g]), .take(c_picked[g] || (take_block && quietest == g[CL-1:0])), .take_block(take_block), .room_for_block(c_room[g]),
+      .free(c_free[g]), .free_thread(c_thread[g]), .free_count(c_count[g]), .take(c_take[g]), .take_block(take_block), .room_for_block(c_room[g]),
       .another(enter && blocks && home[CL+4:5] == g[CL-1:0]), .another_parent(home[4:0]), .close(close),
       .start(e_start[H] && e_cook[H] == g[CL-1:0]), .start_thread(e_with[H][41:37]), .start_parent(e_with[H][36:32]), .start_block(e_with[H][31]), .start_child(e_with[H][30]),
       .start_material(e_with[H][29:26]), .start_pc(e_with[H][25:17]), .start_out(e_with[H][16:0]),
@@ -259,16 +283,15 @@ module kitchen #(
   // -------------------------------------------------------------- in order again
   // Each number's answer has a bit that changes with every round, so an old one isn't taken for a new one
   reg  [36:0]  answers [0:511];
-  reg          rounds [0:511];
-  reg  [CL-1:0] from, from_next;
-  reg          any_done, a_valid;
+  (* ram_style = "distributed" *) reg rounds [0:511];
+  reg  [CL-1:0] from;
+  wire [CL-1:0] from_next;
+  wire         any_done;
+  reg          a_valid;
   reg  [45:0]  a_answer;
   reg          clearing;
   reg  [8:0]   clear_at;
-  always @* begin
-    from_next = {CL{1'b0}}; any_done = 1'b0;
-    for (i = 2*N - 1; i >= 0; i = i - 1) if (c_done[i % N] && (i >= N || i[CL-1:0] > from)) begin from_next = i[CL-1:0]; any_done = 1'b1; end
-  end
+  next_of #(.N(N), .W(CL)) next_done (.wants(c_done), .last(from), .turn(from_next), .any(any_done));
   generate for (g = 0; g < N; g = g + 1) begin : g_pop
     assign c_pop[g] = any_done && !clearing && from_next == g[CL-1:0];
   end endgenerate
