@@ -16,9 +16,18 @@ int main(int argc, char** argv) {
   std::vector<uint8_t> memory((256u + 64u) << 20);
   sloppy::Scene scene(memory.data(), 0, memory.size(), W, H, 1 << 20);
   view.load(scene);
+  const uint32_t map = view.shadows >= 0 ? scene.set_aside(1024 * 4 * 704) : 0;
   for (int i = 0; i < view.frames; i++) {
+    if (map) {
+      view.cast(scene, i); sloppy::apply_map(nullptr, scene, map);
+      Golden g(W, H, 2); g.memory = memory.data();
+      const Config config = settings_in([](uint32_t r) { return registers[r]; });
+      for (uint32_t t = 0; t < scene.count(); t++) g.draw(triangle_at(&memory[scene.list_address() + t * 64]), config);
+      g.write(&memory[map]);
+    }
     view.draw(scene, i);
     sloppy::apply(nullptr, view.look, scene, view.distance, view.seconds(i));
+    if (map && !sloppy::apply_shadows(nullptr, scene, map)) printf("note: no shadows, the numbers don't fit\n");
     const Config config = settings_in([](uint32_t r) { return registers[r]; });
     Golden g(W, H, 2); g.memory = memory.data();
     for (uint32_t t = 0; t < scene.count(); t++) g.draw(triangle_at(&memory[scene.list_address() + t * 64]), config);

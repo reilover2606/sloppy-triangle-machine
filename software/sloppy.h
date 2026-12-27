@@ -57,6 +57,9 @@ enum {
   SLOPPY_INK_DEPTH = 0x70,
   SLOPPY_PAPER = 0x74,         /* see sloppy_paper */
   SLOPPY_WOBBLE = 0x78,        /* see sloppy_wobble */
+  SLOPPY_SUN = 0xb0,           /* the shadow map | shift << 5 | softness << 2 | drawing a map << 1 | shadows on: see sloppy_shadows */
+  SLOPPY_SUN_SLACK = 0xb4,
+  SLOPPY_SUN_PLACE = 0xc0,     /* 12 words, in the order of sloppy_sun */
   SLOPPY_COUNTS = 0x80         /* 11 words, in the order of the names below */
 };
 enum { SLOPPY_TRIANGLES, SLOPPY_COPIES, SLOPPY_TILES, SLOPPY_TESTS, SLOPPY_COLORS, SLOPPY_SOLID, SLOPPY_LAYERS,
@@ -116,6 +119,9 @@ enum {
 /* The same, but where such triangles overlap, only the one that hides the most counts. For shadows:
  * flatten a thing onto the ground, make it black, and move it just a little closer. */
 #define SLOPPY_SHADOW(opacity) (SLOPPY_GLASS(opacity) | 1u << 16)
+/* Add this to how, for shadows from a map: how much of each corner's light comes from the sun, from 0 to 31 in 32.
+ * It's what sloppy_shadows takes away. 0 where the sun doesn't shine anyway, such as on the far side. */
+#define SLOPPY_SUNLIT(a, b, c) ((uint32_t)(a) << 17 | (uint32_t)(b) << 22 | (uint32_t)(c) << 27)
 
 /* A square texture, 1024 >> smaller texels wide, is stored with its smaller versions
  * after it, down to 4x4. The texel at x, y of version level (0 is the full one) is
@@ -175,7 +181,7 @@ static inline void sloppy_put_look(void *to, uint32_t bytes, const sloppy_corner
   }
   if (look) {
     for (i = 0; i < 4; i++) t[44 + i] = (uint8_t)(look->texture >> (8 * i));
-    t[48] = (uint8_t)look->how; t[49] = (uint8_t)(look->how >> 8); t[50] = (uint8_t)(look->how >> 16);
+    t[48] = (uint8_t)look->how; t[49] = (uint8_t)(look->how >> 8); t[50] = (uint8_t)(look->how >> 16); t[51] = (uint8_t)(look->how >> 24);
     for (i = 0; i < 4; i++) {
       t[52 + i] = (uint8_t)(look->light >> (8 * i));
       t[56 + i] = (uint8_t)(look->light_u >> (8 * i)); t[60 + i] = (uint8_t)(look->light_v >> (8 * i));
@@ -223,6 +229,34 @@ static inline void sloppy_paper(sloppy_t m, uint32_t color, uint32_t fade, uint3
 static inline void sloppy_wobble(sloppy_t m, uint32_t amount, uint32_t phase) {
   SLOPPY_WRITE(m, SLOPPY_WOBBLE, (amount & 15) | (phase & 255) << 4);
 }
+/* Shadows of anything on anything. First draw what throws them as the sun sees it, into a picture of its own: that's
+ * the map. For that frame call sloppy_map(m, 1), and use no glass, soft edges, outlines or paper. Pixels get their depth in
+ * place of a color, and empty ones 0. Then draw the real picture with sloppy_shadows, which darkens what the map has
+ * something in front of.
+ *
+ * A pixel's place on the map comes from its place x, y on the screen and its depth, in three numbers: how far across the
+ * map and down it, in 1/16 pixel, and how near the sun, in the map's depth. Each is
+ *
+ *   eye + (across * x + down * y + start) / depth, with the three in the middle multiplied by 2^(shift - 23)
+ *
+ * All must fit 27 bits, with their sign. shift is from 15 to 31: the largest that does. Dark is only what has something
+ * nearer the sun by more than slack + slack_far * 4^n / 256, where n is how often depth can double before it's 32768 or more.
+ * softness is 0 for hard edges, and at most 7: neighbours look 1.5 * 2^softness / 16 of the map's pixels apart. */
+typedef struct { int32_t across, down, start, eye; } sloppy_sun_place;
+typedef struct { sloppy_sun_place right, down, near; uint32_t shift, slack, slack_far; } sloppy_sun;
+static inline void sloppy_shadows(sloppy_t m, uint32_t map, const sloppy_sun *sun, uint32_t softness) {
+  const sloppy_sun_place *p[3];
+  uint32_t i;
+  p[0] = &sun->right; p[1] = &sun->down; p[2] = &sun->near;
+  for (i = 0; i < 3; i++) {
+    SLOPPY_WRITE(m, SLOPPY_SUN_PLACE + 16 * i, (uint32_t)p[i]->across); SLOPPY_WRITE(m, SLOPPY_SUN_PLACE + 16 * i + 4, (uint32_t)p[i]->down);
+    SLOPPY_WRITE(m, SLOPPY_SUN_PLACE + 16 * i + 8, (uint32_t)p[i]->start); SLOPPY_WRITE(m, SLOPPY_SUN_PLACE + 16 * i + 12, (uint32_t)p[i]->eye);
+  }
+  SLOPPY_WRITE(m, SLOPPY_SUN_SLACK, (sun->slack & 0xffff) | (sun->slack_far & 255) << 16);
+  SLOPPY_WRITE(m, SLOPPY_SUN, map | (sun->shift & 31) << 5 | (softness & 7) << 2 | 1);
+}
+/* on: the next frames are maps. Off: they are pictures, without shadows. */
+static inline void sloppy_map(sloppy_t m, int on) { SLOPPY_WRITE(m, SLOPPY_SUN, on ? 2 : 0); }
 static inline void sloppy_sort_room(sloppy_t m, uint32_t address) { SLOPPY_WRITE(m, SLOPPY_SORT, address); }
 static inline void sloppy_picture(sloppy_t m, uint32_t address) { SLOPPY_WRITE(m, SLOPPY_PICTURE, address); }
 

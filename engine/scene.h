@@ -32,6 +32,7 @@ struct Mesh {
   std::vector<Vertex> vertices;
   std::vector<uint32_t> indices;        // three for each triangle, counterclockwise from the front
   std::vector<uint8_t> surfaces;        // a number for each triangle, 0 to 14, or empty: see number_surfaces
+  std::vector<uint32_t> places;         // a number for each vertex, the same for those in the same place, or empty. For cast
 };
 struct Material {
   int image = -1;                       // from add_image, or -1 for just a color
@@ -70,7 +71,8 @@ struct Ground {
 
 // Finds the creases: triangles that meet at less than this angle (in degrees) get the same
 // number, and surfaces that touch get different ones. Outlines go in between. Do it once, with the
-// mesh at rest. For lines somewhere else, fill in mesh.surfaces yourself.
+// mesh at rest. For lines somewhere else, fill in mesh.surfaces yourself. It also fills in mesh.places, which
+// keeps dark specks away from sharp edges when there are shadows from a map.
 void number_surfaces(Mesh& mesh, float crease = 35);
 
 class Scene {
@@ -105,6 +107,26 @@ class Scene {
   // but it takes one of the two see-through layers a pixel has. Things don't get shadows, only the ground does.
   void shadow(const Mesh& mesh, const Material& material, const Matrix& model, const Ground& ground);
 
+  // Shadows of anything on anything, bumps and all. The machine first draws a map: what throws shadows, as the sun
+  // sees it. It takes two frames of the machine for each picture:
+  //
+  //   uint32_t map = scene.set_aside(sloppy_picture_bytes(machine));      // once
+  //   scene.begin_map(middle, radius);                      // shadows fall from and on what's in this ball
+  //   scene.cast(mesh, material, model_matrix); ...
+  //   apply_map(machine, scene, map); sloppy_draw(...); sloppy_end(machine);       // and wait until it's done
+  //   scene.begin(camera); scene.draw(...); ...
+  //   apply(machine, look, ...); apply_shadows(machine, scene, map); sloppy_draw(...); ...       // see looks.h
+  //
+  // The smaller the ball, the sharper the shadows. If neither the light nor what's in it moves, the same map will do again.
+  // Glass throws no shadow and gets none, but what's behind it does. Triangles whose back is to the sun throw none, unless
+  // their material has both sides: with closed shapes that makes no difference.
+  uint32_t set_aside(uint32_t bytes);                 // its address, or 0 if memory is full
+  void begin_map(const float middle[3], float radius);
+  void begin_map(const float middle[3], float radius, uint32_t list);
+  void cast(const Mesh& mesh, const Material& material, const Matrix& model);
+  bool sun(sloppy_sun& out) const;                    // for sloppy_shadows, after begin. False if the numbers don't fit: a smaller near_distance helps
+  int softness = 3;                                   // of their edges: 0 hard, 7 very soft. Set it before begin_map
+
   Light light;
   bool bumpy = true;                                  // whether bumps show
   bool shiny = true;                                  // whether materials shine at all
@@ -120,7 +142,7 @@ class Scene {
   struct Bumps { Image image; int plain; };           // plain: an image of the same size that changes nothing, for just a color
   // seen from the camera; z is how far ahead. s, t: the place on what's reflected, 0 to 1, or how much lighter it
   // gets by leaning right and up
-  struct Corner { float x, y, z, u, v, rgb[3], s = 0, t = 0; };
+  struct Corner { float x, y, z, u, v, rgb[3], s = 0, t = 0, sun = 0; };       // sun: how much of its light is the sun's, 0 to 1
   static const int MOST = 40;                         // corners a triangle can have after all the cutting
   int cut_to_view(Corner* shape, int n) const;
   // how: SLOPPY_ bits of its own. lift: how much nearer than it is, in the machine's depth
@@ -133,11 +155,14 @@ class Scene {
   int width_, height_;
   float scale_ = 1, near_ = 0.1f;
   Matrix view_;
+  struct Map { float axis[3][3], middle[3], scale; };         // right, down and towards the sun; pixels to a unit
+  Map map_ = {};
   std::vector<Image> images_;           // the first is plain white
   std::vector<Shine> shines_;
   std::vector<Bumps> bumps_;
   std::vector<std::array<float, 6>> grain_;     // for each corner, which way right and up are on its image
   std::vector<Corner> seen_;
+  std::vector<float> moves_;                            // for the map: how far from the sun each place goes
 };
 
 }  // namespace sloppy

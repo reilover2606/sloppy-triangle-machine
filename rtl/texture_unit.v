@@ -25,6 +25,8 @@
 //   byte 49:        0 for a solid triangle. Otherwise it's glass, and this is how much of what's
 //                   behind it is hidden, in 1/256. See pixel_blend
 //   byte 50:        1 for glass that's a shadow, which a pixel has only once. See layer_insert
+//                   The other 15 bits of this and byte 51 say how much of each corner's light comes from the sun,
+//                   0 to 31 in 32, a lowest: shadows take that away. See shadows
 //   bytes 52 to 63: a light map, see light_unit: its address, plus how far apart its texels
 //                   are; then the place on it where u is 0, and where v is
 //                   Bit 5 of the address: it's added to the color instead of multiplied by it.

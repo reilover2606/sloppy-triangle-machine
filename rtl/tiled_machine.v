@@ -31,6 +31,7 @@ module tiled_machine #(
   input      [6:0]   budget,
   input              use_lod, use_coarse, use_soft, use_coarse_light,
   input      [152:0]  style,
+  input      [377:0] sun,              // shadows, only with textures: see control
   input      [7:0]   shade_clocks,
   input      [15:0]  obj_err0, obj_err1, obj_err2,
   input      [15:0]  obj_focal_scale,
@@ -94,17 +95,26 @@ module tiled_machine #(
   wire [4:0]   l_count, q_count;
   wire [RW-1:0] rec;
   wire         r_arvalid, r_arready, r_rvalid, tex_ask, tex_ask_ready, tex_rvalid;
-  wire [31:0]  r_araddr, tex_addr;
+  wire [31:0]  r_araddr, tex_addr, sun_addr;
+  wire         sun_ask, sun_ask_ready, sun_rvalid;
+  reg          q_start;
   wire [7:0]   r_arlen;
   generate
     if (TEXTURE != 0) begin : g_share
+      // the shadow map and textures together, then those and the lists
+      wire        b_ask, b_ready, b_rvalid;
+      wire [31:0] b_addr;
+      ask_share blocks (
+        .clk(clk), .reset(reset), .a_ask(sun_ask), .b_ask(tex_ask), .a_ready(sun_ask_ready), .b_ready(tex_ask_ready),
+        .a_addr(sun_addr), .b_addr(tex_addr), .a_rvalid(sun_rvalid), .b_rvalid(tex_rvalid),
+        .ask(b_ask), .ask_ready(b_ready), .addr(b_addr), .rvalid(b_rvalid));
       read_share share (
-        .clk(clk), .reset(reset), .a_valid(tex_ask), .a_ready(tex_ask_ready), .a_addr(tex_addr), .a_len(8'd3),
-        .a_rvalid(tex_rvalid), .b_valid(r_arvalid), .b_ready(r_arready), .b_addr(r_araddr), .b_len(r_arlen),
+        .clk(clk), .reset(reset), .a_valid(b_ask), .a_ready(b_ready), .a_addr(b_addr), .a_len(8'd3),
+        .a_rvalid(b_rvalid), .b_valid(r_arvalid), .b_ready(r_arready), .b_addr(r_araddr), .b_len(r_arlen),
         .b_rvalid(r_rvalid), .arvalid(arvalid), .arready(arready), .araddr(araddr), .arlen(arlen), .rvalid(rvalid));
     end else begin : g_alone
       assign {arvalid, araddr, arlen, r_arready, r_rvalid} = {r_arvalid, r_araddr, r_arlen, arready, rvalid};
-      assign {tex_ask_ready, tex_rvalid} = 2'b00;
+      assign {tex_ask_ready, tex_rvalid, sun_ask_ready, sun_rvalid} = 4'b0000;
     end
   endgenerate
   record_reader #(.BEATS(BEATS)) reader (
@@ -155,7 +165,6 @@ module tiled_machine #(
     .addr_push(s_apush), .addr(s_addr), .data_push(s_dpush), .data(s_data), .data_last(s_last), .hold(w_hold));
 
   // --------------------------------------------------------------------- draw
-  reg          q_start;
   wire         q_valid, q_take, q_tri, q_last;
   wire [RW-1:0] q_rec;
   wire [255:0] q_uv;
@@ -183,7 +192,8 @@ module tiled_machine #(
   wire [PIPES*9-1:0]  m_back;
   wire [31:0] m_tiles, m_ztests, m_colors, m_solid, m_layers, m_merged, m_misses;
   assign q_take = q_tri ? m_tri_ready : m_ready;
-  sloppy_machine #(.WIDTH(64), .HEIGHT(64), .K(K), .TEXTURE(TEXTURE), .PIPES(PIPES), .BUFFERS(2), .STORE_LOG(STORE_LOG)) machine (
+  sloppy_machine #(.WIDTH(64), .HEIGHT(64), .K(K), .TEXTURE(TEXTURE), .PIPES(PIPES), .BUFFERS(2), .STORE_LOG(STORE_LOG), .MAP_W(WIDTH), .MAP_H(HEIGHT)) machine (
+    .sun(sun), .sun_fresh(q_start), .sun_ask(sun_ask), .sun_ask_ready(sun_ask_ready), .sun_addr(sun_addr), .sun_rvalid(sun_rvalid), .sun_rdata(rdata),
     .clk(clk), .reset(reset), .budget(budget), .use_lod(use_lod), .use_coarse(use_coarse), .use_soft(use_soft), .use_coarse_light(use_coarse_light),
     .style({12'd0, style[140:0]}),         // the sorter has moved the corners already
    
@@ -193,7 +203,7 @@ module tiled_machine #(
     .y_first({row, 6'd0}), .y_last(y_far > YLAST[9:0] ? YLAST[9:0] : y_far),
     .tri_valid(q_valid && q_tri), .tri_ready(m_tri_ready),
     .tri_x(q_rec[47:0]), .tri_y(q_rec[95:48]), .tri_rgb(q_rec[167:96]), .tri_z(q_rec[215:168]),
-    .tri_u(q_uv[47:0]), .tri_v(q_uv[95:48]), .tri_tex(q_uv[144:96]),
+    .tri_u(q_uv[47:0]), .tri_v(q_uv[95:48]), .tri_tex(q_uv[159:96]),
     .tri_light({q_uv[253:224], q_uv[221:192], q_uv[191:160]}), .tex_base(tex_base), .tex_count_log(tex_count_log),
     .tex_ask(tex_ask), .tex_ask_ready(tex_ask_ready), .tex_addr(tex_addr), .tex_rvalid(tex_rvalid), .tex_rdata(rdata),
     .end_frame(q_valid && q_take && q_last), .ready_for_frame(m_ready),

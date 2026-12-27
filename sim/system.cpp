@@ -155,7 +155,7 @@ static void put(uint32_t a, const Tri& t) {
   if (t.holes) look.how |= SLOPPY_SEE_THROUGH;
   if (t.fine) look.how |= SLOPPY_FINE;
   if (t.glow) look.how |= SLOPPY_GLOW;
-  look.how |= SLOPPY_SURFACE(t.surface) | (t.shadow ? SLOPPY_SHADOW(t.opacity) : SLOPPY_GLASS(t.opacity));
+  look.how |= SLOPPY_SUNLIT(t.sun[0], t.sun[1], t.sun[2]) | SLOPPY_SURFACE(t.surface) | (t.shadow ? SLOPPY_SHADOW(t.opacity) : SLOPPY_GLASS(t.opacity));
   sloppy_put_look(ram->at(a), REC, c, &look);
 }
 static Tri get(uint32_t a) { return triangle_at(ram->at(a), TEXTURE); }      // and back, for triangles that software wrote
@@ -165,6 +165,14 @@ static void configure(const Config& c) {
   sloppy_style(dev, c.smooth, uint32_t(c.flatten), uint32_t(c.bands));
   sloppy_distance(dev, uint32_t(c.far[0]), uint32_t(c.far[1]), uint32_t(c.far[2]));
   sloppy_ink(dev, c.ink, uint32_t(c.ink_color), uint32_t(c.ink_from), uint32_t(c.ink_thick));
+  if (c.sun.on) {
+    sloppy_sun s; sloppy_sun_place* to[3] = {&s.right, &s.down, &s.near};
+    for (int k = 0; k < 3; k++) *to[k] = {c.sun.place[k][0], c.sun.place[k][1], c.sun.place[k][2], c.sun.place[k][3]};
+    s.shift = uint32_t(c.sun.shift); s.slack = uint32_t(c.sun.slack); s.slack_far = uint32_t(c.sun.slack_far);
+    sloppy_shadows(dev, c.sun.base, &s, uint32_t(c.sun.soft));
+    if (c.sun.map) reg_write(SLOPPY_SUN, written[SLOPPY_SUN] | 2);
+  } else sloppy_map(dev, c.sun.map);
+  if (!c.sun.on || R(0, 1)) for (const uint32_t r : {uint32_t(SLOPPY_SUN), SLOPPY_SUN_PLACE + 4u * uint32_t(R(0, 11))}) if (written.count(r) && reg_read(r) != written[r]) die("a register reads back wrong");
   sloppy_paper(dev, uint32_t(c.paper_color), uint32_t(c.fade), uint32_t(c.paper)); sloppy_wobble(dev, uint32_t(c.wobble), uint32_t(c.phase));
 }
 static void check(uint32_t base, const Golden& g, const std::string& name) {
@@ -222,6 +230,7 @@ static int run_random(int frames, unsigned seed) {
     Config c; static const int budgets[] = {0, 4, 16, 17, 48, 64, 127};
     c.budget = budgets[R(0, 6)]; c.lod = R(0, 1); c.coarse = R(0, 1); c.soft = R(0, 1); c.shade_clocks = R(0, 3) ? 1 : R(2, 9); c.coarse_light = R(0, 1);
     random_style(c, R);
+    if (TEXTURE) random_sun(c, R, ART, WIDTH, HEIGHT);
     if (TEXTURE) {
       c.textures = 1 << R(0, 2);
       if (f % 4 == 3) { art = sets[f / 4 % 2 ^ 1]; art->write(ram->at(ART)); }

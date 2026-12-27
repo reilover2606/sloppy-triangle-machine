@@ -352,11 +352,13 @@ std::string Model::load(const std::string& name, Scene& scene, float crease) {
         }
         if (std::get<2>(s.first)) piece.material.bumps = lean->number;
         std::vector<uint32_t> moved(part.rest.vertices.size(), ~0u);
+        std::map<uint32_t, uint32_t> renamed;
         for (size_t t : s.second) {
           for (size_t k = t * 3; k < t * 3 + 3; k++) {
             const uint32_t old = part.rest.indices[k];
             if (moved[old] == ~0u) {
               moved[old] = uint32_t(piece.rest.vertices.size()); piece.rest.vertices.push_back(part.rest.vertices[old]);
+              piece.rest.places.push_back(renamed.insert({part.rest.places[old], uint32_t(renamed.size())}).first->second);
               if (!part.joints.empty()) { piece.joints.push_back(part.joints[old]); piece.weights.push_back(part.weights[old]); }
             }
             piece.rest.indices.push_back(moved[old]);
@@ -459,6 +461,13 @@ void Model::shadow(Scene& scene, const Matrix& model, const Ground& ground) cons
   for (auto& p : in_->placed) {
     const Inside::Part& part = in_->parts[p.part];
     scene.shadow(part.now, part.material, p.skin && !part.joints.empty() ? model : model * in_->world[p.node], ground);
+  }
+}
+
+void Model::cast(Scene& scene, const Matrix& model) const {
+  for (auto& p : in_->placed) {
+    const Inside::Part& part = in_->parts[p.part];
+    scene.cast(part.now, part.material, p.skin && !part.joints.empty() ? model : model * in_->world[p.node]);
   }
 }
 

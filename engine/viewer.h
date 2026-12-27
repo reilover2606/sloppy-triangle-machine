@@ -21,6 +21,8 @@ struct Viewer {
   float middle[3], distance = 1;
   bool shiny = true, bumpy = true;
   bool on_ground = false;               // stands on something, and has a shadow
+  int shadows = -1;                     // from a map, and how soft; or -1 for just the one on the ground
+  float radius = 1;
   sloppy::Ground ground;
   sloppy::Mesh floor;
   sloppy::Material floor_color;
@@ -28,9 +30,9 @@ struct Viewer {
   static void usage(const char* program) {
     printf("usage: %s MODEL.glb OUTDIR [plain|outlines|pen|comic|chalk|blueprint] [frames N] [spin DEGREES] [turn DEGREES] [tilt DEGREES]\n"
            "       [zoom N] [animation N] [at SECONDS] [crease DEGREES] [budget PIXELS] [wobble N] [flatten N] [grain N] [fade N]\n"
-           "       [ink RRGGBB] [paper RRGGBB] [backdrop RRGGBB] [ground RRGGBB] [shine 0|1] [bumps 0|1] [mhz N]\n"
+           "       [ink RRGGBB] [paper RRGGBB] [backdrop RRGGBB] [ground RRGGBB] [shadows SOFTNESS] [shine 0|1] [bumps 0|1] [mhz N]\n"
            "Pictures go to OUTDIR as view_000.ppm and so on, 30 a second. spin turns the model that far each frame.\n"
-           "ground: a square of that color to stand on, with a shadow.\n", program);
+           "ground: a square of that color to stand on, with a shadow. shadows, 0 to 7: of everything on everything, from a map.\n", program);
     exit(2);
   }
   Viewer(int argc, char** argv) {
@@ -49,6 +51,7 @@ struct Viewer {
       else if (a == "budget") { look.budget = std::min(7.9f, std::max(0.f, n)); look.coarse_colors = n > 0; }
       else if (a == "wobble") look.wobble = upto(15); else if (a == "flatten") look.flatten = upto(3); else if (a == "grain") look.grain = upto(7); else if (a == "fade") look.fade = upto(7);
       else if (a == "ink") { look.ink = true; look.ink_color = color; } else if (a == "paper") look.paper_color = color; else if (a == "backdrop") look.backdrop = color;
+      else if (a == "shadows") shadows = std::min(7, std::max(-1, int(n)));
       else if (a == "bumps") bumpy = n != 0;
       else if (a == "shine") shiny = n != 0;
       else if (a == "ground") { on_ground = true; for (int k = 0; k < 3; k++) floor_color.color[k] = float(color >> (16 - 8 * k) & 255) / 255; }
@@ -65,7 +68,7 @@ struct Viewer {
     model.bounds(low, high);
     for (int k = 0; k < 3; k++) { middle[k] = (low[k] + high[k]) / 2; size += (high[k] - low[k]) * (high[k] - low[k]); }
     size = std::max(1e-6f, std::sqrt(size));
-    distance = size * 1.25f / zoom;
+    distance = size * 1.25f / zoom; radius = size * .52f;
     // as large as the model and its shadow need, under its lowest point
     ground.point[1] = low[1];
     for (int k = 0; k < 4; k++) {
@@ -76,6 +79,12 @@ struct Viewer {
     floor.indices = {0, 1, 2, 0, 2, 3}; floor.surfaces = {14, 14};
   }
   float seconds(int frame) const { return at + float(frame) / 30; }
+  // what throws shadows, for the map. Call it before draw
+  void cast(sloppy::Scene& scene, int frame) {
+    if (frame) model.pose(animation, seconds(frame));
+    scene.softness = shadows; scene.begin_map(middle, radius);
+    model.cast(scene, sloppy::identity());
+  }
   void draw(sloppy::Scene& scene, int frame) {
     const float t = (turn + spin * float(frame)) * 3.14159265f / 180, u = tilt * 3.14159265f / 180;
     const float eye[3] = {middle[0] + distance * std::sin(t) * std::cos(u), middle[1] + distance * std::sin(u), middle[2] + distance * std::cos(t) * std::cos(u)};
@@ -83,10 +92,10 @@ struct Viewer {
     scene.begin(sloppy::look_at(eye, middle, .8f, distance * .05f));
     scene.backdrop(look.backdrop);
     scene.shiny = shiny; scene.bumpy = bumpy;
+    scene.sway = sloppy::sway_of(look);
     if (on_ground) {
-      scene.sway = sloppy::sway_of(look);
       scene.draw(floor, floor_color, sloppy::identity());
-      model.shadow(scene, sloppy::identity(), ground);
+      if (shadows < 0) model.shadow(scene, sloppy::identity(), ground);
     }
     model.draw(scene, sloppy::identity());
     if (scene.dropped()) printf("note: %u triangles didn't fit in the list\n", scene.dropped());

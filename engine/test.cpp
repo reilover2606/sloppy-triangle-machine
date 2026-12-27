@@ -9,7 +9,7 @@
 static std::map<uint32_t, uint32_t> registers;
 #define SLOPPY_READ(m, r) ((void)(m), registers[r])
 #define SLOPPY_WRITE(m, r, v) ((void)(m), registers[r] = (v))
-#include "scene.h"
+#include "looks.h"
 #include "../sim/golden.h"
 #include "../sim/settings.h"
 using namespace sloppy;
@@ -247,6 +247,113 @@ static void waves(std::mt19937& rng, std::vector<uint8_t>& memory, bool both, do
   average = off / counted; smooth = off2 / counted;
 }
 
+// Shadows from a map: boxes floating every which way, lit from anywhere. Rays to the sun say which pixels must be
+// dark and which must not. That leaves out the edges, by a few of the map's pixels, and what is nearly touching.
+static bool mapped(std::mt19937& rng, std::vector<uint8_t>& memory, int& lit, int& dark, int& odd) {
+  auto F = [&](float a, float b) { return a + (b - a) * float(rng() % 100001) / 100000; };
+  const int W = 320, H = 240;
+  for (int round = 0; round < 60; round++) {
+    Scene scene(memory.data(), 0, memory.size(), W, H, 4096);
+    const uint32_t map = scene.set_aside((W + 63) / 64 * 256 * (H + 63) / 64 * 64);
+    scene.softness = round % 5;
+    float to_sun[3] = {F(-1, 1), F(-1, 1), F(-1, 1)}; normalize(to_sun);
+    for (int k = 0; k < 3; k++) { scene.light.direction[k] = -to_sun[k]; scene.light.sun[k] = .7f; scene.light.everywhere[k] = .25f; }
+    Material material; for (float& c : material.color) c = .9f;
+    struct Box { float axis[3][3], half[3], at[3]; Mesh mesh; };
+    std::vector<Box> boxes(6);
+    for (Box& b : boxes) {
+      const float h[3] = {F(-1, 1), F(-1, 1), F(-1, 1)};
+      for (int k = 0; k < 3; k++) { b.axis[0][k] = F(-1, 1); b.half[k] = F(.1f, .9f); b.at[k] = F(-1, 1); }
+      normalize(b.axis[0]); cross(b.axis[0], h, b.axis[1]); normalize(b.axis[1]); cross(b.axis[0], b.axis[1], b.axis[2]);
+      for (int side = 0; side < 6; side++) {
+        const int a = side / 2, c = (a + 1) % 3, d = (a + 2) % 3; const float s = side % 2 ? 1.f : -1.f;
+        const uint32_t first = uint32_t(b.mesh.vertices.size());
+        for (int q = 0; q < 4; q++) {
+          Vertex v; float to[3];
+          to[a] = s * b.half[a]; to[c] = (q == 1 || q == 2 ? 1.f : -1.f) * b.half[c]; to[d] = (q >= 2 ? 1.f : -1.f) * b.half[d];
+          // always in the same order, so that three sides agree on their corner to the last digit
+          for (int k = 0; k < 3; k++) { v.position[k] = b.at[k] + to[0] * b.axis[0][k] + to[1] * b.axis[1][k] + to[2] * b.axis[2][k]; v.normal[k] = s * b.axis[a][k]; }
+          b.mesh.vertices.push_back(v);
+        }
+        for (int q : {0, 1, 2, 0, 2, 3}) b.mesh.indices.push_back(first + uint32_t(s > 0 ? q : (4 - q) % 4));
+      }
+      number_surfaces(b.mesh);
+    }
+    auto draw = [&](const Config& c) {
+      Golden g(W, H, 2); g.memory = memory.data();
+      for (uint32_t t = 0; t < scene.count(); t++) g.draw(triangle_at(&memory[scene.list_address() + t * 64]), c);
+      return g;
+    };
+    auto now = [] { return settings_in([](uint32_t r) { return registers[r]; }); };
+    const float middle[3] = {0, 0, 0}, radius = 2.8f;
+    scene.begin_map(middle, radius);
+    for (Box& b : boxes) scene.cast(b.mesh, material, identity());
+    sloppy::apply_map(nullptr, scene, map); draw(now()).write(&memory[map]);
+    float eye[3] = {F(-1, 1), F(-1, 1), F(-1, 1)}; normalize(eye);
+    for (float& v : eye) v *= 5;
+    const Camera camera = look_at(eye, middle, F(.4f, .8f), F(.02f, .5f));
+    std::vector<Pixel> picture[3];                           // without shadows, with them, and all in the dark
+    for (int kind = 0; kind < 3; kind++) {
+      if (kind == 2) for (float& v : scene.light.sun) v = 0;
+      scene.begin(camera);
+      for (Box& b : boxes) scene.draw(b.mesh, material, identity());
+      sloppy_map(nullptr, 0);
+      if (kind == 1 && !sloppy::apply_shadows(nullptr, scene, map)) { printf("FAILED: the numbers for the shadows don't fit\n"); return false; }
+      picture[kind] = draw(now()).finish();
+    }
+    // where a ray is in a box: from t0 to t1, and which side it came in by
+    auto through = [](const Box& b, const float* from, const float* d, float& t0, float& t1, int& side) {
+      t0 = -1e9f; t1 = 1e9f; side = -1;
+      for (int k = 0; k < 3; k++) {
+        const float r[3] = {from[0] - b.at[0], from[1] - b.at[1], from[2] - b.at[2]}, o = dot(r, b.axis[k]), v = dot(d, b.axis[k]);
+        if (std::abs(v) < 1e-7f) { if (std::abs(o) > b.half[k]) return false; continue; }
+        const float in = (-b.half[k] * (v > 0 ? 1.f : -1.f) - o) / v, out = (b.half[k] * (v > 0 ? 1.f : -1.f) - o) / v;
+        if (in > t0) { t0 = in; side = k * 2 + (v < 0); }
+        t1 = std::min(t1, out);
+      }
+      return t0 < t1;
+    };
+    const float pixel = std::tan(camera.field_of_view / 2) / (H / 2), texel = radius / (H / 2 - 2);
+    float right[3], down[3];
+    { const float any[3] = {.3f, .5f, .8f}; cross(any, to_sun, right); normalize(right); cross(to_sun, right, down); }
+    std::vector<int> what(size_t(W * H), -1); std::vector<float> where(size_t(W * H) * 3);
+    for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+      const float in[3] = {(float(x) + .5f - W / 2) * pixel, -(float(y) + .5f - H / 2) * pixel, -1}; float d[3], best = 1e9f, t0, t1; int side;
+      for (int k = 0; k < 3; k++) d[k] = camera.view[size_t(k * 4)] * in[0] + camera.view[size_t(k * 4 + 1)] * in[1] + camera.view[size_t(k * 4 + 2)] * in[2];
+      for (size_t b = 0; b < boxes.size(); b++) if (through(boxes[b], eye, d, t0, t1, side) && t0 < best) { best = t0; what[size_t(y * W + x)] = int(b) * 6 + side; }
+      for (int k = 0; k < 3; k++) where[size_t(y * W + x) * 3 + size_t(k)] = eye[k] + best * d[k];
+    }
+    int wrong = 0, here = 0;
+    for (int y = 1; y + 1 < H; y++) for (int x = 1; x + 1 < W; x++) {
+      const size_t p = size_t(y * W + x);
+      if (what[p] < 0) continue;
+      bool same = true;
+      for (int v = -1; v <= 1; v++) for (int u = -1; u <= 1; u++) same = same && what[p + size_t(v * W + u)] == what[p];
+      if (!same) continue;
+      const Box& own = boxes[size_t(what[p] / 6)]; const int a = what[p] % 6 / 2;
+      const float s = what[p] % 2 ? 1.f : -1.f, facing = s * dot(own.axis[a], to_sun);
+      if (facing > 0 && facing < .2f) continue;
+      int yes = 0, no = 0, unsure = 0;
+      if (facing > 0) for (int v = -2; v <= 2; v++) for (int u = -2; u <= 2; u++) {
+        // to the side as the sun sees it, but on the same side of the box
+        float from[3], t0, t1; int side; bool blocked = false, maybe = false;
+        for (int k = 0; k < 3; k++) from[k] = where[p * 3 + size_t(k)] + 2 * texel * (float(u) * right[k] + float(v) * down[k]);
+        const float r[3] = {from[0] - own.at[0], from[1] - own.at[1], from[2] - own.at[2]}, up = (own.half[a] - s * dot(r, own.axis[a])) / facing;
+        for (int k = 0; k < 3; k++) from[k] += up * to_sun[k];
+        for (const Box& b : boxes) if (&b != &own && through(b, from, to_sun, t0, t1, side) && t1 > -texel) (t1 > 10 * texel ? blocked : maybe) = true;
+        if (blocked) yes++; else if (maybe) unsure++; else no++;
+      }
+      if (unsure || (yes && no)) continue;
+      const Pixel& is = picture[1][p]; const Pixel& want = picture[yes ? 2 : 0][p];
+      (yes ? dark : lit)++; here++;
+      if (std::abs(is.r - want.r) > (yes ? 6 : 0)) wrong++;
+    }
+    odd += wrong;                          // where boxes go through each other, which share no corners: see number_surfaces
+    if (wrong * 1000 > here) { printf("FAILED: scene %d, softness %d: %d of %d pixels should be dark and aren't, or the other way around\n", round, scene.softness, wrong, here); return false; }
+  }
+  return true;
+}
+
 int main() {
   std::mt19937 rng(7);
   auto F = [&](float a, float b) { return a + (b - a) * float(rng() % 100001) / 100000; };
@@ -322,6 +429,9 @@ int main() {
   int in_shadow = 0;
   if (!shadows(rng, memory, 0, in_shadow) || !shadows(rng, memory, 15, in_shadow)) return 1;
   printf("shadows: 550 as rays say, none twice as dark, %d shadowed pixels\n", in_shadow);
+  int lit = 0, dark = 0, odd = 0;
+  if (!mapped(rng, memory, lit, dark, odd)) return 1;
+  printf("shadows from a map: %d pixels are in the sun and %d aren't, as rays say, except %d\n", lit, dark, odd);
   for (float roughness : {.08f, .3f, .5f, .8f}) {
     double average, bad;
     ball(rng, memory, roughness, average, bad);

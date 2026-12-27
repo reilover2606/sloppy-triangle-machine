@@ -18,6 +18,7 @@ module sloppy_machine #(
   parameter TEXTURE = 0,    // 1 to multiply colors by textures from outside memory
   parameter PIPES  = 1,     // pixels per clock, 1 or 2
   parameter BUFFERS = 1,    // pictures in memory, 1 or 2
+  parameter MAP_W = WIDTH, parameter MAP_H = HEIGHT,     // the whole picture's size, and the shadow map's
   parameter STORE_LOG = 11  // texture blocks kept for all pipes, see texture_store; 0 for none
 ) (
   input              clk, reset,
@@ -40,7 +41,7 @@ module sloppy_machine #(
   input      [47:0]  tri_x, tri_y, tri_z,
   input      [71:0]  tri_rgb,
   input      [47:0]  tri_u, tri_v,   // place on the texture: texels, 4 fraction bits
-  input      [48:0]  tri_tex,        // which texture, how, and how much glass hides: see texture_unit
+  input      [63:0]  tri_tex,        // which texture, how, how much glass hides, and how much light is the sun's: see texture_unit
   input      [91:0]  tri_light,      // light map or shine: see texture_unit
   input              end_frame,
   output             ready_for_frame,
@@ -52,6 +53,14 @@ module sloppy_machine #(
   output     [31:0]  tex_addr,
   input              tex_rvalid,
   input      [127:0] tex_rdata,
+  // shadows, only with textures: see shadows
+  input      [377:0] sun,
+  input              sun_fresh,      // a picture begins
+  output             sun_ask,
+  input              sun_ask_ready,
+  output     [31:0]  sun_addr,
+  input              sun_rvalid,
+  input      [127:0] sun_rdata,
   // picture
   input              pix_hold,       // stop soon: 29 more clocks of pixels may come
   output     [PIPES-1:0]    pix_valid,     // see scan_out
@@ -69,7 +78,7 @@ module sloppy_machine #(
   localparam STRIDE = PIPES == 2 ? (WIDTH + 15) / 16 * 8 : WIDTH;
   localparam BANK = STRIDE*HEIGHT, BAW = $clog2(BANK);
   localparam [31:0] LAST = BANK - 1;
-  localparam BW = 40 + 6*EW + 6*DW + EW + 41 + 72 + 99 + 4 + 12 + 92 + 49 + 192 + 48 + 72;
+  localparam BW = 40 + 6*EW + 6*DW + EW + 41 + 72 + 99 + 4 + 12 + 92 + 64 + 192 + 48 + 72;
 
   localparam MEM = 4;       // clocks a memory read takes, end to end
 
@@ -116,7 +125,7 @@ module sloppy_machine #(
   wire [47:0] z;
   wire [95:0] tex_u, tex_v;       // times z, for perspective
   wire signed [11:0] lod;
-  wire [48:0] tex;
+  wire [63:0] tex;
   wire [91:0] light;
   wire [3:0] level;
   assign {x0, x1, y0, y1, e_first, bias, dex, dey, area, recip, band, rband, level, lod, light, tex, tex_v, tex_u, z, rgb} = t;
@@ -155,7 +164,7 @@ module sloppy_machine #(
   wire [PIPES-1:0] p_ready, p_idle, p_swe, p_lwe, ev_ztest, ev_color, ev_merged, p_ask, p_ask_ready, p_rvalid;
   wire [PIPES*2-1:0]  ev_miss;
   wire [PIPES*32-1:0] p_ask_addr;
-  wire [PIPES*44-1:0] b_solid;
+  wire [PIPES*50-1:0] b_solid;
   wire [PIPES*K*50-1:0] b_layers;
   wire         s_busy, s_we;
   wire [BAW-1:0] s_raddr, s_waddr;
@@ -199,7 +208,7 @@ module sloppy_machine #(
       assign p_idle[g] = idle && mine_quiet;
 
       wire [BAW-1:0]  p_raddr, p_waddr;
-      wire [43:0]     p_solid_d;
+      wire [49:0]     p_solid_d;
       wire [K*50-1:0] p_layers_d;
       pixel_pipe #(.EW(EW), .DW(DW), .AW(BAW), .STRIDE(STRIDE), .PIPES(PIPES), .K(K), .MEM(MEM), .TEXTURE(TEXTURE)) pipe (
         .clk(clk), .reset(reset), .soft_on(soft_on), .coarse_log(rate_log), .light_log(light_log), .style(style[53:0]), .shade_clocks(shade_clocks),
@@ -216,16 +225,16 @@ module sloppy_machine #(
 
       // The memory: a picture being drawn, and with two of them also one coming out.
       // Its inputs come from registers, which takes one of MEM's clocks.
-      wire [43:0]     m_solid [0:BUFFERS-1];       // {surface number, depth, rgb}
+      wire [49:0]     m_solid [0:BUFFERS-1];       // {how much light is the sun's, surface number, depth, rgb}
       wire [K*50-1:0] m_layers [0:BUFFERS-1];
-      wire [43:0]     d_solid = m_solid[BUFFERS == 2 && front];
+      wire [49:0]     d_solid = m_solid[BUFFERS == 2 && front];
       wire [K*50-1:0] d_layers = m_layers[BUFFERS == 2 && front];
-      assign b_solid[g*44 +: 44] = m_solid[BUFFERS == 2 && !front];
+      assign b_solid[g*50 +: 50] = m_solid[BUFFERS == 2 && !front];
       assign b_layers[g*K*50 +: K*50] = m_layers[BUFFERS == 2 && !front];
       for (h = 0; h < BUFFERS; h = h + 1) begin : g_picture
         reg             solid_we, layer_we;
         reg  [BAW-1:0]  waddr, raddr;
-        reg  [43:0]     solid_d;
+        reg  [49:0]     solid_d;
         reg  [K*50-1:0] layers_d;
         wire            drawing = BUFFERS == 1 || front == h[0], out = BUFFERS == 1 || !drawing;
         wire            wipe = state == S_CLEAR || (s_we && out);
@@ -233,11 +242,11 @@ module sloppy_machine #(
           solid_we <= wipe || (p_swe[g] && drawing);
           layer_we <= wipe || (p_lwe[g] && drawing);
           waddr    <= state == S_CLEAR ? clear_addr : wipe ? s_waddr : p_waddr;
-          solid_d  <= wipe ? 44'd0 : p_solid_d;
+          solid_d  <= wipe ? 50'd0 : p_solid_d;
           layers_d <= wipe ? {(K*50){1'b0}} : p_layers_d;
           raddr    <= out && (s_busy || BUFFERS == 2) ? s_raddr : p_raddr;
         end
-        pixel_ram #(.DW(44), .AW(BAW), .DEPTH(BANK), .DELAY(MEM-1)) solid_ram (
+        pixel_ram #(.DW(50), .AW(BAW), .DEPTH(BANK), .DELAY(MEM-1)) solid_ram (
           .clk(clk), .we(solid_we), .waddr(waddr), .wdata(solid_d), .raddr(raddr), .rdata(m_solid[h]));
         pixel_ram #(.DW(K*50), .AW(BAW), .DEPTH(BANK), .DELAY(MEM-1)) layer_ram (
           .clk(clk), .we(layer_we), .waddr(waddr), .wdata(layers_d), .raddr(raddr), .rdata(m_layers[h]));
@@ -264,7 +273,8 @@ module sloppy_machine #(
     still <= state == S_FLUSH && !scan_start ? {still[1:0], setup_idle && q_quiet && walker_idle && pipe_idle} : 3'd0;
     if (reset) front <= 1'b0; else if (scan_start) front <= BUFFERS == 2 && !front;
   end
-  scan_out #(.WIDTH(WIDTH), .HEIGHT(HEIGHT), .STRIDE(STRIDE), .PIPES(PIPES), .BAW(BAW), .K(K), .MEM(MEM)) scan (
+  scan_out #(.WIDTH(WIDTH), .HEIGHT(HEIGHT), .STRIDE(STRIDE), .PIPES(PIPES), .BAW(BAW), .K(K), .MEM(MEM), .SHADOWS(TEXTURE), .MAP_W(MAP_W), .MAP_H(MAP_H)) scan (
+    .sun(sun), .sun_fresh(sun_fresh), .sun_ask(sun_ask), .sun_ask_ready(sun_ask_ready), .sun_addr(sun_addr), .sun_rvalid(sun_rvalid), .sun_rdata(sun_rdata),
     .clk(clk), .reset(reset), .start(scan_start), .ink(style[110:54]), .sheet(style[140:111]), .x_first(x_first), .y_first(y_first), .hold(pix_hold), .busy(s_busy),
     .raddr(s_raddr), .solid_q(b_solid), .layers_q(b_layers),
     .we(s_we), .waddr(s_waddr), .out_valid(pix_valid), .out_addr(pix_addr),

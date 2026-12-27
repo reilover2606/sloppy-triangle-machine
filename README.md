@@ -46,6 +46,7 @@ processor -> control (AXI4-Lite registers, interrupt) -> tiled_machine <-> memor
 | `edge_share.v`, `edge_ramp.v`, `mix3.v` | The pixel pipe's arithmetic, in short steps |
 | `layer_insert.v` | Keeps a pixel's see-through layers sorted, and merges two when there are too many |
 | `scan_out.v`, `pixel_blend.v`, `blend_layer.v` | Blend the layers and send the picture out, a pixel per clock for each pipe |
+| `shadows.v`, `shadow_place.v`, `recip16.v`, `shadow_lane.v`, `shadow_blur.v` | Shadows from a map, on the way out: where a pixel is on the map, a 16 KB cache for each pipe, and soft edges |
 | `ink_lines.v`, `ink_test.v`, `paper.v` | Outlines, and the paper's color and grain, on the way out |
 | `sync_fifo.v`, `pixel_ram.v`, `delay.v`, `pixel_ring.v`, `clock_ring.v` | Queue, memory and delay lines |
 
@@ -443,7 +444,7 @@ These took this long on the circuit at 150 MHz (1008x672, two frames each):
 Most of that is the picture itself, not the model: an almost empty one takes 3.8 ms.
 
 What it can't show: images that are clearer in some places than in others (they get one opacity), reflections in glass,
-shapes that morph, shadows on anything but flat ground, and compressed GLB files (Draco,
+shapes that morph, and compressed GLB files (Draco,
 meshopt, KTX2, WebP). Images are stored as squares of at most 1024. `make view` says what it left out of a file.
 
 `make test-engine` checks `scene.cpp` against rays: 291 stretched, turned and mirrored boxes seen from inside, where
@@ -500,7 +501,7 @@ glass that a pixel has only once. Where a second one lands, the darker of the tw
 makes the shadows of glass lighter, and works out from the light how dark they are (or set `scene.light.shadow`). With a look that
 wobbles, set `scene.sway = sloppy::sway_of(look)`, or the ground pokes through.
 
-**Only flat ground gets shadows.** Things don't shade each other or themselves. Shadows have hard edges, and each takes one of a pixel's two
+**Only flat ground gets these.** Things don't shade each other or themselves: [full shadows](#full-shadows) do that, but need the scene drawn twice. These have hard edges, and each takes one of a pixel's two
 see-through layers, so behind two panes of glass it's approximate.
 
 With a square of ground and a shadow, on the circuit at 150 MHz, every pixel checked:
@@ -588,6 +589,58 @@ texture's reads them all at once. A larger cache made no difference.
 - It adds about 1% more logic (24,500 LUT4 and 69,700 registers for two pipes), 4 multipliers and 2 memory blocks.
 
 The corset is by Microsoft and UX3D (CC0). The damaged helmet is by theblueturtle_ (CC BY-NC) and ctxwing (CC BY).
+
+## Full shadows
+
+Shadows of anything on anything: a handle on its own box, a car on the cloth below it.
+
+```
+make view MODEL=thing.glb LOOK=pen RUN="ground f0f0f0 tilt 25 shadows 3"        # 0 for hard edges, up to 7 for very soft ones
+```
+
+The machine draws the scene twice. First as the sun sees it, into a picture that keeps depths instead of colors: that's the map.
+Then the real picture. When a pixel of that leaves the machine, it looks up its own place on the map. If something there is nearer the sun, it's in
+shadow. In `engine/`:
+
+```
+uint32_t map = scene.set_aside(sloppy_picture_bytes(machine));            // once
+scene.begin_map(middle, radius);                                          // shadows fall from and on what's in this ball
+scene.cast(mesh, material, model_matrix);                                 // everything that throws one
+sloppy::apply_map(machine, scene, map);    sloppy_draw(...); sloppy_end(machine);            // wait until it's done
+scene.begin(camera); scene.draw(mesh, material, model_matrix);            // the picture, as always
+sloppy::apply(machine, look, ...); sloppy::apply_shadows(machine, scene, map); sloppy_draw(...);
+```
+
+If neither the sun nor the things in its light move, the same map will do for the next picture too.
+
+- **Only pixels that end up in the picture look at the map**, once each, however many triangles were drawn there.
+- **Soft edges are sloppy on purpose.** Normally a card reads the map many times for each pixel. Here the four pixels of each 2x2 square look a bit to
+  four different sides, and each pixel takes the average with its neighbours. So there are five steps from light to dark, which show
+  as bands when the edge is very soft.
+- **A shadow takes away only the sun's part of the light.** Each corner says how much that is, 0 to 31 in 32, in 15 bits of a triangle that were free. What
+  glows, and outlines, stay as they are.
+- **Glass throws no shadow and gets none**, but what's behind it does. Bumps throw none either.
+- **The map is as large as the picture**, so a large ball means coarse shadows with jagged edges. There is one sun and one map.
+- What nearly touches can lose a bit of its shadow, as surfaces move a little away from the sun on the map. Without that, they would shade themselves.
+
+On the circuit at 150 MHz, every pixel of both the map and the picture checked:
+
+| Model | Triangles | Look | Full shadows | Of which the map | Only on the ground |
+|---|---|---|---|---|---|
+| Fox | 576 | pen | 7.5 ms | 2.5 ms | 5.0 ms |
+| Walking man | 4,672 | comic | 8.4 ms | 3.2 ms | 5.9 ms |
+| Lantern | 5,394 | plain | 8.9 ms | 3.1 ms | 6.3 ms |
+| Boom box | 6,036 | plain | 9.8 ms | 3.6 ms | 7.5 ms |
+| Damaged helmet | 15,452 | plain | 14.0 ms | 5.6 ms | 11.4 ms |
+| Corset | 18,324 | plain | 15.3 ms | 5.6 ms | 12.6 ms |
+| Toy car, without ground | 108,936 | plain | 67.4 ms | 26.5 ms | none: 40.9 ms |
+
+What shadows cost is the drawing of the map. Looking things up in it is as good as free: the rest takes no longer than with shadows on the ground
+only, or for the car none. So for a sun and things that stand still they cost nothing extra.
+
+`make test-engine` compares 60 scenes of boxes floating every which way with rays to the sun. Of 1.65 million pixels, 20 were wrong, where boxes go through
+each other. It leaves out the edges of shadows, by a few of the map's pixels. Shadows add about 16% more logic (28,300 LUT4 and 78,500 registers for two pipes), 38 multipliers and
+46 memory blocks.
 
 ## Two pixels per clock
 

@@ -21,7 +21,7 @@ static void tick() {
   if (!ram->problem.empty()) die("memory port: " + ram->problem);
 }
 static void settle(const Config& c) {
-  m->budget = c.budget; m->use_lod = c.lod; m->use_coarse = c.coarse; m->use_soft = c.soft; m->use_coarse_light = c.coarse_light; set_style(m->style, c); m->shade_clocks = c.shade_clocks;
+  m->budget = c.budget; m->use_lod = c.lod; m->use_coarse = c.coarse; m->use_soft = c.soft; m->use_coarse_light = c.coarse_light; set_style(m->style, c); set_sun(m->sun, c.sun); m->shade_clocks = c.shade_clocks;
   m->tex_count_log = c.textures == 4 ? 2 : c.textures == 2 ? 1 : 0;
 }
 // the picture, then sorted triangles, textures, and the lists the draws point to
@@ -36,7 +36,7 @@ static void put(uint32_t a, const Tri& t) {
     if (TEXTURE) { const uint16_t u = t.u[i], v = t.v[i]; memcpy(p + 32 + 2 * i, &u, 2); memcpy(p + 38 + 2 * i, &v, 2); }
     for (int k = 0; k < 3; k++) p[12 + 3 * i + k] = t.c[i][2 - k];
   }
-  if (TEXTURE) { memcpy(p + 44, &t.texture, 4); p[48] = uint8_t(t.perspective | t.holes << 1 | t.fine << 2 | t.glow << 3 | t.surface << 4); p[49] = uint8_t(t.opacity); p[50] = t.shadow;
+  if (TEXTURE) { memcpy(p + 44, &t.texture, 4); p[48] = uint8_t(t.perspective | t.holes << 1 | t.fine << 2 | t.glow << 3 | t.surface << 4); p[49] = uint8_t(t.opacity); { const uint16_t s = uint16_t(t.shadow | t.sun[0] << 1 | t.sun[1] << 6 | t.sun[2] << 11); memcpy(p + 50, &s, 2); }
     memcpy(p + 52, &t.light, 4); memcpy(p + 56, &t.lu, 4); memcpy(p + 60, &t.lv, 4); }
 }
 static void draw(uint32_t a, uint32_t count) {
@@ -98,6 +98,7 @@ static int run_random(int frames, unsigned seed) {
     static const int budgets[] = {0, 4, 8, 15, 16, 17, 32, 47, 48, 64, 127};
     c.budget = budgets[R(0, 10)]; c.coarse = R(0, 1); c.soft = R(0, 1); c.shade_clocks = R(0, 3) ? 1 : R(1, 9); c.coarse_light = R(0, 1);
     random_style(c, R);
+    if (TEXTURE) random_sun(c, R, ART, WIDTH, HEIGHT);
     if (TEXTURE) c.textures = 1 << R(0, 2);
     ram->speed = {"", R(1, 60), R(0, 10), R(0, 2) ? R(1, 4) : R(5, 12)}; ram->chaos = R(0, 1);
     settle(c);

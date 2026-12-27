@@ -47,7 +47,8 @@ void number_surfaces(Mesh& mesh, float crease) {
   if (!n) return;
   // corners in the same place count as one, whatever else differs
   std::map<std::tuple<float, float, float>, uint32_t> places;
-  std::vector<uint32_t> place(mesh.vertices.size());
+  std::vector<uint32_t>& place = mesh.places;
+  place.assign(mesh.vertices.size(), 0);
   for (size_t i = 0; i < place.size(); i++) {
     const float* p = mesh.vertices[i].position;
     place[i] = places.insert({{p[0], p[1], p[2]}, uint32_t(places.size())}).first->second;
@@ -397,6 +398,9 @@ void Scene::draw(const Mesh& mesh, const Material& material, const Matrix& model
           (way ? c.t : c.s) = std::min(3.9f, std::max(-3.9f, change / std::max(before, .05f)));
         }
       }
+      // what a shadow takes away. A mirror shows other things than the sun, but it looks right if it gets darker too
+      const float sun3 = (light.sun[0] + light.sun[1] + light.sun[2]) * lit, around3 = light.everywhere[0] + light.everywhere[1] + light.everywhere[2];
+      c.sun = material.unlit || lit <= 0 ? 0 : light.shadow >= 0 ? light.shadow * std::min(1.f, 3 * lit) : metal ? .5f * std::min(1.f, 3 * lit) : sun3 / std::max(1e-6f, sun3 + around3);
       for (int k = 0; k < 3; k++) {
         const float l = bumps ? all[k] : material.unlit || metal ? 1 : light.everywhere[k] + light.sun[k] * lit;
         c.rgb[k] = std::min(255.f, full * v.color[k] * material.color[k] * l);
@@ -518,9 +522,9 @@ void Scene::put(const Corner* shape, int n, const Image& image, const Material& 
   // Straight down is all along the rim, so a triangle that looks there could cut across the sky. What's far enough
   // below the horizon looks the same all around, so those corners go to the side where the others are.
   float s[MOST], t_[MOST];
-  const Image* bumps = bumpy && material.bumps >= 0 && !material.unlit && !(how >> 16) ? &bumps_[size_t(material.bumps)].image : nullptr;
+  const Image* bumps = bumpy && material.bumps >= 0 && !material.unlit && !(how >> 16 & 1) ? &bumps_[size_t(material.bumps)].image : nullptr;
   if (bumps) look.light = sloppy_bumps(sloppy_texture(bumps->address + sloppy_level_start(uint32_t(image.smaller), uint32_t(less)), uint32_t(image.smaller + less)));
-  const Shine* shine = !bumps && shiny && material.shine >= 0 && !material.unlit && !(how >> 16) ? &shines_[size_t(material.shine)] : nullptr;
+  const Shine* shine = !bumps && shiny && material.shine >= 0 && !material.unlit && !(how >> 16 & 1) ? &shines_[size_t(material.shine)] : nullptr;
   if (shine) {
     float side_s = 0, side_t = 0;
     auto deep = [&](int k) { return std::hypot(shape[k].s - .5f, shape[k].t - .5f); };
@@ -552,9 +556,120 @@ void Scene::put(const Corner* shape, int n, const Image& image, const Material& 
       look.light = sloppy_shine(shine->image.address + sloppy_level_start(uint32_t(shine->image.smaller), uint32_t(size - shine->image.smaller)), uint32_t(size), shine->metal);
       look.light_u = sloppy_places(place(s[q[0]]), place(s[q[1]]), place(s[q[2]])); look.light_v = sloppy_places(place(t_[q[0]]), place(t_[q[1]]), place(t_[q[2]]));
     }
+    auto sunlit = [&](int q) { return uint32_t(std::min(31.f, std::max(0.f, shape[q].sun * 32 + .5f))); };
+    look.how = (look.how & 0x1ffffu) | SLOPPY_SUNLIT(sunlit(0), sunlit(k + 1), sunlit(k));
     const sloppy_corner t[3] = {c[0], c[k + 1], c[k]};               // the machine wants them clockwise
     sloppy_put_look(at(list_) + 64 * size_t(count_++), 64, t, &look);
   }
+}
+
+// ------------------------------------------------------------------------- shadows from a map
+uint32_t Scene::set_aside(uint32_t bytes) {
+  if (end_ - free_ < bytes) return 0;
+  const uint32_t to = free_;
+  free_ += (bytes + 4095) & ~4095u;
+  return to;
+}
+void Scene::begin_map(const float middle[3], float radius) { begin_map(middle, radius, start_); }
+void Scene::begin_map(const float middle[3], float radius, uint32_t list) {
+  list_ = list; count_ = dropped_ = 0;
+  float (&a)[3][3] = map_.axis;
+  for (int k = 0; k < 3; k++) { a[2][k] = -light.direction[k]; map_.middle[k] = middle[k]; }
+  normalize(a[2]);
+  const float up[3] = {0, std::abs(a[2][1]) < .9f ? 1.f : 0.f, std::abs(a[2][1]) < .9f ? 0.f : 1.f};
+  cross(up, a[2], a[0]); normalize(a[0]); cross(a[0], a[2], a[1]);                 // down is right x towards
+  map_.scale = float(std::min(width_, height_) / 2 - 2) / radius;
+}
+// Depth on the map goes in steps of 1/16 of its pixels too, with the middle at 32768.
+void Scene::cast(const Mesh& mesh, const Material& material, const Matrix& model) {
+  if (material.opacity < .5f) return;
+  const Image& image = images_[material.cutout ? size_t(material.image + 1) : 0];
+  seen_.resize(mesh.vertices.size());
+  for (size_t i = 0; i < mesh.vertices.size(); i++) {
+    const float* p = mesh.vertices[i].position;
+    float w[3], at[3];
+    for (int k = 0; k < 3; k++) w[k] = model[size_t(k)] * p[0] + model[size_t(4 + k)] * p[1] + model[size_t(8 + k)] * p[2] + model[size_t(12 + k)] - map_.middle[k];
+    for (int k = 0; k < 3; k++) at[k] = dot(w, map_.axis[k]) * map_.scale;
+    seen_[i] = {at[0], at[1], at[2], mesh.vertices[i].uv[0], mesh.vertices[i].uv[1], {0, 0, 0}};
+  }
+  // from a pixel's middle to where another pixel may look: half of one, and how far to the side softness goes
+  const float reach = .6f + (softness ? 1.5f * float(1 << softness) / 16 : 0), side = float(width_) / 2 + 8, top = float(height_) / 2 + 8;
+  // A sloping surface would shade itself, as a pixel of the map is one depth all over. So it moves away from the
+  // sun by as much as it changes from there to where others look. Each corner goes by the steepest triangle in that
+  // place, as others may look from there too. Only the sunny sides count, as the others get no shadow.
+  const bool joined = mesh.places.size() == mesh.vertices.size();
+  moves_.assign(mesh.vertices.size(), 0);
+  float c[3]; cross(&model[0], &model[4], c);
+  const float front = dot(c, &model[8]) < 0 ? 1.f : -1.f;
+  for (size_t t = 0; t + 2 < mesh.indices.size(); t += 3) {
+    Corner* shape[3];
+    for (int k = 0; k < 3; k++) shape[k] = &seen_[mesh.indices[t + size_t(k)]];
+    const float x1 = shape[1]->x - shape[0]->x, y1 = shape[1]->y - shape[0]->y, z1 = shape[1]->z - shape[0]->z,
+                x2 = shape[2]->x - shape[0]->x, y2 = shape[2]->y - shape[0]->y, z2 = shape[2]->z - shape[0]->z, area = x1 * y2 - x2 * y1;
+    if (area == 0 || (!material.both_sides && area * front < 0)) continue;
+    const float slope = (std::abs(z1 * y2 - z2 * y1) + std::abs(x1 * z2 - x2 * z1)) / std::abs(area), away = std::min(16.f, slope * reach);
+    for (size_t k = t; k < t + 3; k++) { float& m = moves_[joined ? mesh.places[mesh.indices[k]] : mesh.indices[k]]; m = std::max(m, away); }
+  }
+  for (size_t t = 0; t + 2 < mesh.indices.size(); t += 3) {
+    Corner shape[MOST];
+    for (size_t k = 0; k < 3; k++) { const uint32_t i = mesh.indices[t + k]; shape[k] = seen_[i]; shape[k].sun = moves_[joined ? mesh.places[i] : i]; }
+    const float x1 = shape[1].x - shape[0].x, y1 = shape[1].y - shape[0].y, x2 = shape[2].x - shape[0].x, y2 = shape[2].y - shape[0].y, area = x1 * y2 - x2 * y1;
+    if (area == 0) continue;
+    if (!material.both_sides && area * front < 0) continue;      // the sun doesn't see backs either
+    if (area < 0) std::swap(shape[1], shape[2]);
+    int n = cut(shape, 3, [&](const Corner& s) { return side - s.x; });
+    n = cut(shape, n, [&](const Corner& s) { return side + s.x; });
+    n = cut(shape, n, [&](const Corner& s) { return top - s.y; });
+    n = cut(shape, n, [&](const Corner& s) { return top + s.y; });
+    if (n < 3) continue;
+    float u0 = shape[0].u, v0 = shape[0].v;
+    for (int k = 1; k < n; k++) { u0 = std::min(u0, shape[k].u); v0 = std::min(v0, shape[k].v); }
+    u0 = std::floor(u0); v0 = std::floor(v0);
+    sloppy_corner c[MOST];
+    for (int k = 0; k < n; k++) {
+      const Corner& s = shape[k];
+      auto place = [](float v) { return int16_t(std::lround(v * 16)); };
+      auto texel = [&](float v) { return uint16_t(std::min(65535.f, std::max(0.f, v * float(1024 >> image.smaller) * 16 + .5f))); };
+      c[k] = {place(float(width_) / 2 + s.x), place(float(height_) / 2 + s.y), uint16_t(std::min(65535.f, std::max(1.f, 32768 + (s.z - s.sun) * 16))), 0, 0, 0, texel(s.u - u0), texel(s.v - v0)};
+    }
+    const sloppy_look look = {sloppy_texture(image.address, uint32_t(image.smaller)), SLOPPY_NO_INK | (material.cutout ? uint32_t(SLOPPY_SEE_THROUGH) : 0u), 0, 0, 0};
+    for (int k = 1; k + 1 < n; k++) {
+      const sloppy_corner q[3] = {c[0], c[k], c[k + 1]};
+      // what covers no pixel's middle leaves nothing
+      const auto none = [](int p, int q, int r) { return (std::max({p, q, r}) + 8) >> 4 == (std::min({p, q, r}) + 7) >> 4; };
+      if (none(q[0].x, q[1].x, q[2].x) || none(q[0].y, q[1].y, q[2].y)) continue;
+      if (count_ == most_) { dropped_++; continue; }
+      sloppy_put_look(at(list_) + 64 * size_t(count_++), 64, q, &look);
+    }
+  }
+}
+bool Scene::sun(sloppy_sun& out) const {
+  // Something seen at x, y is somewhere along a line from the eye: at the distance times the line's direction. The machine's depth
+  // is 65535 * near / distance.
+  const float unit = map_.scale * 16, F = near_ * 65535 * unit;
+  double part[3][4], most = 1;
+  float eye[3];
+  for (int k = 0; k < 3; k++) eye[k] = -dot(&view_[size_t(k * 4)], &view_[12]) - map_.middle[k];
+  for (int k = 0; k < 3; k++) {
+    float along[3];                                        // the camera's right, up and back, along this axis
+    for (size_t q = 0; q < 3; q++) along[q] = view_[q] * map_.axis[k][0] + view_[4 + q] * map_.axis[k][1] + view_[8 + q] * map_.axis[k][2];
+    part[k][0] = F * along[0] / scale_; part[k][1] = -F * along[1] / scale_;
+    part[k][2] = part[k][0] * (.5 - width_ / 2.) + part[k][1] * (.5 - height_ / 2.) - F * along[2];
+    part[k][3] = dot(eye, map_.axis[k]) * unit + (k == 0 ? float(width_) * 8 : k == 1 ? float(height_) * 8 : 32768.f);
+    if (std::abs(part[k][3]) > 6e7) return false;
+    most = std::max(most, std::abs(part[k][0]) * width_ + std::abs(part[k][1]) * height_ + std::abs(part[k][2]));
+  }
+  const int more = std::min(8, int(std::floor(std::log2(6.7e7 / most))));
+  if (more < -8) return false;
+  sloppy_sun_place* to[3] = {&out.right, &out.down, &out.near};
+  const double times = std::pow(2., more);
+  for (int k = 0; k < 3; k++) *to[k] = {int32_t(std::lround(part[k][0] * times)), int32_t(std::lround(part[k][1] * times)), int32_t(std::lround(part[k][2] * times)), int32_t(std::lround(part[k][3]))};
+  out.shift = uint32_t(23 + more);
+  // Depth comes in whole steps, which are larger far away. And with wobble, things aren't quite where they are drawn
+  const float middle = std::sqrt(dot(eye, eye));
+  out.slack = uint32_t(std::min(60000.f, 10 + 2 * sway * middle / scale_ * unit));
+  out.slack_far = uint32_t(std::min(255.f, std::ceil(1.5f * F / 4194304)));
+  return true;
 }
 
 }  // namespace sloppy

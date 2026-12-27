@@ -54,4 +54,18 @@ inline void apply(sloppy_t m, const Look& l, const Scene& s, float distance, flo
   sloppy_wobble(m, uint32_t(l.wobble), uint32_t(seconds * l.redraws) * 37);
 }
 
+// For the map that shadows come from: see Scene::begin_map. What the look does to the picture mustn't happen to that.
+inline void apply_map(sloppy_t m, const Scene&, uint32_t map) {
+  sloppy_settings(m, 0, 0, 1); sloppy_style(m, 0, 0, 0); sloppy_distance(m, 65535, 65535, 65535);
+  sloppy_ink(m, 0, 0, 0, 0); sloppy_paper(m, 0, 0, 0); sloppy_wobble(m, 0, 0);
+  sloppy_map(m, 1); sloppy_picture(m, map);
+}
+// After apply, for a picture with shadows. sloppy_map(m, 0) takes them away again.
+inline bool apply_shadows(sloppy_t m, const Scene& s, uint32_t map) {
+  sloppy_sun sun;
+  if (!s.sun(sun)) { sloppy_map(m, 0); return false; }
+  sloppy_shadows(m, map, &sun, uint32_t(s.softness));
+  return true;
+}
+
 }  // namespace sloppy

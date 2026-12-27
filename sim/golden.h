@@ -9,8 +9,11 @@
 
 // x, y in 1/16 pixel; u, v in 1/16 texel. texture: 0 for the frame's, or as in texture_unit.
 struct Tri { int x[3], y[3], z[3]; uint8_t c[3][3]; int u[3] = {}, v[3] = {}; uint32_t texture = 0; bool perspective = false, holes = false, fine = false, glow = false; bool shadow = false; int opacity = 0, surface = 0;      // opacity: of glass, in 1/256, or 0 for solid; shadow: glass that a pixel has only once; surface: a number from 0 to 15, for outlines
-             uint32_t light = 0; int lu = 0, lv = 0; };      // light: 0 for none, or as in texture_unit; with shine (bit 4) lu and lv have 10 bits for each corner
+             uint32_t light = 0; int lu = 0, lv = 0; int sun[3] = {}; };      // light: 0 for none, or as in texture_unit; with shine (bit 4) lu and lv have 10 bits for each corner
+// Shadows from a map, see shadow_place.v. place: across, down, start and eye, for each of right, down and near.
+struct Sun { bool on = false, map = false; int soft = 0, shift = 15, slack = 0, slack_far = 0; uint32_t base = 0; int place[3][4] = {}; };
 struct Config {
+  Sun sun;
   int budget = 0; bool lod = false, coarse = false, soft = false, coarse_light = false; int shade_clocks = 1, textures = 0;
   bool smooth = false; int flatten = 0, bands = 0;       // blend textures; how many sizes smaller; lowest bits of light to drop
   int far[3] = {65535, 65535, 65535};                    // depths from which on blocks may be 2x2, 4x4, 8x8
@@ -70,7 +73,7 @@ struct Paper {
 
 class Golden {
  public:
-  struct Layer { int z, cov; uint8_t c[3]; uint8_t surface = 0; bool line = false, glass = false, shadow = false; };
+  struct Layer { int z, cov; uint8_t c[3]; uint8_t surface = 0; bool line = false, glass = false, shadow = false; uint8_t sun = 0; };
   int W, H; size_t K; Counts n; const Textures* art;
   const uint8_t* memory = nullptr;          // where triangles with their own texture find it
   Golden(int w, int h, size_t k, const Textures* a = nullptr) : W(w), H(h), K(k), art(a), solid(w * h), layers(w * h) {}
@@ -217,6 +220,7 @@ class Golden {
       Layer it{z, cov, {uint8_t(kept), uint8_t(kept >> 8), uint8_t(kept >> 16)}, uint8_t(t.surface)};
       it.glass = t.opacity != 0; it.shadow = it.glass && t.shadow;
       if (t.light && !(kept >> 25)) for (int i = 0; i < 3; i++) it.c[i] = uint8_t(std::min(255, t.light & 32 ? it.c[i] + light[i] : it.c[i] * light[i] >> 7));
+      if (!(kept >> 25)) it.sun = uint8_t((t.sun[0] * wa + t.sun[1] * wb + t.sun[2] * wc) >> 15);
       if (cov >= 255 && !it.glass) { s = it; n.solid++; continue; }
       n.layers++;
       auto& l = layers[y * W + x];
@@ -239,9 +243,17 @@ class Golden {
   }
   std::vector<Pixel> finish() const {
     std::vector<Pixel> out(W * H);
+    std::vector<uint8_t> dark(W * H);           // 2: the sun can shine here, 1: but something is in the way
+    if (style.sun.on) for (int p = 0; p < W * H; p++) { const Layer s = inked(p % W, p / W); if (s.z && s.sun && !s.line) dark[p] = uint8_t(2 | hidden(p % W, p / W, s.z)); }
     for (int p = 0; p < W * H; p++) {
       int left = 256, acc[3] = {0, 0, 0};
-      const Layer s = inked(p % W, p / W);
+      Layer s = inked(p % W, p / W);
+      if (dark[p]) {                            // four of them together, but only those that count
+        auto one = [&](int dx, int dy) { const int q = p - dx - dy * W; return (p % W >= dx && p / W >= dy && dark[q] ? dark[q] : dark[p]) & 1; };
+        const int keep = 256 - s.sun * (one(0, 0) + one(1, 0) + one(0, 1) + one(1, 1));
+        for (uint8_t& c : s.c) c = uint8_t(c * keep >> 8);
+      }
+      if (style.sun.map) { s.c[0] = uint8_t(s.z >> 8); s.c[1] = uint8_t(s.z); s.c[2] = 0; }
       for (const Layer& l : layers[p]) if (l.z > s.z) {
         const int k = l.glass ? left * l.cov >> 8 : std::min(left, l.cov);
         for (int i = 0; i < 3; i++) acc[i] += k * l.c[i];
@@ -259,8 +271,36 @@ class Golden {
     }
     return out;
   }
+  // the picture as the machine leaves it in memory
+  void write(uint8_t* to) const {
+    const auto p = finish();
+    for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+      const Pixel& q = p[size_t(y * W + x)]; uint8_t* at = to + size_t(y) * size_t((W + 63) / 64 * 256) + size_t(x) * 4;
+      at[0] = q.b; at[1] = q.g; at[2] = q.r; at[3] = uint8_t(std::min<int>(q.back, 255));
+    }
+  }
  private:
   Config style;
+  // Is something nearer the sun than what's at that pixel, at that depth?
+  bool hidden(int x, int y, int z) const {
+    const Sun& u = style.sun;
+    auto wrap = [](int64_t v) { return int32_t(uint32_t(v) << 5) >> 5; };          // 27 bits
+    int up = 0;
+    while (!(z << up & 0x8000)) up++;
+    const int64_t r = 0x7fffffff / (z << up);
+    int at[3];
+    for (int k = 0; k < 3; k++) {
+      const int64_t n = wrap(int64_t(u.place[k][0]) * x + int64_t(u.place[k][1]) * y + u.place[k][2]);
+      at[k] = wrap((n * r >> 8 >> ((u.shift - up) & 31)) + u.place[k][3]);
+    }
+    static const int side[4][2] = {{-3, -1}, {1, -3}, {-1, 3}, {3, 1}};
+    for (int k = 0; k < 2; k++) if (u.soft) at[k] = wrap(at[k] + side[(y & 1) * 2 + (x & 1)][k] * (1 << (u.soft - 1)));
+    if (at[0] < 0 || at[0] >= W * 16 || at[1] < 0 || at[1] >= H * 16) return false;
+    const int64_t slack = std::min<int64_t>(65535, u.slack + std::min<int64_t>(65535, (int64_t(u.slack_far) << (2 * up)) >> 8));
+    const int64_t enough = std::min<int64_t>(65535, std::max<int64_t>(0, at[2] + slack));
+    const uint8_t* there = memory + u.base + size_t(at[1] >> 4) * ((W + 63) / 64 * 256) + size_t(at[0] >> 4) * 4;
+    return (there[1] | there[2] << 8) > enough;
+  }
   // A line goes where the surface's number changes, or where depth jumps: a flat surface's depth
   // changes evenly on screen, so then the change itself changes. Only pixels to the left and above count.
   Layer inked(int x, int y) const {

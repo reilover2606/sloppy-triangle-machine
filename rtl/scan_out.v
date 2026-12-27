@@ -6,20 +6,28 @@
 // even tiles' pixels on the first, the odd tiles' on the second. When the picture
 // ends with an even tile, the second lane has nothing there.
 //
-//   memory -> ink_lines -> pixel_blend -> paper
+//   memory -> ink_lines -> shadows -> pixel_blend -> paper
 module scan_out #(
   parameter WIDTH = 360, parameter HEIGHT = 240, parameter K = 2,
   parameter PIPES = 1, parameter STRIDE = 360, parameter BAW = 17,   // see sloppy_machine
+  parameter SHADOWS = 0, parameter MAP_W = 360, parameter MAP_H = 240,
   parameter MEM = 4                 // clocks from raddr to solid_q and layers_q
 ) (
   input                clk, reset, start,
   input  [56:0]        ink,         // see ink_lines
   input  [29:0]        sheet,       // see paper
+  input  [377:0]       sun,         // see shadows, also for the rest of these
+  input                sun_fresh,
+  output               sun_ask,
+  input                sun_ask_ready,
+  output [31:0]        sun_addr,
+  input                sun_rvalid,
+  input  [127:0]       sun_rdata,
   input  [9:0]         x_first, y_first,   // where this is in the whole picture; read at start
   input                hold,        // pause; pixels already on their way still come out
   output reg           busy,
   output reg [BAW-1:0] raddr,       // the same for both pipes' memories
-  input  [PIPES*44-1:0]   solid_q,
+  input  [PIPES*50-1:0]   solid_q,
   input  [PIPES*K*50-1:0] layers_q,
   output reg           we,
   output reg [BAW-1:0] waddr,
@@ -35,8 +43,9 @@ module scan_out #(
   reg [9:0]      x, y;              // x is in one pipe's memory
   reg [9:0]      x0, y0;
   reg [19:0]     line;              // where the row starts in the picture
-  wire           read = reading && !hold;
-  wire           step = (reading || pushing != 0) && !hold;
+  wire           stop;              // hold, or the shadows are behind
+  wire           read = reading && !stop;
+  wire           step = (reading || pushing != 0) && !stop;
   wire           last = raddr == LAST[BAW-1:0];
   always @(posedge clk) begin
     we    <= !reset && read;        // a pixel is cleared the clock after it's read
@@ -73,7 +82,7 @@ module scan_out #(
   wire [10:0]    a_column;
   assign {a_real, a_first, a_last, a_i, a_x, a_y, a_line, a_column, a_odd} = p[MEM];
 
-  reg  [PIPES*44-1:0]   a_solid;
+  reg  [PIPES*50-1:0]   a_solid;
   reg  [PIPES*K*50-1:0] a_layers;
   wire [PIPES*40-1:0]   a_above;
   genvar g;
@@ -82,7 +91,7 @@ module scan_out #(
       // whose memory this lane's pixel is in
       wire from = PIPES == 2 && (g[0] ^ p[MEM-1][0]);
       always @(posedge clk) begin
-        a_solid[g*44 +: 44] <= solid_q[from*44 +: 44];
+        a_solid[g*50 +: 50] <= solid_q[from*50 +: 50];
         a_layers[g*K*50 +: K*50] <= layers_q[from*K*50 +: K*50];
       end
       // surface and depth of the two pixels above, for every column of the whole picture
@@ -101,7 +110,7 @@ module scan_out #(
       assign a_above[g*40 +: 40] = q2;
       always @(posedge clk) begin
         q1 <= above[at]; q2 <= q1;
-        if (v[MEM] && a_real) above[back_at] <= {q2[19:0], a_solid[g*44+24 +: 20]};
+        if (v[MEM] && a_real) above[back_at] <= {q2[19:0], a_solid[g*50+24 +: 20]};
       end
     end
   endgenerate
@@ -110,7 +119,7 @@ module scan_out #(
   wire [9:0]            l_x, l_y;
   wire [19:0]           l_line;
   wire [10:0]           l_column;
-  wire [PIPES*41-1:0]   l_solid;
+  wire [PIPES*47-1:0]   l_solid;
   wire [PIPES*K*50-1:0] l_layers;
   ink_lines #(.PIPES(PIPES), .K(K)) lines (
     .clk(clk), .reset(reset), .ink(ink), .in_step(v[MEM]), .in_real(a_real), .in_first(a_first), .in_i(a_i), .in_x(a_x), .in_y(a_y),
@@ -118,9 +127,31 @@ module scan_out #(
     .out_step(l_step), .out_last(l_last), .out_x(l_x), .out_y(l_y), .out_line(l_line), .out_column(l_column),
     .out_solid(l_solid), .out_layers(l_layers));
 
+  // shadows, on solid things only: what see-through layers hide or show is darkened, not the layers
+  wire                  h_step, h_last;
+  wire [5:0]            h_x, h_y;
+  wire [19:0]           h_line;
+  wire [10:0]           h_column;
+  wire [PIPES*41-1:0]   h_solid;
+  wire [PIPES*K*50-1:0] h_layers;
+  generate
+    if (SHADOWS != 0) begin : g_shadows
+      shadows #(.PIPES(PIPES), .K(K), .WIDTH(WIDTH), .HEIGHT(HEIGHT), .STRIDE(STRIDE), .MAP_W(MAP_W), .MAP_H(MAP_H), .AW(44)) dark (
+        .clk(clk), .reset(reset), .fresh(sun_fresh), .start(start), .sun(sun), .x_first(x_first), .y_first(y_first),
+        .in_hold(stop), .in_step(l_step), .in_x(l_x), .in_y(l_y), .in_along({l_last, l_x[5:0], l_y[5:0], l_line, l_column}), .in_solid(l_solid), .in_layers(l_layers),
+        .hold(hold), .out_step(h_step), .out_along({h_last, h_x, h_y, h_line, h_column}), .out_solid(h_solid), .out_layers(h_layers),
+        .ask(sun_ask), .ask_ready(sun_ask_ready), .ask_addr(sun_addr), .rvalid(sun_rvalid), .rdata(sun_rdata));
+    end else begin : g_no_shadows
+      assign stop = hold;
+      assign {h_step, h_last, h_x, h_y, h_line, h_column, h_layers} = {l_step, l_last, l_x[5:0], l_y[5:0], l_line, l_column, l_layers};
+      for (g = 0; g < PIPES; g = g + 1) begin : g_bare assign h_solid[g*41 +: 41] = l_solid[g*47 +: 41]; end
+      assign {sun_ask, sun_addr} = 33'd0;
+    end
+  endgenerate
+
   localparam BLEND = 3*K + 4, PAPER = 5;
   reg  [BLEND+PAPER:1] w;
-  always @(posedge clk) w <= reset ? {(BLEND+PAPER){1'b0}} : {w[BLEND+PAPER-1:1], l_step};
+  always @(posedge clk) w <= reset ? {(BLEND+PAPER){1'b0}} : {w[BLEND+PAPER-1:1], h_step};
   wire [PIPES-1:0]     l_ink, b_ink, there;
   wire [PIPES*20-1:0]  l_addr;
   wire [PIPES-1:0]     l_there;
@@ -128,18 +159,18 @@ module scan_out #(
   wire [PIPES*9-1:0]   b_back;
   wire [5:0]           b_x, b_y;
   wire                 is_last;
-  clock_ring #(.DW(12+PIPES), .N(BLEND)) with_blend (.clk(clk), .d({l_x[5:0], l_y[5:0], l_ink}), .q({b_x, b_y, b_ink}));
-  clock_ring #(.DW(1+PIPES*21), .N(BLEND+PAPER)) with_all (.clk(clk), .d({l_last, l_there, l_addr}), .q({is_last, there, out_addr}));
+  clock_ring #(.DW(12+PIPES), .N(BLEND)) with_blend (.clk(clk), .d({h_x, h_y, l_ink}), .q({b_x, b_y, b_ink}));
+  clock_ring #(.DW(1+PIPES*21), .N(BLEND+PAPER)) with_all (.clk(clk), .d({h_last, l_there, l_addr}), .q({is_last, there, out_addr}));
   assign done = w[BLEND+PAPER] && is_last;
   generate
     for (g = 0; g < PIPES; g = g + 1) begin : g_lane
-      wire [10:0] mine = l_column + {7'd0, g[0], 3'd0};
-      assign l_ink[g] = l_solid[g*41+40];
+      wire [10:0] mine = h_column + {7'd0, g[0], 3'd0};
+      assign l_ink[g] = h_solid[g*41+40];
       assign l_there[g] = mine < W32[10:0];
-      assign l_addr[g*20 +: 20] = l_line + {9'd0, mine};
+      assign l_addr[g*20 +: 20] = h_line + {9'd0, mine};
       assign out_valid[g] = w[BLEND+PAPER] && there[g];
       pixel_blend #(.K(K)) blend (
-        .clk(clk), .solid_in(l_solid[g*41 +: 40]), .layers(l_layers[g*K*50 +: K*50]),
+        .clk(clk), .solid_in(h_solid[g*41 +: 40]), .layers(h_layers[g*K*50 +: K*50]),
         .out_rgb(b_rgb[g*24 +: 24]), .out_back(b_back[g*9 +: 9]));
     end
   endgenerate

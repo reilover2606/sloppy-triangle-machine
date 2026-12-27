@@ -16,10 +16,24 @@ int main(int argc, char** argv) {
   sloppy::Scene scene(ram->at(LISTS), LISTS, room, WIDTH, HEIGHT, MOST);
   view.load(scene);
   sloppy_textures(dev, ART, 1);
+  const uint32_t map = view.shadows >= 0 ? scene.set_aside(sloppy_picture_bytes(dev)) : 0;
   double total = 0, worst = 0;
   for (int i = 0; i < view.frames; i++) {
+    double map_ms = 0;
+    if (map) {
+      view.cast(scene, i); sloppy::apply_map(dev, scene, map);
+      Golden g(WIDTH, HEIGHT, LAYERS); g.memory = ram->at(0);
+      const Config config = settings_in([](uint32_t r) { return written[r]; });
+      for (uint32_t t = 0; t < scene.count(); t++) g.draw(get(scene.list_address() + t * 64), config);
+      const uint64_t start = now_ps;
+      sloppy_draw(dev, scene.list_address(), scene.count()); sloppy_end(dev);
+      while (!sloppy_done(dev)) for (int k = 0; k < 50; k++) tick();
+      map_ms = double(now_ps - start) / 1e9;
+      check(map, g, "shadow map " + std::to_string(i));
+    }
     view.draw(scene, i);
     sloppy::apply(dev, view.look, scene, view.distance, view.seconds(i));
+    if (map && !sloppy::apply_shadows(dev, scene, map)) die("no shadows, the numbers don't fit");
     const Config config = settings_in([](uint32_t r) { return written[r]; });
     Golden g(WIDTH, HEIGHT, LAYERS); g.memory = ram->at(0);
     for (uint32_t t = 0; t < scene.count(); t++) g.draw(get(scene.list_address() + t * 64), config);
@@ -28,7 +42,8 @@ int main(int argc, char** argv) {
     const uint64_t start = now_ps;
     sloppy_draw(dev, scene.list_address(), scene.count()); sloppy_end(dev);
     while (!sloppy_done(dev)) for (int k = 0; k < 50; k++) tick();
-    const double ms = double(now_ps - start) / 1e9;
+    const double ms = double(now_ps - start) / 1e9 + map_ms;
+    if (map) printf("(of which the shadow map: %.1f ms)\n", map_ms);
     if (sloppy_status(dev) & SLOPPY_NO_ROOM) die("the machine ran out of room for sorting: too many triangles");
     if (sloppy_status(dev) & (SLOPPY_MEMORY_ERROR | SLOPPY_REFUSED)) die("wrong status after a frame");
     check(to, g, "frame " + std::to_string(i));
