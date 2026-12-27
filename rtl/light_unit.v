@@ -13,9 +13,9 @@
 // the lookup that asked for it gets to the front.
 module light_unit #(parameter LINES_LOG = 6) (        // blocks in the cache: 64 is 4 KB
   input              clk, reset,
-  input      [67:0]  light,          // see below. All of it 0 when there is no light map
   input              in_valid,
   output             in_ready,       // doesn't depend on in_valid
+  input      [67:0]  in_light,       // see below. All of it 0 when there is no light map
   input              in_fresh,       // first of its block
   input      [3:0]   in_block,
   input      [15:0]  in_u, in_v,     // texels, 4 fraction bits
@@ -31,11 +31,8 @@ module light_unit #(parameter LINES_LOG = 6) (        // blocks in the cache: 64
   input      [127:0] rdata
 );
   // the light map's address, spacing (its low bits), and where u and v are 0
-  wire [25:0] start = light[31:6];
-  reg         on0;
-  reg  [25:0] start0;
-  always @(posedge clk) begin on0 <= light[31:0] != 0; start0 <= start; end    // settled before the first pixel
-
+  wire [25:0]  c_start;
+  reg  [25:0]  start1;
   wire         p_valid, p_miss, p_hold, c_empty, hold_l, hold_q;
   wire [3:0]   p_place, unused_level;
   wire [8:0]   p_fu, p_fv;
@@ -44,10 +41,11 @@ module light_unit #(parameter LINES_LOG = 6) (        // blocks in the cache: 64
   reg  [1:0]   corner;
   wire         look = !c_empty && !hold_l && !hold_miss && !clearing;
   cell_pick pick (
-    .clk(clk), .reset(reset), .on(on0), .forget(start != start0), .offset({3'd0, light[49:32]}), .offset_v({3'd0, light[67:50]}),
-    .in_valid(in_valid), .in_ready(in_ready), .in_fresh(in_fresh), .in_block(in_block), .in_level(light[3:0]), .in_u(in_u), .in_v(in_v),
+    .clk(clk), .reset(reset),
+    .in_on(in_light[31:0] != 0), .in_tag(in_light[31:6]), .in_off_u({3'd0, in_light[49:32]}), .in_off_v({3'd0, in_light[67:50]}),
+    .in_valid(in_valid), .in_ready(in_ready), .in_fresh(in_fresh), .in_block(in_block), .in_level(in_light[3:0]), .in_u(in_u), .in_v(in_v),
     .out_valid(p_valid), .out_miss(p_miss), .out_place(p_place), .out_fu(p_fu), .out_fv(p_fv), .out_hold(p_hold),
-    .want_empty(c_empty), .want({unused_level, c_cell}), .want_pop(look && corner == 2'd3));
+    .want_empty(c_empty), .want({unused_level, c_cell}), .want_tag(c_start), .want_pop(look && corner == 2'd3));
 
   // ------------------------------------------------- four lookups for a new cell
   reg          a1, a2, a3, a4;
@@ -65,7 +63,8 @@ module light_unit #(parameter LINES_LOG = 6) (        // blocks in the cache: 64
   always @(posedge clk) begin
     a1 <= !reset && look; a2 <= !reset && a1; a3 <= !reset && a2; a4 <= !reset && a3;
     x1 <= c_cell[9:0] + {9'd0, corner[0]}; y1 <= c_cell[19:10] + {9'd0, corner[1]};
-    line2 <= start0 + {10'd0, near1}; spot2 <= near1[LINES_LOG-1:0]; inner2 <= {y1[1:0], x1[1:0]};
+    start1 <= c_start;
+    line2 <= start1 + {10'd0, near1}; spot2 <= near1[LINES_LOG-1:0]; inner2 <= {y1[1:0], x1[1:0]};
     line3 <= line2; spot3 <= spot2; inner3 <= inner2; tag3 <= tags[spot2];
     line4 <= line3; spot4 <= spot3; inner4 <= inner3; miss4 <= tag3 != {1'b1, line3};
     if (clearing) tags[clear_at] <= 27'd0;

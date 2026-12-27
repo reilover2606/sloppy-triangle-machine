@@ -46,15 +46,16 @@ static void send(const Tri& t) {
   m->tri_valid = 0;
 }
 static std::vector<Pixel> finish(int size) {
-  std::vector<Pixel> out(size);
+  std::vector<Pixel> out(size); std::vector<bool> seen(size);
   int got = 0;
   m->end_frame = 1; tick(); m->end_frame = 0; m->eval();
   for (int i = 0;; i++) {
     if (i > 20000000) die("frame never finished");
-    if (m->pix_valid) {
-      if (int(m->pix_addr) != got || got >= size) die("pixels out of order");
-      const uint32_t c = m->pix_rgb;
-      out[got++] = {uint8_t(c >> 16), uint8_t(c >> 8), uint8_t(c), uint16_t(m->pix_back)};
+    for (int lane = 0; lane < PIPES; lane++) if (m->pix_valid >> lane & 1) {
+      const int at = int(uint64_t(m->pix_addr) >> 20 * lane & 0xfffff);
+      if (at >= size || seen[at]) die("a pixel came twice, or from outside the picture");
+      const uint32_t c = uint32_t(uint64_t(m->pix_rgb) >> 24 * lane);
+      out[at] = {uint8_t(c >> 16), uint8_t(c >> 8), uint8_t(c), uint16_t(m->pix_back >> 9 * lane & 511)}; seen[at] = true; got++;
     }
     const bool done = m->frame_done;
     tick();

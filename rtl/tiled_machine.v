@@ -172,16 +172,17 @@ module tiled_machine #(
     .rec_valid(rec_valid && !sorting), .rec_ready(q_ready), .rec(rec),
     .out_valid(q_valid), .out_ready(q_take), .out_triangle(q_tri), .out_last(q_last), .out_rec(q_rec));
 
-  // the square being drawn
-  reg  [3:0]  col, row;
+  // the square being drawn, and the one coming out
+  reg  [3:0]  col, row, out_col, out_row;
   wire [9:0]  x_far = {col, 6'd63}, y_far = {row, 6'd63};
-  wire        m_ready, m_tri_ready, m_done, m_valid;
-  wire [19:0] m_addr;
-  wire [23:0] m_rgb;
-  wire [8:0]  m_back;
+  wire        m_ready, m_tri_ready, m_taken, m_done;
+  wire [PIPES-1:0]    m_valid;
+  wire [PIPES*20-1:0] m_addr;
+  wire [PIPES*24-1:0] m_rgb;
+  wire [PIPES*9-1:0]  m_back;
   wire [31:0] m_tiles, m_ztests, m_colors, m_solid, m_layers, m_merged, m_misses;
   assign q_take = q_tri ? m_tri_ready : m_ready;
-  sloppy_machine #(.WIDTH(64), .HEIGHT(64), .K(K), .TEXTURE(TEXTURE), .PIPES(PIPES)) machine (
+  sloppy_machine #(.WIDTH(64), .HEIGHT(64), .K(K), .TEXTURE(TEXTURE), .PIPES(PIPES), .BUFFERS(2)) machine (
     .clk(clk), .reset(reset), .budget(budget), .use_lod(use_lod), .use_coarse(use_coarse), .use_soft(use_soft), .use_coarse_light(use_coarse_light), .style(style),
     .shade_clocks(shade_clocks), .obj_err0(obj_err0), .obj_err1(obj_err1), .obj_err2(obj_err2),
     .obj_focal_scale(obj_focal_scale), .obj_distance(obj_distance), .obj_level(obj_level),
@@ -194,12 +195,12 @@ module tiled_machine #(
     .tex_ask(tex_ask), .tex_ask_ready(tex_ask_ready), .tex_addr(tex_addr), .tex_rvalid(tex_rvalid), .tex_rdata(rdata),
     .end_frame(q_valid && q_take && q_last), .ready_for_frame(m_ready),
     .pix_hold(w_hold), .pix_valid(m_valid), .pix_addr(m_addr), .pix_rgb(m_rgb), .pix_back(m_back),
-    .frame_done(m_done), .n_triangles(), .n_tiles(m_tiles), .n_ztests(m_ztests), .n_colors(m_colors),
+    .frame_taken(m_taken), .frame_done(m_done), .n_triangles(), .n_tiles(m_tiles), .n_ztests(m_ztests), .n_colors(m_colors),
     .n_solid(m_solid), .n_layers(m_layers), .n_merged(m_merged), .n_misses(m_misses), .n_clocks());
 
   wire p_idle;
-  pixel_writer #(.COLS(COLS)) pixels (
-    .clk(clk), .reset(reset), .base(picture_base), .col(col), .row(row),
+  pixel_writer #(.COLS(COLS), .PIPES(PIPES)) pixels (
+    .clk(clk), .reset(reset), .base(picture_base), .col(out_col), .row(out_row),
     .pix_valid(m_valid), .pix_addr(m_addr[11:0]), .pix_rgb(m_rgb), .pix_back(m_back), .idle(p_idle),
     .addr_push(p_apush), .addr(p_addr), .data_push(p_dpush), .data(p_data), .data_last(p_last));
 
@@ -215,7 +216,7 @@ module tiled_machine #(
     all_done  <= drawn && p_idle && w_quiet;
     if (reset) begin
       state <= S_CLEAR; clear_at <= 0; ending <= 1'b0; drawn <= 1'b0; fresh_frame <= 1'b1;
-      sort_done <= 1'b0; all_done <= 1'b0; col <= 4'd0; row <= 4'd0;
+      sort_done <= 1'b0; all_done <= 1'b0; col <= 4'd0; row <= 4'd0; out_col <= 4'd0; out_row <= 4'd0;
     end else case (state)
       S_CLEAR: begin
         clear_at <= clear_at + 1'b1;
@@ -227,14 +228,18 @@ module tiled_machine #(
         if (sort_done) state <= S_SETTLE;
       end
       S_SETTLE: if (w_quiet) begin
-        state <= S_DRAW; q_start <= 1'b1; col <= 4'd0; row <= 4'd0; drawn <= 1'b0;
+        state <= S_DRAW; q_start <= 1'b1; col <= 4'd0; row <= 4'd0; out_col <= 4'd0; out_row <= 4'd0; drawn <= 1'b0;
       end
       default: begin
-        if (m_done) begin
+        if (m_taken) begin
           col <= col == CLAST[3:0] ? 4'd0 : col + 4'd1;
-          if (col == CLAST[3:0]) begin
-            row <= row + 4'd1;
-            if (row == RLAST[3:0]) drawn <= 1'b1;
+          if (col == CLAST[3:0]) row <= row + 4'd1;
+        end
+        if (m_done) begin
+          out_col <= out_col == CLAST[3:0] ? 4'd0 : out_col + 4'd1;
+          if (out_col == CLAST[3:0]) begin
+            out_row <= out_row + 4'd1;
+            if (out_row == RLAST[3:0]) drawn <= 1'b1;
           end
         end
         if (all_done) begin

@@ -32,13 +32,13 @@ module texture_unit #(
   parameter LINES_LOG = 9            // blocks in the cache: 512 is 32 KB
 ) (
   input              clk, reset,
-  input      [25:0]  start,          // in blocks
-  input      [1:0]   count_log,      // 0, 1, 2: average 1, 2 or 4 textures
-  input      [3:0]   smaller,        // halvings from 1024x1024, 0 to 8
-  input              see_through, glows,
   input              smooth,
   input              in_valid,
   output             in_ready,
+  input      [25:0]  in_start,       // the texture, in blocks
+  input      [1:0]   in_count_log,   // 0, 1, 2: average 1, 2 or 4 textures
+  input      [3:0]   in_smaller,     // halvings from 1024x1024, 0 to 8
+  input              in_see_through, in_glows,
   input              in_fresh,       // needs a color; the first of its block
   input      [3:0]   in_block,
   input      [3:0]   in_level,       // 0 is full size, up to 8 - smaller
@@ -67,7 +67,7 @@ module texture_unit #(
   wire        hold_f, hold_l;
   wire        stall = clearing || hold_miss || hold_f || hold_l;
   reg  [1:0]  image;
-  wire        final_image = image == (count_log[1] ? 2'd3 : {1'b0, count_log[0]});
+  wire        final_image = image == (in_count_log[1] ? 2'd3 : {1'b0, in_count_log[0]});
   // smooth: the four of a cell take turns
   wire        s_ready, s_empty, s_valid, s_miss, s_hold;
   wire [23:0] s_cell;
@@ -77,13 +77,14 @@ module texture_unit #(
   wire        s_look = smooth && !s_empty && !clearing && !hold_miss && !hold_l;
   wire        look = smooth ? s_look : in_valid && in_fresh && !stall;
   assign in_ready = smooth ? s_ready && !hold_f : !stall && (!in_fresh || final_image);
-  reg  [29:0] which0;
-  always @(posedge clk) which0 <= {start, smaller};      // settled before the first pixel
-  cell_pick pick (
-    .clk(clk), .reset(reset), .on(1'b1), .forget({start, smaller} != which0), .offset(-21'd128), .offset_v(-21'd128),
+  wire [25:0] s_start;
+  wire [3:0]  s_smaller;
+  cell_pick #(.TW(30)) pick (
+    .clk(clk), .reset(reset), 
+    .in_on(1'b1), .in_tag({in_start, in_smaller}), .in_off_u(-21'd128), .in_off_v(-21'd128),
     .in_valid(smooth && in_valid && !hold_f), .in_ready(s_ready), .in_fresh(in_fresh), .in_block(in_block), .in_level(in_level), .in_u(in_u), .in_v(in_v),
     .out_valid(s_valid), .out_miss(s_miss), .out_place(s_place), .out_fu(s_fu), .out_fv(s_fv), .out_hold(s_hold),
-    .want_empty(s_empty), .want(s_cell), .want_pop(s_look && corner == 2'd3));
+    .want_empty(s_empty), .want(s_cell), .want_tag({s_start, s_smaller}), .want_pop(s_look && corner == 2'd3));
 
   // 1: the texel in that size of the texture
   reg         v1, v2, v3, v4, v5;
@@ -91,6 +92,9 @@ module texture_unit #(
   reg  [3:0]  level1;                        // counted from 1024x1024
   wire [9:0]  inside_it = 10'h3ff >> level1;
   reg  [1:0]  image1, image2;
+  reg  [25:0] start1;
+  reg  [LINES_LOG-1:0] start2;
+  reg  [2:0]  kind1, kind2, kind3, kind4, kind5;     // {the last one of its color, how many to average}
   // 2: its block
   reg  [16:0] first1;                        // where this size starts, in blocks
   reg  [25:0] first2;
@@ -107,7 +111,7 @@ module texture_unit #(
   reg  [LINES_LOG-1:0] clear_at;
   wire [LINES_LOG-1:0] near_place = near2[LINES_LOG-1:0];
   wire [LINES_LOG-1:0] mix_place  = {image2, {(LINES_LOG-2){1'b0}}} ^ {{(LINES_LOG-8){1'b0}}, level2, 4'd0}
-                                    ^ start[LINES_LOG-1:0];
+                                    ^ start2;
   integer i;
   always @* case (level1)
     4'd0: first1 = 17'd0;     4'd1: first1 = 17'd65536; 4'd2: first1 = 17'd81920;
@@ -118,9 +122,12 @@ module texture_unit #(
     v1 <= !reset && look; v2 <= !reset && v1; v3 <= !reset && v2; v4 <= !reset && v3; v5 <= !reset && v4;
     tu <= smooth ? s_cell[9:0] + {9'd0, corner[0]} : in_u[13:4] >> in_level;
     tv <= smooth ? s_cell[19:10] + {9'd0, corner[1]} : in_v[13:4] >> in_level;
-    image1 <= smooth ? 2'd0 : image; level1 <= (smooth ? s_cell[23:20] : in_level) + smaller;
+    image1 <= smooth ? 2'd0 : image; level1 <= smooth ? s_cell[23:20] + s_smaller : in_level + in_smaller;
+    start1 <= smooth ? s_start : in_start; start2 <= start1[LINES_LOG-1:0];
+    kind1 <= smooth ? {corner == 2'd3, 2'd0} : {final_image, in_count_log};
+    kind2 <= kind1; kind3 <= kind2; kind4 <= kind3; kind5 <= kind4;
     for (i = 0; i < 8; i = i + 1) begin near2[2*i] <= tu[i+2] && inside_it[i+2]; near2[2*i+1] <= tv[i+2] && inside_it[i+2]; end
-    first2 <= start + {7'd0, image1, first1};
+    first2 <= start1 + {7'd0, image1, first1};
     inner2 <= {tv[1:0], tu[1:0]}; level2 <= level1; image2 <= image1;
     line3 <= first2 + {10'd0, near2}; place3 <= near_place ^ mix_place; inner3 <= inner2;
     line4 <= line3; place4 <= place3; inner4 <= inner3; tag4 <= tags[place3];
@@ -163,9 +170,10 @@ module texture_unit #(
   wire         l_empty, l_quiet, l_pop, l_miss, t_hold, four_hold;
   wire [LINES_LOG-1:0] l_place;
   wire [3:0]   l_inner;
-  sync_fifo #(.DW(1+LINES_LOG+4), .LOG(6), .ROOM(8)) lookups (
-    .clk(clk), .reset(reset), .push(v5), .pop(l_pop), .din({miss5, place5, inner5}),
-    .head({l_miss, l_place, l_inner}), .empty(l_empty), .quiet(l_quiet), .nearly_full(hold_l));
+  wire [2:0]   l_kind;
+  sync_fifo #(.DW(3+1+LINES_LOG+4), .LOG(6), .ROOM(8)) lookups (
+    .clk(clk), .reset(reset), .push(v5), .pop(l_pop), .din({kind5, miss5, place5, inner5}),
+    .head({l_kind, l_miss, l_place, l_inner}), .empty(l_empty), .quiet(l_quiet), .nearly_full(hold_l));
   reg  [127:0] cache [0:(4<<LINES_LOG)-1];   // a row of a block in each word
   reg  [1:0]   beat;
   reg          filled;
@@ -175,31 +183,33 @@ module texture_unit #(
 
   reg          w1, w2, w3;
   reg  [127:0] row1;
-  reg  [1:0]   x1, seen;
+  reg  [1:0]   x1;
+  reg  [2:0]   lk1, lk2;
+  reg  [1:0]   many3;
+  reg          first;                        // of its color
   reg  [31:0]  texel2;
-  reg          hole3, glow3;                 // decided by the first texture
+  reg          hole3, glow3;                 // the first texture's marks
   reg  [29:0]  sum3;                         // three of 10 bits
   reg  [103:0] four3;                        // smooth: the cell, put together
-  wire         final_seen = seen == (smooth || count_log[1] ? 2'd3 : {1'b0, count_log[0]});
   always @(posedge clk) begin
     if (r_pop) cache[{l_place, beat}] <= r_data;
-    row1 <= cache[{l_place, l_inner[3:2]}]; x1 <= l_inner[1:0];
+    row1 <= cache[{l_place, l_inner[3:2]}]; x1 <= l_inner[1:0]; lk1 <= l_kind; lk2 <= lk1; many3 <= lk2[1:0];
     texel2 <= row1[x1*32 +: 32];
-    if (w2 && seen == 2'd0) begin hole3 <= see_through && !texel2[31]; glow3 <= glows && !texel2[24]; end
+    if (w2 && first) begin hole3 <= !texel2[31]; glow3 <= !texel2[24]; end
     if (w2) for (i = 0; i < 3; i = i + 1)
-      sum3[i*10 +: 10] <= (seen == 2'd0 ? 10'd0 : sum3[i*10 +: 10]) + {2'd0, texel2[i*8 +: 8]};
+      sum3[i*10 +: 10] <= (first ? 10'd0 : sum3[i*10 +: 10]) + {2'd0, texel2[i*8 +: 8]};
     if (w2) four3 <= {texel2[31], texel2[24], texel2[23:0], four3[103:26]};
-    w1 <= !reset && l_pop; w2 <= !reset && w1; w3 <= !reset && w2 && final_seen;
+    w1 <= !reset && l_pop; w2 <= !reset && w1; w3 <= !reset && w2 && lk2[2];
     if (reset) begin
-      beat <= 2'd0; filled <= 1'b0; seen <= 2'd0;
+      beat <= 2'd0; filled <= 1'b0; first <= 1'b1;
     end else begin
       if (r_pop) beat <= beat + 2'd1;
       if (filled_block) filled <= 1'b1; else if (l_pop) filled <= 1'b0;
-      if (w2) seen <= final_seen ? 2'd0 : seen + 2'd1;
+      if (w2) first <= lk2[2];
     end
   end
-  wire [23:0] average = count_log[1] ? {sum3[29:22], sum3[19:12], sum3[9:2]}
-                      : count_log[0] ? {sum3[28:21], sum3[18:11], sum3[8:1]}
+  wire [23:0] average = many3[1] ? {sum3[29:22], sum3[19:12], sum3[9:2]}
+                      : many3[0] ? {sum3[28:21], sum3[18:11], sum3[8:1]}
                       : {sum3[27:20], sum3[17:10], sum3[7:0]};
 
   wire         m_valid;
@@ -212,12 +222,12 @@ module texture_unit #(
 
   // ------------------------------------------------- pixels, waiting for theirs
   wire         f_empty, f_quiet, f_pop, f_fresh, t_empty, o_empty, o_quiet, o_hold;
-  wire         t_hole, t_glow;
+  wire         t_hole, t_glow, f_see, f_glows;
   wire [23:0]  f_rgb, t_texel;
   wire [PW-1:0] f_data;
-  sync_fifo #(.DW(24+PW), .LOG(6), .ROOM(2)) pixels (
-    .clk(clk), .reset(reset), .push(in_valid && in_ready), .pop(f_pop), .din({in_rgb, in_data}),
-    .head({f_rgb, f_data}), .empty(f_empty), .quiet(f_quiet), .nearly_full(hold_f));
+  sync_fifo #(.DW(2+24+PW), .LOG(6), .ROOM(2)) pixels (
+    .clk(clk), .reset(reset), .push(in_valid && in_ready), .pop(f_pop), .din({in_see_through, in_glows, in_rgb, in_data}),
+    .head({f_see, f_glows, f_rgb, f_data}), .empty(f_empty), .quiet(f_quiet), .nearly_full(hold_f));
   // moves in step with pixels; on its own it fits in faster memory
   sync_fifo #(.DW(1), .LOG(6)) kinds (
     .clk(clk), .reset(reset), .push(in_valid && in_ready), .pop(f_pop), .din(in_fresh),
@@ -239,10 +249,10 @@ module texture_unit #(
     end
   endgenerate
   assign f_pop = !f_empty && (smooth ? m_valid : !f_fresh || !t_empty) && !o_hold;
-  wire   glow0 = smooth ? glows && !m_plain : f_fresh && t_glow;
+  wire   glow0 = f_glows && (smooth ? !m_plain : f_fresh && t_glow);
   always @(posedge clk) begin
     fresh1 <= f_fresh; data1 <= f_data;
-    hole1 <= smooth ? see_through && !m_solid : t_hole; hole2 <= hole1; glow1 <= glow0; glow2 <= glow1;
+    hole1 <= f_see && (smooth ? !m_solid : t_hole); hole2 <= hole1; glow1 <= glow0; glow2 <= glow1;
     rgb1 <= glow0 ? {3{8'd128}} : f_rgb; tex1 <= smooth ? m_texel : t_texel;
     fresh2 <= fresh1; data2 <= data1;
     for (i = 0; i < 3; i = i + 1) lit2[i*16 +: 16] <= {8'd0, rgb1[i*8 +: 8]} * {8'd0, tex1[i*8 +: 8]};

@@ -7,12 +7,17 @@
 // Raise end_frame for one clock after the last one. The picture comes out as a
 // stream of pixels, ending with frame_done. The settings must not change
 // between a frame's first triangle and its frame_done.
+//
+// With BUFFERS = 2 there are two memories for the picture, and the next frame's triangles
+// can be sent while the last frame comes out. frame_taken is high for one clock when a
+// frame starts to come out; the next frame's x_first and so on must be there a clock later.
 module sloppy_machine #(
   parameter WIDTH  = 360,   // both must be multiples of 8, at most 1024
   parameter HEIGHT = 240,
   parameter K      = 2,     // see-through layers kept per pixel
   parameter TEXTURE = 0,    // 1 to multiply colors by textures from outside memory
-  parameter PIPES  = 1      // pixels per clock, 1 or 2
+  parameter PIPES  = 1,     // pixels per clock, 1 or 2
+  parameter BUFFERS = 1     // pictures in memory, 1 or 2
 ) (
   input              clk, reset,
   // settings
@@ -47,19 +52,18 @@ module sloppy_machine #(
   input              tex_rvalid,
   input      [127:0] tex_rdata,
   // picture
-  input              pix_hold,       // stop soon: up to 16 more pixels may come
-  output             pix_valid,
-  output     [19:0]  pix_addr,
-  output     [23:0]  pix_rgb,
-  output     [8:0]   pix_back,
+  input              pix_hold,       // stop soon: 16 more clocks of pixels may come
+  output     [PIPES-1:0]    pix_valid,     // see scan_out
+  output     [PIPES*20-1:0] pix_addr,
+  output     [PIPES*24-1:0] pix_rgb,
+  output     [PIPES*9-1:0]  pix_back,
+  output             frame_taken,
   output             frame_done,
-  // counts since the frame began
+  // counts for the frame that's coming out
   output reg [31:0]  n_triangles, n_tiles, n_ztests, n_colors,
                      n_solid, n_layers, n_merged, n_misses, n_clocks
 );
   localparam EW = 36, DW = 21;
-  localparam DEPTH = WIDTH*HEIGHT;
-  localparam AW = $clog2(DEPTH);
   // with two pipes, each has a memory for its half of the tiles
   localparam STRIDE = PIPES == 2 ? (WIDTH + 15) / 16 * 8 : WIDTH;
   localparam BANK = STRIDE*HEIGHT, BAW = $clog2(BANK);
@@ -116,7 +120,9 @@ module sloppy_machine #(
   wire [3:0] level;
   assign {x0, x1, y0, y1, e_first, bias, dex, dey, area, recip, band, rband, level, lod, light, tex, tex_v, tex_u, z, rgb} = t;
 
-  wire tile_valid, tile_ready, tile_tested, pipe_idle;
+  wire tile_valid, tile_ready, tile_tested, pipe_idle, walker_idle, slot_we, tile_added;
+  wire [3:0] slot, tile_slot;
+  reg  slot_free;
   wire [63:0] tile_mask;
   wire [6:0] tile_x, tile_y;
   wire [3*EW-1:0] tile_e;
@@ -125,7 +131,24 @@ module sloppy_machine #(
     .x0(x0), .x1(x1), .y0(y0), .y1(y1), .e_first(e_first), .bias(bias), .dex(dex), .dey(dey),
     .tile_valid(tile_valid), .tile_ready(tile_ready), .tile_mask(tile_mask),
     .tile_x(tile_x), .tile_y(tile_y), .tile_e(tile_e),
-    .pixels_idle(pipe_idle), .tile_tested(tile_tested));
+    .tile_slot(tile_slot), .slot(slot), .slot_we(slot_we), .slot_free(slot_free), .tile_added(tile_added),
+    .idle(walker_idle), .tile_tested(tile_tested));
+
+  // How many tiles of each slot's triangle aren't finished. A slot is free again at 0.
+  localparam TW = $clog2(WIDTH*HEIGHT/64 + 1) + 1;
+  reg  [TW-1:0] tiles_of [0:15];
+  wire [PIPES-1:0] gone;
+  wire [PIPES*4-1:0] gone_slot;
+  wire [3:0]    next_slot = slot + 4'd1;
+  integer j;
+  always @(posedge clk) begin
+    for (j = 0; j < 16; j = j + 1)
+      if (reset) tiles_of[j] <= 0;
+      else tiles_of[j] <= tiles_of[j] + {{(TW-1){1'b0}}, tile_added && slot == j[3:0]}
+                          - {{(TW-1){1'b0}}, gone[0] && gone_slot[3:0] == j[3:0]}
+                          - {{(TW-1){1'b0}}, PIPES == 2 && gone[PIPES-1] && gone_slot[PIPES*4-1 -: 4] == j[3:0]};
+    slot_free <= !reset && tiles_of[next_slot] == 0;     // settled long before the next triangle
+  end
 
   // each pipe has its own share of the memory, and reads its own textures
   wire [PIPES-1:0] p_ready, p_idle, p_swe, p_lwe, ev_ztest, ev_color, ev_merged, p_ask, p_ask_ready, p_rvalid;
@@ -135,30 +158,31 @@ module sloppy_machine #(
   wire [PIPES*K*48-1:0] b_layers;
   wire         s_busy, s_we;
   wire [BAW-1:0] s_raddr, s_waddr;
-  wire [PIPES-1:0] s_bank;                   // whose memory the scan is writing to
+  reg          front;                        // with two pictures: which is being drawn
   wire         owner = PIPES == 2 && (tile_x[0] ^ tile_y[0]);
   assign       tile_ready = p_ready[owner];
   assign       pipe_idle = &p_idle;
-  genvar g;
+  genvar g, h;
   generate
     for (g = 0; g < PIPES; g = g + 1) begin : g_pipe
       wire            mine_valid, mine_ready, mine_quiet, idle;
       wire [63:0]     mine_mask;
       wire [6:0]      mine_x, mine_y;
       wire [3*EW-1:0] mine_e;
+      wire [3:0]      mine_slot;
       if (PIPES == 1) begin : g_direct
         assign mine_valid = tile_valid;
         assign p_ready[g] = mine_ready;
         assign mine_quiet = 1'b1;
-        assign {mine_mask, mine_x, mine_y, mine_e} = {tile_mask, tile_x, tile_y, tile_e};
+        assign {mine_slot, mine_mask, mine_x, mine_y, mine_e} = {tile_slot, tile_mask, tile_x, tile_y, tile_e};
       end else begin : g_queue
         // so that one pipe's slow tile doesn't keep the other waiting
         wire full, empty;
         assign p_ready[g] = !full;
         assign mine_valid = !empty;
-        sync_fifo #(.DW(64+14+3*EW), .LOG(3), .ROOM(1)) tiles (
+        sync_fifo #(.DW(4+64+14+3*EW), .LOG(3), .ROOM(1)) tiles (
           .clk(clk), .reset(reset), .push(tile_valid && !full && owner == g[0]), .pop(mine_valid && mine_ready),
-          .din({tile_mask, tile_x, tile_y, tile_e}), .head({mine_mask, mine_x, mine_y, mine_e}),
+          .din({tile_slot, tile_mask, tile_x, tile_y, tile_e}), .head({mine_slot, mine_mask, mine_x, mine_y, mine_e}),
           .empty(empty), .quiet(mine_quiet), .nearly_full(full));
       end
       assign p_idle[g] = idle && mine_quiet;
@@ -173,29 +197,40 @@ module sloppy_machine #(
         .tex_base(tex_base), .tex_count_log(tex_count_log),
         .tex_ask(p_ask[g]), .tex_ask_ready(p_ask_ready[g]), .tex_addr(p_ask_addr[g*32 +: 32]), .tex_rvalid(p_rvalid[g]), .tex_rdata(tex_rdata),
         .tile_valid(mine_valid), .tile_ready(mine_ready), .tile_mask(mine_mask),
-        .tile_x(mine_x), .tile_y(mine_y), .tile_e(mine_e), .idle(idle),
-        .mem_raddr(p_raddr), .solid_q(b_solid[g*40 +: 40]), .layers_q(b_layers[g*K*48 +: K*48]),
+        .tile_x(mine_x), .tile_y(mine_y), .tile_e(mine_e), .tile_slot(mine_slot), .tile_gone(gone[g]), .gone_slot(gone_slot[g*4 +: 4]),
+        .tri_we(slot_we), .tri_slot(slot), .idle(idle),
+        .mem_raddr(p_raddr), .solid_q(d_solid), .layers_q(d_layers),
         .solid_we(p_swe[g]), .solid_d(p_solid_d), .layers_we(p_lwe[g]), .layers_d(p_layers_d),
         .mem_waddr(p_waddr), .ev_ztest(ev_ztest[g]), .ev_color(ev_color[g]), .ev_merged(ev_merged[g]), .ev_miss(ev_miss[g*2 +: 2]));
 
-      // the memory's inputs come from registers, which takes one of MEM's clocks
-      reg             solid_we, layer_we;
-      reg  [BAW-1:0]  waddr, raddr;
-      reg  [39:0]     solid_d;
-      reg  [K*48-1:0] layers_d;
-      wire            wipe = state == S_CLEAR || (s_we && s_bank[g]);
-      always @(posedge clk) begin
-        solid_we <= wipe || p_swe[g];
-        layer_we <= wipe || p_lwe[g];
-        waddr    <= state == S_CLEAR ? clear_addr : s_we ? s_waddr : p_waddr;
-        solid_d  <= wipe ? 40'd0 : p_solid_d;
-        layers_d <= wipe ? {(K*48){1'b0}} : p_layers_d;
-        raddr    <= s_busy ? s_raddr : p_raddr;
+      // The memory: a picture being drawn, and with two of them also one coming out.
+      // Its inputs come from registers, which takes one of MEM's clocks.
+      wire [39:0]     m_solid [0:BUFFERS-1];
+      wire [K*48-1:0] m_layers [0:BUFFERS-1];
+      wire [39:0]     d_solid = m_solid[BUFFERS == 2 && front];
+      wire [K*48-1:0] d_layers = m_layers[BUFFERS == 2 && front];
+      assign b_solid[g*40 +: 40] = m_solid[BUFFERS == 2 && !front];
+      assign b_layers[g*K*48 +: K*48] = m_layers[BUFFERS == 2 && !front];
+      for (h = 0; h < BUFFERS; h = h + 1) begin : g_picture
+        reg             solid_we, layer_we;
+        reg  [BAW-1:0]  waddr, raddr;
+        reg  [39:0]     solid_d;
+        reg  [K*48-1:0] layers_d;
+        wire            drawing = BUFFERS == 1 || front == h[0], out = BUFFERS == 1 || !drawing;
+        wire            wipe = state == S_CLEAR || (s_we && out);
+        always @(posedge clk) begin
+          solid_we <= wipe || (p_swe[g] && drawing);
+          layer_we <= wipe || (p_lwe[g] && drawing);
+          waddr    <= state == S_CLEAR ? clear_addr : wipe ? s_waddr : p_waddr;
+          solid_d  <= wipe ? 40'd0 : p_solid_d;
+          layers_d <= wipe ? {(K*48){1'b0}} : p_layers_d;
+          raddr    <= out && (s_busy || BUFFERS == 2) ? s_raddr : p_raddr;
+        end
+        pixel_ram #(.DW(40), .AW(BAW), .DEPTH(BANK), .DELAY(MEM-1)) solid_ram (
+          .clk(clk), .we(solid_we), .waddr(waddr), .wdata(solid_d), .raddr(raddr), .rdata(m_solid[h]));
+        pixel_ram #(.DW(K*48), .AW(BAW), .DEPTH(BANK), .DELAY(MEM-1)) layer_ram (
+          .clk(clk), .we(layer_we), .waddr(waddr), .wdata(layers_d), .raddr(raddr), .rdata(m_layers[h]));
       end
-      pixel_ram #(.DW(40), .AW(BAW), .DEPTH(BANK), .DELAY(MEM-1)) solid_ram (
-        .clk(clk), .we(solid_we), .waddr(waddr), .wdata(solid_d), .raddr(raddr), .rdata(b_solid[g*40 +: 40]));
-      pixel_ram #(.DW(K*48), .AW(BAW), .DEPTH(BANK), .DELAY(MEM-1)) layer_ram (
-        .clk(clk), .we(layer_we), .waddr(waddr), .wdata(layers_d), .raddr(raddr), .rdata(b_layers[g*K*48 +: K*48]));
     end
     if (PIPES == 1) begin : g_ask_direct
       assign tex_ask = p_ask;
@@ -210,16 +245,33 @@ module sloppy_machine #(
     end
   endgenerate
 
-  wire [AW-1:0] s_addr;
-  wire scan_start = state == S_FLUSH && setup_idle && q_quiet && pipe_idle;
-  scan_out #(.WIDTH(WIDTH), .HEIGHT(HEIGHT), .STRIDE(STRIDE), .PIPES(PIPES), .BAW(BAW), .AW(AW), .K(K), .MEM(MEM)) scan (
+  // Everything must be quiet for a few clocks, so that the last counts get in too.
+  reg  [2:0] still;
+  wire       scan_start = state == S_FLUSH && (&still) && !s_busy;
+  assign     frame_taken = scan_start;
+  always @(posedge clk) begin
+    still <= state == S_FLUSH && !scan_start ? {still[1:0], setup_idle && q_quiet && walker_idle && pipe_idle} : 3'd0;
+    if (reset) front <= 1'b0; else if (scan_start) front <= BUFFERS == 2 && !front;
+  end
+  scan_out #(.WIDTH(WIDTH), .HEIGHT(HEIGHT), .STRIDE(STRIDE), .PIPES(PIPES), .BAW(BAW), .K(K), .MEM(MEM)) scan (
     .clk(clk), .reset(reset), .start(scan_start), .hold(pix_hold), .busy(s_busy),
     .raddr(s_raddr), .solid_q(b_solid), .layers_q(b_layers),
-    .we(s_we), .bank(s_bank), .waddr(s_waddr), .out_valid(pix_valid), .out_addr(s_addr),
+    .we(s_we), .waddr(s_waddr), .out_valid(pix_valid), .out_addr(pix_addr),
     .out_rgb(pix_rgb), .out_back(pix_back), .done(frame_done));
-  assign pix_addr = {{(20-AW){1'b0}}, s_addr};
 
   // counts from every pipe, a clock later
+  reg [31:0] c_triangles, c_tiles, c_ztests, c_colors, c_solid, c_layers, c_merged, c_misses, c_clocks;
+  always @(posedge clk) if (scan_start) begin
+    n_triangles <= c_triangles;
+    n_tiles <= c_tiles;
+    n_ztests <= c_ztests;
+    n_colors <= c_colors;
+    n_solid <= c_solid;
+    n_layers <= c_layers;
+    n_merged <= c_merged;
+    n_misses <= c_misses;
+    n_clocks <= c_clocks;
+  end
   reg [1:0] m_ztest, m_color, m_solid, m_layer, m_merged;
   reg [2:0] m_miss;
   integer i;
@@ -247,8 +299,8 @@ module sloppy_machine #(
   always @(posedge clk)
     if (reset) begin
       state <= S_CLEAR; clear_addr <= 0; fresh_frame <= 1'b1; starts <= 1'b0; taken <= 1'b0;
-      n_triangles <= 0; n_tiles <= 0; n_ztests <= 0; n_colors <= 0;
-      n_solid <= 0; n_layers <= 0; n_merged <= 0; n_misses <= 0; n_clocks <= 0;
+      c_triangles <= 0; c_tiles <= 0; c_ztests <= 0; c_colors <= 0;
+      c_solid <= 0; c_layers <= 0; c_merged <= 0; c_misses <= 0; c_clocks <= 0;
     end else begin
       case (state)
         S_CLEAR: begin
@@ -256,28 +308,28 @@ module sloppy_machine #(
           if (clear_addr == LAST[BAW-1:0]) state <= S_DRAW;
         end
         S_DRAW:  if (end_frame) state <= S_FLUSH;
-        S_FLUSH: if (scan_start) state <= S_SCAN;
-        default: if (frame_done) begin state <= S_DRAW; fresh_frame <= 1'b1; end
+        S_FLUSH: if (scan_start) begin state <= BUFFERS == 2 ? S_DRAW : S_SCAN; fresh_frame <= 1'b1; end
+        default: if (frame_done) state <= S_DRAW;
       endcase
       if (fresh_frame && (take || end_frame)) begin
         fresh_frame <= 1'b0;
       end
       // these start again a clock later, long before there is anything to count
       starts <= fresh_frame && (take || end_frame); taken <= take;
-      n_triangles <= (starts ? 32'd0 : n_triangles) + {31'd0, taken};
+      c_triangles <= (starts ? 32'd0 : c_triangles) + {31'd0, taken};
       if (starts) begin
-        n_clocks <= 32'd2;                      // this one and the one before
-        n_tiles <= 0; n_ztests <= 0; n_colors <= 0;
-        n_solid <= 0; n_layers <= 0; n_merged <= 0; n_misses <= 0;
+        c_clocks <= 32'd2;                      // this one and the one before
+        c_tiles <= 0; c_ztests <= 0; c_colors <= 0;
+        c_solid <= 0; c_layers <= 0; c_merged <= 0; c_misses <= 0;
       end else begin
-        if (!fresh_frame && (state == S_DRAW || state == S_FLUSH)) n_clocks <= n_clocks + 32'd1;  // drawing only
-        n_tiles     <= n_tiles     + {31'd0, tile_tested};
-        n_ztests    <= n_ztests    + {30'd0, m_ztest};
-        n_colors    <= n_colors    + {30'd0, m_color};
-        n_solid     <= n_solid     + {30'd0, m_solid};
-        n_layers    <= n_layers    + {30'd0, m_layer};
-        n_merged   <= n_merged   + {30'd0, m_merged};
-        n_misses    <= n_misses    + {29'd0, m_miss};
+        if (!fresh_frame && (state == S_DRAW || state == S_FLUSH)) c_clocks <= c_clocks + 32'd1;  // drawing only
+        c_tiles     <= c_tiles     + {31'd0, tile_tested};
+        c_ztests    <= c_ztests    + {30'd0, m_ztest};
+        c_colors    <= c_colors    + {30'd0, m_color};
+        c_solid     <= c_solid     + {30'd0, m_solid};
+        c_layers    <= c_layers    + {30'd0, m_layer};
+        c_merged   <= c_merged   + {30'd0, m_merged};
+        c_misses    <= c_misses    + {29'd0, m_miss};
       end
     end
 endmodule
