@@ -834,6 +834,39 @@ All with full shadows and Oklab colors, at 1008x672 and 150 MHz. The slow memory
   look it's 1.5%, because light and color go in steps there, and a small difference can end up on the other side of one.
 - What's left for the helmet is mostly what it reflects.
 
+## Where the time goes now
+
+The toy car's 24.7 ms, counted clock by clock. Within the drawing, every clock of one of the two pixel pipes counts for one reason:
+
+| | ms |
+| --- | --- |
+| Shadow map: sorting | 1.9 |
+| Shadow map: drawing | 2.5 |
+| Shadow map: waiting until the last square has gone to memory | 2.0 |
+| Picture: sorting | 3.0 |
+| Picture: testing pixels, one every clock | 5.9 |
+| Picture: no tile, as the walker can't get rid of one for the other pipe | 3.1 |
+| Picture: no tile for other reasons, or getting one ready | 3.3 |
+| Picture: a tile waits until an earlier one with the same pixels has its colors | 1.4 |
+| Picture: stopped, because the pixels before it wait for their colors | 1.2 |
+| Picture: the rest | 0.4 |
+
+Then the same frame with one thing out of the way at a time, in simulation only:
+
+| | Toy car | Damaged helmet |
+| --- | --- | --- |
+| As it is | 24.7 ms | 9.8 ms |
+| Memory that answers at once | 23.9 ms | 9.6 ms |
+| Tiles never wait for an earlier one's colors (some pixels are wrong then) | 23.9 ms | 9.7 ms |
+| Longer queues, 128 triangles and 64 tiles in the pipes | 23.6 ms | 9.7 ms |
+| Small caches 16 to 32 times as large | 22.6 ms | 9.6 ms |
+| The last three together | 20.7 ms | 9.4 ms |
+
+So the pixel pipes have no single holdup, and even all of that saves only 4 ms. The two plain ones are elsewhere:
+
+- **Sorting takes 4.9 ms because it reads too much.** It gets all 64 bytes of a triangle, 4 clocks each, and uses 12 of them.
+- **The shadow map leaves at two pixels per clock**, however little is on it. The wait for that is 2.0 ms here, and 2.1 of the helmet's 9.8 ms.
+
 ## How big, and how fast
 
 As Yosys counts it for a Lattice ECP5, the whole machine with textures at 1008x672:
