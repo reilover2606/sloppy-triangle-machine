@@ -244,7 +244,7 @@ static int run_random(int frames, unsigned seed) {
       if (int(sloppy_level(dev, e, scale, dist)) != golden_level(c, ei, scale, dist)) die(name + ": wrong level"); }
     const bool by_irq = R(0, 1); sloppy_status(dev);
     reg_write(SLOPPY_STATUS, SLOPPY_DONE); reg_write(SLOPPY_IRQ, by_irq ? SLOPPY_DONE : 0);
-    Golden g(WIDTH, HEIGHT, LAYERS, art); g.memory = ram->at(0);
+    Golden g(WIDTH, HEIGHT, LAYERS, art); g.memory = ram->at(0); g.settings(c);
     uint32_t at = LISTS;
     for (int left = R(0, 3) ? R(50, 500) : R(0, 1); left > 0;) {
       const int count = std::min(left, R(1, 25));

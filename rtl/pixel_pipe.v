@@ -74,6 +74,7 @@ module pixel_pipe #(
   input  [K*56-1:0]      layers_q,
   output                 solid_we,
   output [55:0]          solid_d,       // {how much light is the sun's, surface number, z, rgb}
+  input                  solid_only,        // a shadow map: glass and soft edges leave nothing
   output                 layers_we,
   output [K*56-1:0]      layers_d,
   output [AW-1:0]        mem_waddr,
@@ -732,7 +733,7 @@ module pixel_pipe #(
   delay #(.DW(AW+56), .N(INSERT)) hold_write (
     .clk(clk), .d({t_addr4, t_sun4, t_surface4, t_z4, t_rgb4}), .q({mem_waddr, solid_d}));
   assign solid_we  = w[INSERT] && w_opaque;
-  assign layers_we = w[INSERT] && !w_opaque;
+  assign layers_we = w[INSERT] && !w_opaque && !solid_only;
   assign ev_merged = layers_we && merged;
 
   assign idle = !(c_valid || t_valid || r_valid || p_valid || v != 0 || !n_quiet || m_valid || !q_quiet || s_valid || lighting || w != 0);

@@ -46,6 +46,7 @@ processor -> control (AXI4-Lite registers, interrupt) -> tiled_machine <-> memor
 | `pixel_pipe.v`, `tri_field.v` | Depth test, color, coarser shading, soft edges, for several triangles at once |
 | `edge_share.v`, `edge_ramp.v`, `mix3.v` | The pixel pipe's arithmetic, in short steps |
 | `layer_insert.v` | Keeps a pixel's see-through layers sorted, and merges two when there are too many |
+| `map_out.v` | The short way out for a shadow map: just depths, twice as fast |
 | `scan_out.v`, `pixel_blend.v`, `blend_layer.v` | Blend the layers and send the picture out, a pixel per clock for each pipe |
 | `shadows.v`, `shadow_place.v`, `recip16.v`, `shadow_lane.v`, `shadow_blur.v` | Shadows from a map, on the way out: where a pixel is on the map, a 16 KB cache for each pipe, and soft edges |
 | `color_table.v`, `root_pipe.v` | Color grades from a table, and square roots for blending light |
@@ -834,9 +835,9 @@ All with full shadows and Oklab colors, at 1008x672 and 150 MHz. The slow memory
   look it's 1.5%, because light and color go in steps there, and a small difference can end up on the other side of one.
 - What's left for the helmet is mostly what it reflects.
 
-## Where the time goes now
+## Where the time goes
 
-The toy car's 24.7 ms, counted clock by clock. Within the drawing, every clock of one of the two pixel pipes counts for one reason:
+The toy car's 24.7 ms at this point, counted clock by clock. Within the drawing, every clock of one of the two pixel pipes counts for one reason:
 
 | | ms |
 | --- | --- |
@@ -862,10 +863,26 @@ Then the same frame with one thing out of the way at a time, in simulation only:
 | Small caches 16 to 32 times as large | 22.6 ms | 9.6 ms |
 | The last three together | 20.7 ms | 9.4 ms |
 
-So the pixel pipes have no single holdup, and even all of that saves only 4 ms. The two plain ones are elsewhere:
+So the pixel pipes have no single holdup, and even all of that saves only 4 ms. The two plain ones were elsewhere:
 
-- **Sorting takes 4.9 ms because it reads too much.** It gets all 64 bytes of a triangle, 4 clocks each, and uses 12 of them.
-- **The shadow map leaves at two pixels per clock**, however little is on it. The wait for that is 2.0 ms here, and 2.1 of the helmet's 9.8 ms.
+- **Sorting took 4.9 ms because it read too much.** It got all 64 bytes of a triangle, 4 clocks each, and used 12 of them. Now it reads just
+  the first 16, and takes 2.9 ms.
+- **The shadow map left at two pixels per clock**, however little was on it. The wait for that was 2.0 ms here, and 2.1 of the helmet's 9.8 ms. Now
+  it has a way out of its own (`map_out.v`), without blending, lines and colors, at four pixels per clock. That's all the
+  memory port can take. For that, even and odd columns have a memory each. Only solid things are on a map now: glass and soft edges leave nothing there.
+
+| 1008x672 at 150 MHz | Before | After | Slow memory, before | after |
+| --- | --- | --- | --- | --- |
+| Toy car, plain, full shadows | 24.7 ms | 21.6 ms | 56.7 ms | 43.2 ms |
+| Damaged helmet, plain, full shadows | 9.8 ms | 8.5 ms | 21.7 ms | 20.4 ms |
+| Corset, plain, full shadows | 9.9 ms | 8.6 ms | | |
+| Boom box, plain, full shadows | 8.5 ms | 7.3 ms | | |
+| Fox, plain, full shadows | 7.9 ms | 6.7 ms | | |
+| Lantern, pen, full shadows | 7.2 ms | 5.9 ms | | |
+| Walking man, comic, full shadows | 7.2 ms | 5.9 ms | | |
+
+Without shadows, only models with many triangles gain. Sorting now makes a request to memory for each triangle. The simulated memory
+takes those without a break, but a real port may allow fewer at a time, and then it would gain less.
 
 ## How big, and how fast
 
@@ -879,13 +896,14 @@ As Yosys counts it for a Lattice ECP5, the whole machine with textures at 1008x6
 | Two pipes, after the slimming | 66,500 | 23,400 | 216 | 243 |
 | Two pipes, with glass, shine, bumps, shadows and colors | 88,300 | 33,300 | 318 | 325 |
 | Two pipes, with faster small triangles | 89,400 | 38,700 | 315 | 343 |
-| Two pipes, now, with squeezed textures | 90,600 | 39,500 | 315 | 343 |
+| Two pipes, with squeezed textures | 90,600 | 39,500 | 315 | 343 |
+| Two pipes, now, with less to sort and quicker shadow maps | 91,600 | 40,800 | 315 | 347 |
 
 It got smaller although it does more, because the 64 pixel testers no longer each step three 33-bit numbers. One
 set steps for all of them, and a tester keeps three signs. That took out 6,000 registers, and two signals that had to
 reach 6,300 places in one clock. Triangle setup lost a similar one, with 2,400 places. The memory went into the shared store.
 
-**On a Kria's chip it runs at up to 173.7 MHz** with two pipes and everything above except squeezed textures, says Vivado's `timing.tcl` when it aims for
+**On a Kria's chip it runs at up to 173.7 MHz** with two pipes and everything up to the faster small triangles, says Vivado's `timing.tcl` when it aims for
 150. So the 150 MHz that all times above assume is within reach. Vivado stops trying at its goal, so the limit may be higher.
 That is the machine by itself; the design for the whole board still has to be built with this version.
 Before glass, shine, bumps, shadows, colors and faster small triangles it was 172.8 MHz, so those cost no speed.
