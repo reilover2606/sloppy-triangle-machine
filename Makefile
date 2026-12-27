@@ -8,11 +8,15 @@
 # make system        everything, run through software/sloppy.h, with a screen on its own clock
 # make screen        the rocks at 1008x672 on a 1280x720 screen: speed, and pictures of the screen
 # make demo          the program for a KV260 board (software/), run in simulation
+# make doom          Doom, drawn by the circuit; gets the game and its levels first
 # make lint    warnings from Verilator
 # make timing  clock speed on a Lattice ECP5, with Yosys and nextpnr (takes a while)
 RTL    := $(wildcard rtl/*.v)
 SIM    := sim/bench.cpp sim/scene.h sim/golden.h sim/textures.h
 LAYERS ?= 2
+# pixels per clock, 1 or 2
+PIPES  ?= 2
+KIND   := $(LAYERS)$(if $(filter 1,$(PIPES)),-one)
 FRAMES ?= 600
 SEED   ?= 1
 # make timing: with textures or not, and the random start for placing
@@ -22,33 +26,33 @@ TOP    ?= timing_tiled
 # every multiply and shift keeps only the bits it needs, so unused ones are expected
 LINT   := -Wall -Wno-UNUSEDSIGNAL -Wno-PINCONNECTEMPTY
 BUILD   = verilator --cc --exe --build -j 0 -O3 --x-assign unique --x-initial unique $(LINT) --top-module sloppy_machine \
-	-GWIDTH=$(1) -GHEIGHT=$(2) -GK=$(LAYERS) -CFLAGS "-O2 -std=c++17 -DWIDTH=$(1) -DHEIGHT=$(2) -DLAYERS=$(LAYERS)" \
+	-GWIDTH=$(1) -GHEIGHT=$(2) -GK=$(LAYERS) -GPIPES=$(PIPES) -CFLAGS "-O2 -std=c++17 -DWIDTH=$(1) -DHEIGHT=$(2) -DLAYERS=$(LAYERS) -DPIPES=$(PIPES)" \
 	--Mdir $(3) -o bench $(RTL) $(CURDIR)/sim/bench.cpp
 
 BUILD_TILED = verilator --cc --exe --build -j 0 -O3 --x-assign unique --x-initial unique $(LINT) --top-module tiled_machine \
-	-GWIDTH=$(1) -GHEIGHT=$(2) -GK=$(LAYERS) -GCHUNKS=$(3) -GTEXTURE=$(5) \
-	-CFLAGS "-O2 -std=c++17 -DWIDTH=$(1) -DHEIGHT=$(2) -DLAYERS=$(LAYERS) -DCHUNKS=$(3) -DTEXTURE=$(5)" \
+	-GWIDTH=$(1) -GHEIGHT=$(2) -GK=$(LAYERS) -GPIPES=$(PIPES) -GCHUNKS=$(3) -GTEXTURE=$(5) \
+	-CFLAGS "-O2 -std=c++17 -DWIDTH=$(1) -DHEIGHT=$(2) -DLAYERS=$(LAYERS) -DPIPES=$(PIPES) -DCHUNKS=$(3) -DTEXTURE=$(5)" \
 	--Mdir $(4) -o bench $(RTL) $(CURDIR)/sim/tiled.cpp
 TILED  := sim/tiled.cpp sim/memory.h sim/scene.h sim/golden.h sim/textures.h
 
 .PHONY: all test tiled textures texture-scale scene scale memory lint timing clean
 all: test tiled textures system scene
-build/small-$(LAYERS)/bench: $(RTL) $(SIM)
+build/small-$(KIND)/bench: $(RTL) $(SIM)
 	mkdir -p $(dir $@) && $(call BUILD,64,48,$(dir $@))
-build/full-$(LAYERS)/bench: $(RTL) $(SIM)
+build/full-$(KIND)/bench: $(RTL) $(SIM)
 	mkdir -p $(dir $@) && $(call BUILD,360,240,$(dir $@))
-build/tiled-$(LAYERS)/bench: $(RTL) $(TILED)
+build/tiled-$(KIND)/bench: $(RTL) $(TILED)
 	mkdir -p $(dir $@) && $(call BUILD_TILED,200,136,4096,$(dir $@),0)
-tiled: build/tiled-$(LAYERS)/bench
+tiled: build/tiled-$(KIND)/bench
 	$< random $(FRAMES) $(SEED)
-build/textures-$(LAYERS)/bench: $(RTL) $(TILED)
+build/textures-$(KIND)/bench: $(RTL) $(TILED)
 	mkdir -p $(dir $@) && $(call BUILD_TILED,200,136,4096,$(dir $@),1)
-textures: build/textures-$(LAYERS)/bench
+textures: build/textures-$(KIND)/bench
 	$< random $(FRAMES) $(SEED)
 # whole system: size, textures, chunks, then the screen's timing across and down
 BUILD_SYSTEM = verilator --cc --exe --build -j 0 -O3 --x-assign unique --x-initial unique $(LINT) --top-module sloppy_system \
-	-GWIDTH=$(1) -GHEIGHT=$(2) -GTEXTURE=$(3) -GCHUNKS=$(4) -GK=$(LAYERS) \
-	$(foreach t,$(5),-G$(t)) -CFLAGS "-O2 -std=c++17 -DWIDTH=$(1) -DHEIGHT=$(2) -DTEXTURE=$(3) -DCHUNKS=$(4) -DLAYERS=$(LAYERS) \
+	-GWIDTH=$(1) -GHEIGHT=$(2) -GTEXTURE=$(3) -GCHUNKS=$(4) -GK=$(LAYERS) -GPIPES=$(PIPES) \
+	$(foreach t,$(5),-G$(t)) -CFLAGS "-O2 -std=c++17 -DWIDTH=$(1) -DHEIGHT=$(2) -DTEXTURE=$(3) -DCHUNKS=$(4) -DLAYERS=$(LAYERS) -DPIPES=$(PIPES) \
 	$(foreach t,$(5),-D$(t))" --Mdir $(6) -o bench $(RTL) $(CURDIR)/sim/system.cpp
 SMALL_SCREEN := H_SHOW=256 H_FRONT=8 H_SYNC=8 H_BACK=16 V_SHOW=160 V_FRONT=2 V_SYNC=3 V_BACK=7
 REAL_SCREEN  := H_SHOW=1280 H_FRONT=110 H_SYNC=40 H_BACK=220 V_SHOW=720 V_FRONT=5 V_SYNC=5 V_BACK=20
@@ -70,11 +74,86 @@ screen: build/screen/bench
 	$< scene build/screen.bin build/pictures-screen $(MHZ)
 demo: build/screen/bench
 	mkdir -p build/pictures-demo && $< demo build/pictures-demo
+# Doom, drawn by the circuit. Doom's code and Freedoom's levels aren't part of this
+# repository (see doom/card.c), so this gets them first. To use copies you already
+# have, name them with DOOM_CODE= and WAD=.
+DOOM_COMMIT := e257a09527062bfb986b6e5e0780839b6cbd5b71
+DOOM_CODE ?= build/doomgeneric/doomgeneric
+WAD ?= build/freedoom-0.13.0/freedoom1.wad
+FREEDOOM := 3f9b264f3e3ce503b4fb7f6bdcb1f419d93c7b546f4df3e874dd878db9688f59
+build/doomgeneric/doomgeneric:
+	mkdir -p build/doomgeneric
+	cd build/doomgeneric && git init -q && git fetch -q --depth 1 https://github.com/ozkl/doomgeneric $(DOOM_COMMIT) && git checkout -q FETCH_HEAD
+build/freedoom-0.13.0/freedoom1.wad:
+	mkdir -p build
+	curl -fsSL -o build/freedoom.zip https://github.com/freedoom/freedoom/releases/download/v0.13.0/freedoom-0.13.0.zip
+	echo "$(FREEDOOM)  build/freedoom.zip" | sha256sum -c
+	unzip -qo build/freedoom.zip -d build
+# Doom without its ways to reach a screen or speaker, and with its own view renamed
+DOOM_FILES = $(filter-out %/i_sdlsound.c %/i_sdlmusic.c %/i_allegrosound.c %/i_allegromusic.c,$(filter-out $(DOOM_CODE)/doomgeneric_%,$(wildcard $(DOOM_CODE)/*.c)))
+DOOM_FLAGS := -O2 -DCMAP256 -DDOOMGENERIC_RESX=320 -DDOOMGENERIC_RESY=200 -DNORMALUNIX -DLINUX -D_DEFAULT_SOURCE
+build/doom/doom.a: doom/card.c doom/card.h software/sloppy.h | $(DOOM_CODE)
+	mkdir -p build/doom
+	+$(MAKE) doom-objects
+	$(CC) $(DOOM_FLAGS) -Wall -Wextra -isystem $(DOOM_CODE) -c doom/card.c -o build/doom/card.o
+	ar rcs $@ build/doom/*.o
+# (a make of its own, because the files may only just have arrived)
+.PHONY: doom-objects
+doom-objects: $(patsubst $(DOOM_CODE)/%.c,build/doom/%.o,$(DOOM_FILES))
+build/doom/r_main.o: DOOM_FLAGS += -DR_RenderPlayerView=R_NotThisOne
+build/doom/%.o: $(DOOM_CODE)/%.c
+	$(CC) $(DOOM_FLAGS) -w -c $< -o $@
+build/doom/bench: $(RTL) $(SYSTEM) sim/doom.cpp build/doom/doom.a
+	mkdir -p build/doom-circuit
+	# -W: link again when only doom.a is new, which Verilator doesn't look at
+	$(subst /sim/system.cpp,/sim/doom.cpp $(CURDIR)/build/doom/doom.a -MAKEFLAGS "-W $(CURDIR)/sim/doom.cpp",$(call BUILD_SYSTEM,1008,672,1,65536,$(REAL_SCREEN),build/doom-circuit))
+	cp build/doom-circuit/bench $@
+.PHONY: doom
+DOOM_RUN ?= frames 3 skip 200 every 400
+doom: build/doom/bench | $(WAD)
+	mkdir -p build/pictures-doom
+	$< $(WAD) build/pictures-doom $(DOOM_RUN) -- -playdemo demo1
+# Quake, the same way: its code, and LibreQuake's levels. To use your own, name them with
+# QUAKE_CODE= and QUAKE_DATA=, the directory that has id1 in it.
+QUAKE_COMMIT := 13052102577c629650cf07a46151a4b6e1b19c3c
+QUAKE_CODE ?= build/quakegeneric/source
+QUAKE_DATA ?= build/librequake-0.09/lite
+LIBREQUAKE := 428e736b2f01d953e09a08c60bee975bdc4a0ac2219e97fa095c8af41754da83
+build/quakegeneric/source:
+	mkdir -p build/quakegeneric
+	cd build/quakegeneric && git init -q && git fetch -q --depth 1 https://github.com/erysdren/quakegeneric $(QUAKE_COMMIT) && git checkout -q FETCH_HEAD
+build/librequake-0.09/lite:
+	mkdir -p build
+	curl -fsSL -o build/librequake.zip https://github.com/lavenderdotpet/LibreQuake/releases/download/v0.09-beta/lite.zip
+	echo "$(LIBREQUAKE)  build/librequake.zip" | sha256sum -c
+	unzip -qo build/librequake.zip -d build/librequake-0.09
+QUAKE_FILES = $(filter-out $(QUAKE_CODE)/quakegeneric%,$(wildcard $(QUAKE_CODE)/*.c))
+QUAKE_FLAGS := -O2 -std=gnu99
+build/quake/quake.a: quake/card.c quake/host.c quake/card.h software/sloppy.h | $(QUAKE_CODE)
+	mkdir -p build/quake
+	+$(MAKE) quake-objects
+	$(CC) $(QUAKE_FLAGS) -Wall -Wextra -isystem $(QUAKE_CODE) -c quake/card.c -o build/quake/card.o
+	$(CC) $(QUAKE_FLAGS) -Wall -Wextra -isystem $(QUAKE_CODE) -c quake/host.c -o build/quake/quake_host.o
+	ar rcs $@ build/quake/*.o
+.PHONY: quake-objects
+quake-objects: $(patsubst $(QUAKE_CODE)/%.c,build/quake/%.o,$(QUAKE_FILES))
+build/quake/r_main.o: QUAKE_FLAGS += -DR_RenderView=R_NotThisOne
+build/quake/%.o: $(QUAKE_CODE)/%.c
+	$(CC) $(QUAKE_FLAGS) -w -c $< -o $@
+build/quake/bench: $(RTL) $(SYSTEM) sim/quake.cpp build/quake/quake.a
+	mkdir -p build/quake-circuit
+	$(subst /sim/system.cpp,/sim/quake.cpp $(CURDIR)/build/quake/quake.a -MAKEFLAGS "-W $(CURDIR)/sim/quake.cpp",$(call BUILD_SYSTEM,1008,672,1,65536,$(REAL_SCREEN),build/quake-circuit))
+	cp build/quake-circuit/bench $@
+.PHONY: quake
+QUAKE_RUN ?= frames 3 skip 30 every 300
+quake: build/quake/bench | $(QUAKE_DATA)
+	mkdir -p build/pictures-quake
+	$< $(QUAKE_DATA) build/pictures-quake $(QUAKE_RUN) -- playdemo demo1
 build/scene.bin: sim/scene.js
 	mkdir -p build && node sim/scene.js $@
-test: build/small-$(LAYERS)/bench
+test: build/small-$(KIND)/bench
 	$< random $(FRAMES) $(SEED)
-scene: build/full-$(LAYERS)/bench build/scene.bin
+scene: build/full-$(KIND)/bench build/scene.bin
 	mkdir -p build/pictures && $< scene build/scene.bin build/pictures
 # each case is size, crowd, levels: see sim/scene.js. The third size is 2.8, not 3,
 # because the machine draws at most 1024 pixels across.
@@ -120,6 +199,7 @@ $(MEMORY:%=texture-%): texture-%: build/texture-1/bench build/texture-2/bench bu
 lint:
 	verilator --lint-only $(LINT) --top-module sloppy_system -GTEXTURE=0 $(RTL)
 	verilator --lint-only $(LINT) --top-module sloppy_system $(RTL)
+	verilator --lint-only $(LINT) --top-module sloppy_system -GPIPES=1 $(RTL)
 timing:
 	mkdir -p build
 	yosys -q -p "read_verilog $(RTL) syn/$(TOP).v; chparam -set TEXTURE $(TEXTURE) $(TOP); synth_ecp5 -abc9 -top $(TOP) -json build/$(TOP)-$(TEXTURE).json"

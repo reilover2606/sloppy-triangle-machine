@@ -31,17 +31,20 @@ processor -> control (AXI4-Lite registers, interrupt) -> tiled_machine <-> memor
 | `tiled_machine.v` | The machine with outside memory, behind one 128-bit AXI4 port |
 | `list_reader.v`, `sorter.v`, `square_reader.v`, `pixel_writer.v` | Its stages |
 | `texture_unit.v` | Reads textures through a 32 KB cache, multiplies them into the colors |
-| `read_share.v` | Lets textures and triangles share the memory port |
+| `light_unit.v` | Works out the light on each pixel from a light map, apart from the texture |
+| `cell_pick.v`, `cell_blend.v` | Find the four texels around a pixel and blend them, for light and smooth textures |
+| `perspective_divide.v`, `log_steps.v` | Correct a texture for distance, and pick its size, pixel by pixel |
+| `ask_share.v`, `read_share.v` | Let light, textures and triangles share the memory port |
 | `record_reader.v`, `burst_writer.v` | The reading and writing halves of the memory port |
 | `sloppy_machine.v` | The whole machine: settings, memory, frame control, counters |
 | `lod_select.v` | Triangle budget: picks an object's simplest version within the budget, without dividing |
 | `triangle_front.v`, `triangle_setup.v` | Bounding box and back-face removal, then edge values and dividers |
 | `serial_recip.v`, `serial_sqrt.v` | One-bit-per-clock divider and square root |
 | `tile_walker.v`, `tester_grid.v`, `pixel_tester.v` | 64 pixel testers that step through a triangle 8x8 pixels at a time |
-| `pixel_pipe.v` | Depth test, color, coarser shading, soft edges |
+| `pixel_pipe.v`, `tri_field.v` | Depth test, color, coarser shading, soft edges, for several triangles at once |
 | `edge_share.v`, `edge_ramp.v`, `mix3.v` | The pixel pipe's arithmetic, in short steps |
 | `layer_insert.v` | Keeps a pixel's see-through layers sorted, and merges two when there are too many |
-| `scan_out.v`, `blend_layer.v` | Blends the layers and sends the picture out, a pixel per clock |
+| `scan_out.v`, `pixel_blend.v`, `blend_layer.v` | Blend the layers and send the picture out, a pixel per clock for each pipe |
 | `sync_fifo.v`, `pixel_ram.v`, `delay.v` | Queue, memory and delay line |
 
 ## Run it
@@ -58,9 +61,13 @@ make textures       # random triangles with textures
 make texture-scale  # bigger scenes with textures, takes about 25 minutes
 make system         # everything together, run by software/sloppy.h
 make screen         # the rocks on a 1280x720 screen, with pictures of the screen
+make doom           # Doom, drawn by the circuit; gets the game and its levels first
 make lint
 make timing  # clock speed on a Lattice ECP5; needs Yosys and nextpnr, and is slow
 ```
+
+Everything is built with two pixels per clock; `PIPES=1` builds the smaller version with one. Run
+`make clean` before switching.
 
 `make test FRAMES=5000 SEED=7` runs longer. `make scene LAYERS=4` changes how many
 see-through layers each pixel keeps (2 unless you say otherwise).
@@ -93,8 +100,8 @@ At 100 MHz, with 4 textures, 1-clock colors and memory like a Kria's, `make scre
 | Exact | 65,280 | 65.2 ms | 15 |
 | Both savings, 4 px | 38,400 | 32.0 ms | 31 |
 
-At 150 MHz, which Vivado says a Kria allows, `make screen MHZ=150` gives 49.1 ms (20 a second) and
-22.1 ms (45 a second). That is less than 1.5 times as fast, because memory answers no sooner.
+(Times here are from before [the waiting was removed](#no-more-waiting), for one pixel per clock.) At 150 MHz, `make screen MHZ=150` gives 49.4 ms (20 a second) and
+22.5 ms (44 a second). That is less than 1.5 times as fast, because memory answers no sooner.
 
 ## Vivado and the KV260
 
@@ -151,10 +158,10 @@ stored on the board.
 
 | Setting | Triangles | One frame | Frames a second |
 | --- | --- | --- | --- |
-| Exact | 65,280 | 49.1 ms | 20 |
-| Fewer triangles, 4 px | 38,400 | 43.9 ms | 23 |
-| Coarser colors, 4 px | 65,280 | 26.9 ms | 37 |
-| Both, 4 px | 38,400 | 22.1 ms | 45 |
+| Exact | 65,280 | 37.2 ms | 27 |
+| Fewer triangles, 4 px | 38,400 | 33.4 ms | 30 |
+| Coarser colors, 4 px | 65,280 | 16.4 ms | 61 |
+| Both, 4 px | 38,400 | 12.0 ms | 83 |
 
 Step 3 works in Vitis 2025.2. **Step 4 has not been tried, because it needs a board.** The display setup
 has only been run against a pretend monitor.
@@ -269,6 +276,159 @@ farthest, as this machine used to, lets background show through.
 | 2 layers, farthest thrown away | 1.51% | 3.83% | 7.72% |
 | 2 layers, closest two merged | 0.19% | 0.42% | 0.98% |
 
+## Doom
+
+`make doom` runs the real game code of Doom ([doomgeneric](https://github.com/ozkl/doomgeneric)) with
+the free levels of [Freedoom](https://freedoom.github.io). Instead of Doom's own way of drawing the
+view, [`doom/card.c`](doom/card.c) lists it as triangles, and the simulated circuit draws them at
+1008x672. The first frame's screen output is checked too. Neither the game nor the levels are part of this repository: the first run
+downloads them into `build/`. `doom/card.c` works on Doom's insides, so it is under Doom's license, the
+GPL (version 2 or later).
+
+This needed three additions to the machine, chosen for each triangle in bytes that were spare (see
+`texture_unit.v`): a texture of its own, correction for distance, and see-through texels.
+
+At 150 MHz, with memory like a Kria's, six frames of each recorded game, every pixel checked. (These
+times are from before the additions for Quake, and for one pixel per clock.)
+
+| | Exact | Coarser colors, 4 px |
+| --- | --- | --- |
+| `demo1`, average (worst) | 16.4 ms (18.2) | 16.1 ms (17.8) |
+| `demo3`, average (worst) | 15.2 ms (16.6) | 15.1 ms (16.4) |
+| Colors worked out | 750,000 to 880,000 | 150,000 to 180,000 |
+
+- **50 to 70 frames a second**: the slowest frame seen took 19.3 ms. Doom's world moves 35 times a second. This is drawing time only: the
+  game and the listing of triangles run on the PC here, and take time on a board's processor too.
+- **Being sloppy hardly helps.** It skips four colors out of five, but a Doom color takes a single
+  clock. What's left is visiting every pixel, one per clock. It would take costlier colors,
+  or more pixels per clock, for the savings to show. [Two per clock](#two-pixels-per-clock) and [less waiting](#no-more-waiting) came later.
+- **It looks like Doom.** `DOOM_RUN='frames 6 skip 150 every 300 quick compare'` also lets Doom draw the same moments
+  its own way. In 48 of them most differ by 2% to 5%, mainly from having more pixels.
+- **Not the same:** when you're hurt or pick something up, Doom blends the whole screen towards red or
+  yellow. The machine can only multiply colors, so dark places stay too dark. Shadowy monsters are
+  just dark, and the inverted colors of invulnerability are missing.
+- There is no sound, no keyboard and no version for the board yet: it plays the games recorded in the levels file.
+
+## Quake
+
+`make quake` does the same with Quake: its game code ([quakegeneric](https://github.com/erysdren/quakegeneric)),
+the free levels of [LibreQuake](https://github.com/lavenderdotpet/LibreQuake), and
+[`quake/card.c`](quake/card.c), which lists the view as triangles. As with Doom, neither is part of this
+repository, and the files in `quake/` are under the game's license, the GPL.
+
+Quake keeps light apart from textures, in small light maps that are stretched over the walls. The machine
+now does too (`light_unit.v`), so each can be as sloppy as it likes:
+
+- **Light of its own**, in color, blended smoothly between the light map's points and multiplied into
+  whatever is drawn. With `SLOPPY_COARSER_LIGHT`, each 2x2, 4x4 or 8x8 block of pixels shares one look at the
+  light map (from a budget of 1, 3 and 6 pixels), but every pixel still blends for its own place. So there
+  are no visible squares.
+- **Glowing texels**, for signs and flames that light doesn't change.
+
+A walk through the fourth level at 150 MHz, 1008x672, with memory like a Kria's: six moments, every pixel checked,
+one pixel per clock.
+
+| | Average | Worst | Colors | Looks at light | Blocks read from memory |
+| --- | --- | --- | --- | --- | --- |
+| Exact | 20.1 ms | 22.2 ms | 850,000 to 1,060,000 | 800,000 to 980,000 | 17,000 to 34,000 |
+| Coarser light, 8 px | 20.1 ms | 22.2 ms | the same | 17,000 to 19,000 | the same |
+| Coarser colors and light, 4 px, things sharp | 20.0 ms | 22.1 ms | 110,000 to 260,000 | 58,000 to 68,000 | 1,600 to 3,600 |
+| Soft edges, 4 px | 23.2 ms | 25.7 ms | 1,070,000 to 1,280,000 | 960,000 to 1,130,000 | 21,000 to 42,000 |
+
+- **Coarser light can't be seen.** It takes 2% of the looks, and pictures differ from the exact ones by
+  0.03% on average.
+- **It saves no time here.** The exact version is nearly as cheap: neighbouring pixels mostly blend between
+  the same four points, which `light_unit` keeps at hand. What's left is visiting every pixel, one per
+  clock, as with Doom. Coarser colors do cut what is read from memory to about a tenth.
+- **Sloppiness per object is a style.** `sharp` keeps monsters, the weapon and explosions fine
+  (`SLOPPY_FINE`) in front of a coarse world.
+- **It looks like Quake.** Most moments differ from Quake's own drawing by 1% to 3%, mainly from having more
+  pixels, and by up to 8% when an explosion lights a scene or tints the screen. The newer levels'
+  colored light is used too, which the original can't show.
+- **Not the same:** the view doesn't sway under water, and tints when hurt are multiplied in, not mixed.
+  There is no sound or keyboard. Quake also still draws each view its own way, to compare.
+
+```bash
+make quake QUAKE_RUN='frames 6 skip 60 every 150 quick'                     # answer key only: much faster
+make quake QUAKE_RUN='frames 2 skip 30 colors light sharp budget 64'        # sloppy; budget is in 1/16 pixel
+```
+
+`build/quake/bench` lists its other options, and can run any of Quake's commands at set moments.
+
+### Styles
+
+What sloppiness looks like can be chosen, with `sloppy_style` and `sloppy_distance` in
+[`software/sloppy.h`](software/sloppy.h). They change the picture, not the budget:
+
+- **Smooth textures.** Every pixel blends the four texels around it. With coarser colors, a block shares the
+  choice of the four instead of one color, so sloppiness turns into softness instead of squares.
+- **Sloppier with distance.** Three depths decide from where on blocks may be 2x2, 4x4 and 8x8.
+- **Flatten** reads textures up to three sizes smaller, which leaves broad areas of color.
+- **Bands** make light fall in steps, like in a comic. The steps are in brightness, so the color stays.
+
+Three moments of the same walk, one pixel per clock, every pixel checked:
+
+| Style | Options for `build/quake/bench` | Average | Worst |
+| --- | --- | --- | --- |
+| Square texels, exact | | 19.7 ms | 20.9 ms |
+| Square texels, coarser | `colors light sharp` | 19.6 ms | 20.8 ms |
+| Smooth textures, exact | `smooth` | 25.4 ms | 26.5 ms |
+| Sloppier with distance | `smooth colors light budget 100 far 700 400 200` | 21.3 ms | 22.3 ms |
+| Painted, light in steps | `smooth colors light flatten 1 bands 6 sharp` | 19.9 ms | 21.1 ms |
+| Watercolor, soft edges | `smooth colors light flatten 1 soft sharp` | 22.9 ms | 24.5 ms |
+
+**Here sloppiness does save time**: smooth textures cost 29% when exact, and next to nothing when blocks share.
+An exact pixel often needs four new texels, one per clock. A block needs them once.
+
+## Two pixels per clock
+
+In Doom and Quake the time went into visiting pixels, one per clock. So now two pixel pipes work side by
+side. The 8x8 tiles of the picture alternate between them like the squares of a chessboard, so they never
+touch the same pixel, and the picture stays exactly the same.
+
+| 1008x672 at 150 MHz, average | One pipe | Two pipes |
+| --- | --- | --- |
+| Quake, square texels, exact | 19.7 ms | 13.3 ms |
+| Quake, smooth textures, exact | 25.4 ms | 16.5 ms |
+| Quake, sloppier with distance | 21.3 ms | 14.2 ms |
+| Quake, painted, light in steps | 19.9 ms | 13.3 ms |
+| 65,280 tiny triangles, exact | 49.4 ms | 52.9 ms |
+| 38,400 tiny triangles, coarser colors, 4 px | 22.5 ms | 22.6 ms |
+
+- **Why not twice as fast?** Because the machine waited a lot. That's what the next step is about.
+- **Tiny triangles gained nothing.** Most lie in a single tile, so one pipe had nothing to do. Each pipe also has a
+  texture cache of its own, so some blocks are read from memory twice (about 1.5 times as many in Quake).
+
+## No more waiting
+
+A count of what the machine did in each clock of a Quake frame showed that most of them were spent waiting:
+39% on sending finished squares out while nothing was drawn, and 36% on letting one triangle leave the pipes
+before the next came in. With tiny triangles that second part was about 80%.
+
+- **Triangles follow each other closely.** Up to 16 can be in the pipes at once. Every stage looks up the numbers of
+  its own pixel's triangle in a small table. A tile waits only if it has a pixel in common with one that's still in the
+  pipe, and neighbours in a mesh don't.
+- **The next square is drawn while the last one goes out**, so there are two memories for a square.
+- **Two pixels per clock go out too.**
+
+| 1008x672 at 150 MHz, two pipes, average | Before | After | Frames a second |
+| --- | --- | --- | --- |
+| Quake, square texels, exact | 13.3 ms | 5.6 ms | 177 |
+| Quake, smooth textures, exact | 16.5 ms | 9.8 ms | 102 |
+| Quake, sloppier with distance | 14.2 ms | 7.2 ms | 138 |
+| Quake, painted, light in steps | 13.3 ms | 6.0 ms | 167 |
+| Doom, exact, first recorded game | 12.9 ms | 5.3 ms | 189 |
+| 65,280 tiny triangles, exact | 52.9 ms | 37.2 ms | 27 |
+| 38,400 tiny triangles, coarser colors, 4 px | 22.6 ms | 12.0 ms | 83 |
+
+This is drawing time only. The games themselves run on the PC here.
+
+- **Sloppiness now pays in full.** With smooth textures, the painted look takes 39% less time than the exact one. Before,
+  the waiting hid most of that.
+- **What it costs**, on a Lattice ECP5: 168 memory blocks instead of 120, mostly the second memory for each
+  square, 68,000 registers instead of 59,000, and 196 multipliers instead of 187.
+- **How fast its clock can be isn't known yet.** All times here assume 150 MHz.
+
 ## In Vortex
 
 [`vortex/`](vortex/README.md) adds coarser shading to the Vortex open-source GPU, in both its Verilog
@@ -280,14 +440,13 @@ and its C++ simulator, and measures it with a real shader program.
   about 25,000 LUTs, 60 multipliers and 43 of the 64 UltraRAM blocks in an AMD Kria K26. Define
   `ULTRARAM` when building for AMD chips.
 - **The "Board" columns assume 100 MHz.** Vivado says the whole KV260 design works at 150 MHz, and the
-  machine by itself at 166. On a Lattice ECP5,
-  from two random starts, `tiled_machine` reaches 106 and 117 MHz, or 100 and 110 MHz with textures.
+  machine by itself at 166. Both are from before the additions for Doom and Quake. On a Lattice ECP5,
+  from two random starts, `tiled_machine` with textures reaches 104 and 109 MHz with those for Doom,
+  against 100 and 110 before them. Without textures it reached 106 and 117 before them.
 - **On its own, `sloppy_machine` fits only small pictures.** 720x480 needs 47 million bits, twice what
-  the Kria chip has. `tiled_machine` needs 17 of the chip's 144 memory blocks at 1008x672, at the cost
+  the Kria chip has. `tiled_machine` needed 17 of the chip's 144 memory blocks at 1008x672, before it had two memories for each square, at the cost
   of about 20% more clocks.
-- **Textures are simple.** Each is 1024x1024, uncompressed, and read one texel at a time without
-  smoothing. All rocks share the same four. They are stretched flat across each triangle, without
-  correcting for distance, which only suits small triangles. The whole system, with textures, needs about
+- **Textures are simple.** They are square, uncompressed, and smoothed within one size, not between sizes. Before the additions for Doom and Quake, the whole system with textures needed about
   31,000 LUTs, 79 multipliers and 29 of the 144 memory blocks, by Yosys's estimate.
 - **Connected in simulation only.** The board design builds in Vivado, but has not run on a
   board, and there is no Linux driver yet. The video has no HDMI encoder: it is plain colors and sync signals, which a board's

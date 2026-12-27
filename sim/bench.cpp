@@ -21,7 +21,7 @@ static Vsloppy_machine* m;
 static void tick() { m->clk = 0; m->eval(); m->clk = 1; m->eval(); m->clk = 0; m->eval(); }
 
 static void settle(const Config& c) {
-  m->budget = c.budget; m->use_lod = c.lod; m->use_coarse = c.coarse; m->use_soft = c.soft;
+  m->budget = c.budget; m->use_lod = c.lod; m->use_coarse = c.coarse; m->use_soft = c.soft; m->use_coarse_light = 0; m->style = style_bits(c);
   m->shade_clocks = c.shade_clocks; m->eval();
 }
 static void wait_ready() {
@@ -33,7 +33,7 @@ static void send(const Tri& t) {
     x |= uint64_t(uint16_t(t.x[i])) << (16 * i); y |= uint64_t(uint16_t(t.y[i])) << (16 * i);
     z |= uint64_t(uint16_t(t.z[i])) << (16 * i);
   }
-  m->tri_x = x; m->tri_y = y; m->tri_z = z;
+  m->tri_x = x; m->tri_y = y; m->tri_z = z; m->tri_tex = 0; for (int i = 0; i < 3; i++) m->tri_light[i] = 0;
   uint32_t w[3] = {0, 0, 0};                    // {c, b, a}, each {r, g, b}
   for (int i = 0; i < 3; i++) for (int k = 0; k < 3; k++) {
     const int bit = 24 * i + 8 * (2 - k);
@@ -46,15 +46,16 @@ static void send(const Tri& t) {
   m->tri_valid = 0;
 }
 static std::vector<Pixel> finish(int size) {
-  std::vector<Pixel> out(size);
+  std::vector<Pixel> out(size); std::vector<bool> seen(size);
   int got = 0;
   m->end_frame = 1; tick(); m->end_frame = 0; m->eval();
   for (int i = 0;; i++) {
     if (i > 20000000) die("frame never finished");
-    if (m->pix_valid) {
-      if (int(m->pix_addr) != got || got >= size) die("pixels out of order");
-      const uint32_t c = m->pix_rgb;
-      out[got++] = {uint8_t(c >> 16), uint8_t(c >> 8), uint8_t(c), uint16_t(m->pix_back)};
+    for (int lane = 0; lane < PIPES; lane++) if (m->pix_valid >> lane & 1) {
+      const int at = int(uint64_t(m->pix_addr) >> 20 * lane & 0xfffff);
+      if (at >= size || seen[at]) die("a pixel came twice, or from outside the picture");
+      const uint32_t c = uint32_t(uint64_t(m->pix_rgb) >> 24 * lane);
+      out[at] = {uint8_t(c >> 16), uint8_t(c >> 8), uint8_t(c), uint16_t(m->pix_back >> 9 * lane & 511)}; seen[at] = true; got++;
     }
     const bool done = m->frame_done;
     tick();
@@ -75,7 +76,7 @@ static void check(const std::vector<Pixel>& a, const Golden& g, const Config& c,
   static const char* what[7] = {"triangles", "tiles", "depth tests", "colors", "solid writes", "layers", "merged layers"};
   for (int i = 0; i < 7; i++) if (hw[i] != sw[i])
     die(name + ": " + what[i] + " is " + std::to_string(hw[i]) + ", answer key says " + std::to_string(sw[i]));
-  if (m->n_clocks < uint64_t(g.n.colors) * c.shade_clocks) die(name + ": colors took too few clocks");
+  if (m->n_clocks * uint64_t(PIPES) < uint64_t(g.n.colors) * c.shade_clocks) die(name + ": colors took too few clocks");
 }
 
 static int run_random(int frames, unsigned seed) {
@@ -100,7 +101,7 @@ static int run_random(int frames, unsigned seed) {
     Config c;
     static const int budgets[] = {0, 4, 8, 15, 16, 17, 32, 47, 48, 64, 127};
     c.budget = budgets[R(0, 10)]; c.coarse = R(0, 1); c.soft = R(0, 1); c.shade_clocks = R(0, 3) ? 1 : R(1, 9);
-    settle(c); wait_ready();
+    random_style(c, R); settle(c); wait_ready();
     Golden g(WIDTH, HEIGHT, LAYERS);
     std::vector<Tri> list;
     const int style = f % 6;

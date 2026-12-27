@@ -1,5 +1,6 @@
 // Visits every 8x8 tile in a triangle's bounding box, one per clock, and queues
-// up the tiles that have at least one covered pixel.
+// up the tiles that have at least one covered pixel. Then it goes on with the next
+// triangle, while the pixel pipes are still busy with this one's tiles.
 module tile_walker #(parameter EW = 36, parameter DW = 21) (
   input                  clk, reset,
   input                  tri_valid,      // the triangle's data stays put until tri_done
@@ -12,7 +13,13 @@ module tile_walker #(parameter EW = 36, parameter DW = 21) (
   output [63:0]          tile_mask,
   output [6:0]           tile_x, tile_y,
   output [3*EW-1:0]      tile_e,         // edge values at the tile's first pixel
-  input                  pixels_idle,
+  // Every triangle gets one of 16 slots in the pixel pipes' tables, in turn.
+  output [3:0]           tile_slot,
+  output reg [3:0]       slot,
+  output                 slot_we,        // time to fill the slot
+  input                  slot_free,      // the next one isn't in use
+  output                 tile_added,     // this slot has one more tile
+  output                 idle,           // no tiles in here
   output reg             tile_tested
 );
   localparam S_IDLE = 3'd0, S_PREP = 3'd1, S_RUN = 3'd2, S_LAST = 3'd3, S_DRAIN = 3'd4;
@@ -73,18 +80,21 @@ module tile_walker #(parameter EW = 36, parameter DW = 21) (
   wire q_empty, q_quiet;
   assign tile_valid = !q_empty;
   // 7 more tiles can arrive after hold goes high
-  sync_fifo #(.DW(64+14+3*EW), .LOG(4), .ROOM(8)) queue (
-    .clk(clk), .reset(reset), .push(v[6] && any6), .pop(tile_valid && tile_ready),
-    .din({mask6, tx[6], ty[6], e6}), .head({tile_mask, tile_x, tile_y, tile_e}),
+  assign tile_added = v[6] && any6;
+  assign slot_we    = state == S_PREP;
+  assign idle       = state == S_IDLE && q_quiet;
+  sync_fifo #(.DW(4+64+14+3*EW), .LOG(4), .ROOM(8)) queue (
+    .clk(clk), .reset(reset), .push(tile_added), .pop(tile_valid && tile_ready),
+    .din({slot, mask6, tx[6], ty[6], e6}), .head({tile_slot, tile_mask, tile_x, tile_y, tile_e}),
     .empty(q_empty), .quiet(q_quiet), .nearly_full(hold));
 
-  // Done once nothing is left here or in the pixel pipe. S_LAST gives quiet time
-  // to notice the last tile.
+  // Done once every tile has been tested. S_LAST gives quiet time to notice the last.
   reg quiet;
   assign tri_done = state == S_DRAIN && quiet;
 
   always @(posedge clk) begin
-    quiet <= v == 0 && q_quiet && pixels_idle;
+    quiet <= v == 0;
+    if (reset) slot <= 4'd0; else if (state == S_IDLE && tri_valid && slot_free) slot <= slot + 4'd1;
     if (state == S_PREP) begin
       cols_left <= x1[9:3] - x0[9:3]; span <= x1[9:3] - x0[9:3];
       last_col <= x1[9:3] == x0[9:3]; narrow <= x1[9:3] == x0[9:3];
@@ -101,7 +111,7 @@ module tile_walker #(parameter EW = 36, parameter DW = 21) (
     end
     if (reset) state <= S_IDLE;
     else case (state)
-      S_IDLE:  if (tri_valid) state <= S_PREP;
+      S_IDLE:  if (tri_valid && slot_free) state <= S_PREP;
       S_PREP:  state <= S_RUN;
       S_RUN:   if (go && last_col && last_row) state <= S_LAST;
       S_LAST:  state <= S_DRAIN;

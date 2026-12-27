@@ -132,6 +132,7 @@ static const uint32_t REC = TEXTURE ? 64 : 32, PICTURES[2] = {0x100000, 0x500000
                       LISTS = ART + (TEXTURE ? Textures::BYTES : 0);
 static void power_on(size_t lists, Speed s, const Textures* art) {
   ram = new Memory<DrawPort>(LISTS + lists, s); screen_ram = new Memory<ScreenPort>(*ram, s);
+  Textures::address = ART;
   if (art) art->write(ram->at(ART));
   d = new Vsloppy_system; d->aresetn = 0; d->m_axi_rresp = d->m_axi_bresp = d->v_axi_rresp = 0; d->aclk = d->pclk = 0;
   d->s_axi_awvalid = d->s_axi_wvalid = d->s_axi_bready = d->s_axi_arvalid = d->s_axi_rready = 0;
@@ -145,10 +146,32 @@ static void power_on(size_t lists, Speed s, const Textures* art) {
 static void put(uint32_t a, const Tri& t) {
   sloppy_corner c[3];
   for (int i = 0; i < 3; i++) c[i] = {int16_t(t.x[i]), int16_t(t.y[i]), uint16_t(t.z[i]), t.c[i][0], t.c[i][1], t.c[i][2], uint16_t(t.u[i]), uint16_t(t.v[i])};
-  sloppy_put(ram->at(a), REC, c);
+  sloppy_look look = {t.texture, 0, t.light, uint32_t(t.lu), uint32_t(t.lv)};
+  if (t.perspective) look.how |= SLOPPY_PERSPECTIVE;
+  if (t.holes) look.how |= SLOPPY_SEE_THROUGH;
+  if (t.fine) look.how |= SLOPPY_FINE;
+  if (t.glow) look.how |= SLOPPY_GLOW;
+  sloppy_put_look(ram->at(a), REC, c, &look);
+}
+static Tri get(uint32_t a) {                       // and back, for triangles that software wrote
+  const uint8_t* p = ram->at(a); auto half = [&](int i) { return p[i] | p[i + 1] << 8; };
+  Tri t;
+  for (int q = 0; q < 3; q++) {
+    t.x[q] = int16_t(half(2 * q)); t.y[q] = int16_t(half(6 + 2 * q)); t.z[q] = half(21 + 2 * q);
+    if (TEXTURE) { t.u[q] = half(32 + 2 * q); t.v[q] = half(38 + 2 * q); }
+    for (int j = 0; j < 3; j++) t.c[q][j] = p[14 + 3 * q - j];
+  }
+  if (TEXTURE) {
+    memcpy(&t.texture, p + 44, 4); t.perspective = p[48] & 1; t.holes = p[48] & 2; t.fine = p[48] & 4; t.glow = p[48] & 8;
+    memcpy(&t.light, p + 52, 4); memcpy(&t.lu, p + 56, 4); memcpy(&t.lv, p + 60, 4);
+  }
+  return t;
 }
 static void configure(const Config& c) {
-  sloppy_settings(dev, c.budget, (c.lod ? SLOPPY_FEWER_TRIANGLES : 0) | (c.coarse ? SLOPPY_COARSER_COLORS : 0) | (c.soft ? SLOPPY_SOFT_EDGES : 0), c.shade_clocks);
+  sloppy_settings(dev, c.budget, (c.lod ? SLOPPY_FEWER_TRIANGLES : 0) | (c.coarse ? SLOPPY_COARSER_COLORS : 0) | (c.coarse_light ? SLOPPY_COARSER_LIGHT : 0) |
+                   (c.soft ? SLOPPY_SOFT_EDGES : 0), c.shade_clocks);
+  sloppy_style(dev, c.smooth, uint32_t(c.flatten), uint32_t(c.bands));
+  sloppy_distance(dev, uint32_t(c.far[0]), uint32_t(c.far[1]), uint32_t(c.far[2]));
 }
 static void check(uint32_t base, const Golden& g, const std::string& name) {
   const auto b = g.finish(); const uint32_t stride = sloppy_picture_stride(dev);
@@ -181,13 +204,15 @@ static int run_random(int frames, unsigned seed) {
   // turn into background partway, and the machine must have noticed.
   std::vector<std::vector<uint32_t>> allowed{std::vector<uint32_t>(H_SHOW * V_SHOW, 0)}; std::vector<uint32_t> bgs{0};
   uint64_t broken = 0, good = 0, unclear = 0;
+  const std::vector<uint32_t>* mixed = nullptr; uint32_t mixed_bg = 0;
   const size_t corner = ((V_SHOW - HEIGHT) / 2 + HEIGHT - 1) * H_SHOW + (H_SHOW - WIDTH) / 2 + WIDTH - 1;     // the picture's last pixel
   screen.whole = [&] {
     // (one cut short where only background was left looks right as well)
     for (size_t i = 0; i < allowed.size(); i++) if (screen.last == allowed[i]) { good++; unclear += allowed[i][corner] == bgs[i]; return; }
-    for (size_t i = 0; i < allowed.size(); i++) {
-      size_t at = 0; while (screen.last[at] == allowed[i][at]) at++;
-      while (at < screen.last.size() && screen.last[at] == bgs[i]) at++;
+    for (size_t i = 0; i < allowed.size() + (mixed != nullptr); i++) {
+      const auto& whole = i < allowed.size() ? allowed[i] : *mixed; const uint32_t bg = i < allowed.size() ? bgs[i] : mixed_bg;
+      size_t at = 0; while (at < whole.size() && screen.last[at] == whole[at]) at++;
+      while (at < screen.last.size() && screen.last[at] == bg) at++;
       if (at == screen.last.size()) { broken++; return; }
     }
     die("the screen shows something else (screen frame " + std::to_string(screen.frames) + ")");
@@ -200,7 +225,8 @@ static int run_random(int frames, unsigned seed) {
     const int late = int(H_ALL * V_ALL * pclk_half / clk_half * R(100, 114) / 100);
     screen_ram->speed = {"", R(0, 5) ? R(1, 60) : late, R(0, 10), R(0, 3) ? 1 : R(2, 8)};     // sometimes the answers come just before the next frame's picture screen_ram->chaos = R(0, 1);
     Config c; static const int budgets[] = {0, 4, 16, 17, 48, 64, 127};
-    c.budget = budgets[R(0, 6)]; c.lod = R(0, 1); c.coarse = R(0, 1); c.soft = R(0, 1); c.shade_clocks = R(0, 3) ? 1 : R(2, 9);
+    c.budget = budgets[R(0, 6)]; c.lod = R(0, 1); c.coarse = R(0, 1); c.soft = R(0, 1); c.shade_clocks = R(0, 3) ? 1 : R(2, 9); c.coarse_light = R(0, 1);
+    random_style(c, R);
     if (TEXTURE) {
       c.textures = 1 << R(0, 2);
       if (f % 4 == 3) { art = sets[f / 4 % 2 ^ 1]; art->write(ram->at(ART)); }
@@ -212,7 +238,7 @@ static int run_random(int frames, unsigned seed) {
       if (int(sloppy_level(dev, e, scale, dist)) != golden_level(c, ei, scale, dist)) die(name + ": wrong level"); }
     const bool by_irq = R(0, 1); sloppy_status(dev);
     reg_write(SLOPPY_STATUS, SLOPPY_DONE); reg_write(SLOPPY_IRQ, by_irq ? SLOPPY_DONE : 0);
-    Golden g(WIDTH, HEIGHT, LAYERS, art);
+    Golden g(WIDTH, HEIGHT, LAYERS, art); g.memory = ram->at(0);
     uint32_t at = LISTS;
     for (int left = R(0, 3) ? R(50, 500) : R(0, 1); left > 0;) {
       const int count = std::min(left, R(1, 25));
@@ -222,10 +248,11 @@ static int run_random(int frames, unsigned seed) {
           t.x[k] = cx + R(-r, r); t.y[k] = cy + R(-r, r); t.z[k] = R(1, 65535); for (int q = 0; q < 3; q++) t.c[k][q] = R(0, 255);
           if (TEXTURE) { t.u[k] = R(0, 65535); t.v[k] = R(0, 65535); }
         }
+        if (TEXTURE && R(0, 1)) random_texture(t, R, ART);
         put(at + REC * i, t); g.draw(t, c);
       }
       sloppy_draw(dev, at, count); at += REC * count; left -= count;
-      if (!R(0, 5)) { Config other = c; other.budget ^= 64; other.coarse ^= 1; configure(other); configure(c); configure(other); }   // must wait for the next frame
+      if (!R(0, 5)) { Config other = c; other.budget ^= 64; other.coarse ^= 1; other.smooth ^= 1; other.far[1] ^= 999; configure(other); configure(c); configure(other); }   // must wait for the next frame
     }
     if (sloppy_status(dev) & SLOPPY_REFUSED) die(name + ": a write was refused");
     if (by_irq && d->irq) die(name + ": interrupt too soon");
@@ -248,7 +275,12 @@ static int run_random(int frames, unsigned seed) {
     }
     // show it, and go on only when the screen has let go of the other picture
     const uint32_t bg = uint32_t(rng()) & 0xffffff;
+    // The machine takes the color as a screen frame ends, but the picture only once the
+    // last answers for the old one are in. If those are late, the new picture can get
+    // the old color for a frame. It is cut short then, or it wouldn't be so late.
+    const auto early = on_screen(g, bgs.back()); const uint32_t old_bg = bgs.back();
     allowed.push_back(on_screen(g, bg)); bgs.push_back(bg);
+    mixed = &early; mixed_bg = old_bg;
     // the color and the picture are written one after the other, so a frame may get just one of them
     if (showing) { reg_write(SLOPPY_STATUS, SLOPPY_SCREEN_FRAME); while (!(sloppy_status(dev) & SLOPPY_SCREEN_FRAME)) tick(); }
     sloppy_show(dev, PICTURES[back]); sloppy_screen(dev, 1, bg);
@@ -256,7 +288,7 @@ static int run_random(int frames, unsigned seed) {
     while (!sloppy_showing(dev, PICTURES[back])) { tick(); if (clocks > limit) die(name + ": never shown"); }
     // let what was on screen finish; from then on it must be the new picture
     const uint64_t until = screen.frames + 1; while (screen.frames < until) tick();
-    allowed.erase(allowed.begin()); bgs.erase(bgs.begin());
+    allowed.erase(allowed.begin()); bgs.erase(bgs.begin()); mixed = nullptr;
     const uint64_t more = screen.frames + R(0, 2); while (screen.frames < more) tick();
     showing = PICTURES[back]; back ^= 1;
   }
@@ -270,6 +302,7 @@ static int run_random(int frames, unsigned seed) {
   if (frames >= 50 && (!broken || good < broken)) die("the test isn't testing slow memory well");
   // an answer that says "error"
   d->m_axi_rresp = 2; const uint32_t before = sloppy_status(dev); (void)before;
+  sloppy_picture(dev, PICTURES[back]);               // not into the one on screen
   sloppy_draw(dev, LISTS, 1); sloppy_end(dev); while (!sloppy_done(dev)) tick();
   d->m_axi_rresp = 0; if (!(sloppy_status(dev) & SLOPPY_MEMORY_ERROR)) die("a memory error went unnoticed");
   printf("PASSED: %d frames, %llu triangles, %llu screen frames right, %llu more cut short by slow memory\n", frames,
@@ -336,11 +369,8 @@ static int run_demo(const std::string& dir, int mhz, bool print) {
   sloppy_screen(dev, 1, DEMO_SKY);
   // the textures as the answer key keeps them, read back from memory
   static Textures art(true);
-  for (int i = 0; i < 4; i++) { uint32_t start = o.textures + (uint32_t(i) << 23); for (int l = 0; l < 9; l++) { const uint32_t w = 1024 >> l;
-    for (uint32_t y = 0; y < w; y++) for (uint32_t x = 0; x < w; x++) {
-      uint32_t block = 0; for (uint32_t b = 0; b < 8; b++) block += ((x / 4 >> b & 1) + 2 * (y / 4 >> b & 1)) << (2 * b);
-      memcpy(&art.size[i][l][y * w + x], ram->at(start + block * 64 + (y % 4 * 4 + x % 4) * 4), 4); }
-    start += w * w * 4; } }
+  for (int i = 0; i < 4; i++) for (int l = 0; l < 9; l++) { const int w = 1024 >> l;
+    for (int y = 0; y < w; y++) for (int x = 0; x < w; x++) art.size[i][l][y * w + x] = texture_texel(ram->at(0), o.textures + (uint32_t(i) << 23), l, x, y); }
   printf("%-22s %9s %9s %9s  %s\n", "setting", "triangles", "ms", "a second", "checksum");
   for (int k = 0; k < DEMO_SETTINGS; k++) {
     const uint32_t picture = o.pictures[o.back], missed = reg_read(SLOPPY_MISSED);
@@ -353,10 +383,7 @@ static int run_demo(const std::string& dir, int mhz, bool print) {
       Object ob; ob.err = {o.rock[i].errors[0], o.rock[i].errors[1], o.rock[i].errors[2]}; ob.scale = o.rock[i].scale; ob.dist = int(o.rock[i].distance);
       const int level = right_level(c, ob);
       for (uint32_t n = 0; n < o.rock[i].count[level]; n++) {
-        const uint8_t* p = ram->at(o.rock[i].address[level] + n * REC); auto half = [&](int a) { return p[a] | p[a + 1] << 8; };
-        Tri t; for (int q = 0; q < 3; q++) { t.x[q] = int16_t(half(2 * q)); t.y[q] = int16_t(half(6 + 2 * q)); t.z[q] = half(21 + 2 * q);
-          for (int j = 0; j < 3; j++) t.c[q][j] = p[14 + 3 * q - j]; t.u[q] = half(32 + 2 * q); t.v[q] = half(38 + 2 * q); }
-        g.draw(t, c);
+        g.draw(get(o.rock[i].address[level] + n * REC), c);
       }
     }
     check(picture, g, demo_settings[k].name);

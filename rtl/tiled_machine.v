@@ -12,7 +12,8 @@
 // (three of 16 bits, a first), then the colors (blue of a first, 9 bytes), then
 // the depths (three of 16 bits, a first), then zeros. With textures they are 64
 // bytes: the same 32, then u and v of the corners (three of 16 bits each, a first),
-// then zeros. See texture_unit for how textures are stored. Hand over draws while
+// then which texture to use and how (5 bytes, or zeros for the frame's), then zeros.
+// See texture_unit for that, and for how textures are stored. Hand over draws while
 // ready_for_frame is high, then raise end_frame for one clock. frame_done is high
 // for one clock once the whole picture is in memory. Settings and addresses must
 // not change in between.
@@ -21,12 +22,14 @@ module tiled_machine #(
   parameter HEIGHT = 240,
   parameter K      = 2,      // see-through layers kept per pixel
   parameter TEXTURE = 0,     // 1 to multiply colors by textures
+  parameter PIPES  = 1,      // pixels per clock, 1 or 2
   parameter CHUNKS = 65536   // memory for sorted triangles, in chunks of 16, at most 2^18
 ) (
   input              clk, reset,
   // settings: see sloppy_machine
   input      [6:0]   budget,
-  input              use_lod, use_coarse, use_soft,
+  input              use_lod, use_coarse, use_soft, use_coarse_light,
+  input      [53:0]  style,
   input      [7:0]   shade_clocks,
   input      [15:0]  obj_err0, obj_err1, obj_err2,
   input      [15:0]  obj_focal_scale,
@@ -154,12 +157,12 @@ module tiled_machine #(
   reg          q_start;
   wire         q_valid, q_take, q_tri, q_last;
   wire [RW-1:0] q_rec;
-  wire [95:0]  q_uv;
+  wire [255:0] q_uv;
   generate
     if (TEXTURE != 0) begin : g_uv
-      assign q_uv = q_rec[351:256];
+      assign q_uv = q_rec[511:256];
     end else begin : g_no_uv
-      assign q_uv = 96'd0;
+      assign q_uv = 256'd0;
     end
   endgenerate
   square_reader #(.SQUARES(COLS*ROWS), .SLOG(SLOG), .SIZE_LOG(SIZE_LOG)) squares (
@@ -169,33 +172,35 @@ module tiled_machine #(
     .rec_valid(rec_valid && !sorting), .rec_ready(q_ready), .rec(rec),
     .out_valid(q_valid), .out_ready(q_take), .out_triangle(q_tri), .out_last(q_last), .out_rec(q_rec));
 
-  // the square being drawn
-  reg  [3:0]  col, row;
+  // the square being drawn, and the one coming out
+  reg  [3:0]  col, row, out_col, out_row;
   wire [9:0]  x_far = {col, 6'd63}, y_far = {row, 6'd63};
-  wire        m_ready, m_tri_ready, m_done, m_valid;
-  wire [19:0] m_addr;
-  wire [23:0] m_rgb;
-  wire [8:0]  m_back;
+  wire        m_ready, m_tri_ready, m_taken, m_done;
+  wire [PIPES-1:0]    m_valid;
+  wire [PIPES*20-1:0] m_addr;
+  wire [PIPES*24-1:0] m_rgb;
+  wire [PIPES*9-1:0]  m_back;
   wire [31:0] m_tiles, m_ztests, m_colors, m_solid, m_layers, m_merged, m_misses;
   assign q_take = q_tri ? m_tri_ready : m_ready;
-  sloppy_machine #(.WIDTH(64), .HEIGHT(64), .K(K), .TEXTURE(TEXTURE)) machine (
-    .clk(clk), .reset(reset), .budget(budget), .use_lod(use_lod), .use_coarse(use_coarse), .use_soft(use_soft),
+  sloppy_machine #(.WIDTH(64), .HEIGHT(64), .K(K), .TEXTURE(TEXTURE), .PIPES(PIPES), .BUFFERS(2)) machine (
+    .clk(clk), .reset(reset), .budget(budget), .use_lod(use_lod), .use_coarse(use_coarse), .use_soft(use_soft), .use_coarse_light(use_coarse_light), .style(style),
     .shade_clocks(shade_clocks), .obj_err0(obj_err0), .obj_err1(obj_err1), .obj_err2(obj_err2),
     .obj_focal_scale(obj_focal_scale), .obj_distance(obj_distance), .obj_level(obj_level),
     .x_first({col, 6'd0}), .x_last(x_far > XLAST[9:0] ? XLAST[9:0] : x_far),
     .y_first({row, 6'd0}), .y_last(y_far > YLAST[9:0] ? YLAST[9:0] : y_far),
     .tri_valid(q_valid && q_tri), .tri_ready(m_tri_ready),
     .tri_x(q_rec[47:0]), .tri_y(q_rec[95:48]), .tri_rgb(q_rec[167:96]), .tri_z(q_rec[215:168]),
-    .tri_u(q_uv[47:0]), .tri_v(q_uv[95:48]), .tex_base(tex_base), .tex_count_log(tex_count_log),
+    .tri_u(q_uv[47:0]), .tri_v(q_uv[95:48]), .tri_tex(q_uv[135:96]),
+    .tri_light({q_uv[241:224], q_uv[209:192], q_uv[191:160]}), .tex_base(tex_base), .tex_count_log(tex_count_log),
     .tex_ask(tex_ask), .tex_ask_ready(tex_ask_ready), .tex_addr(tex_addr), .tex_rvalid(tex_rvalid), .tex_rdata(rdata),
     .end_frame(q_valid && q_take && q_last), .ready_for_frame(m_ready),
     .pix_hold(w_hold), .pix_valid(m_valid), .pix_addr(m_addr), .pix_rgb(m_rgb), .pix_back(m_back),
-    .frame_done(m_done), .n_triangles(), .n_tiles(m_tiles), .n_ztests(m_ztests), .n_colors(m_colors),
+    .frame_taken(m_taken), .frame_done(m_done), .n_triangles(), .n_tiles(m_tiles), .n_ztests(m_ztests), .n_colors(m_colors),
     .n_solid(m_solid), .n_layers(m_layers), .n_merged(m_merged), .n_misses(m_misses), .n_clocks());
 
   wire p_idle;
-  pixel_writer #(.COLS(COLS)) pixels (
-    .clk(clk), .reset(reset), .base(picture_base), .col(col), .row(row),
+  pixel_writer #(.COLS(COLS), .PIPES(PIPES)) pixels (
+    .clk(clk), .reset(reset), .base(picture_base), .col(out_col), .row(out_row),
     .pix_valid(m_valid), .pix_addr(m_addr[11:0]), .pix_rgb(m_rgb), .pix_back(m_back), .idle(p_idle),
     .addr_push(p_apush), .addr(p_addr), .data_push(p_dpush), .data(p_data), .data_last(p_last));
 
@@ -211,7 +216,7 @@ module tiled_machine #(
     all_done  <= drawn && p_idle && w_quiet;
     if (reset) begin
       state <= S_CLEAR; clear_at <= 0; ending <= 1'b0; drawn <= 1'b0; fresh_frame <= 1'b1;
-      sort_done <= 1'b0; all_done <= 1'b0; col <= 4'd0; row <= 4'd0;
+      sort_done <= 1'b0; all_done <= 1'b0; col <= 4'd0; row <= 4'd0; out_col <= 4'd0; out_row <= 4'd0;
     end else case (state)
       S_CLEAR: begin
         clear_at <= clear_at + 1'b1;
@@ -223,14 +228,18 @@ module tiled_machine #(
         if (sort_done) state <= S_SETTLE;
       end
       S_SETTLE: if (w_quiet) begin
-        state <= S_DRAW; q_start <= 1'b1; col <= 4'd0; row <= 4'd0; drawn <= 1'b0;
+        state <= S_DRAW; q_start <= 1'b1; col <= 4'd0; row <= 4'd0; out_col <= 4'd0; out_row <= 4'd0; drawn <= 1'b0;
       end
       default: begin
-        if (m_done) begin
+        if (m_taken) begin
           col <= col == CLAST[3:0] ? 4'd0 : col + 4'd1;
-          if (col == CLAST[3:0]) begin
-            row <= row + 4'd1;
-            if (row == RLAST[3:0]) drawn <= 1'b1;
+          if (col == CLAST[3:0]) row <= row + 4'd1;
+        end
+        if (m_done) begin
+          out_col <= out_col == CLAST[3:0] ? 4'd0 : out_col + 4'd1;
+          if (out_col == CLAST[3:0]) begin
+            out_row <= out_row + 4'd1;
+            if (out_row == RLAST[3:0]) drawn <= 1'b1;
           end
         end
         if (all_done) begin

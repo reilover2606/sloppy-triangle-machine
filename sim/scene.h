@@ -14,6 +14,29 @@
 const int CORNER = TEXTURE ? 8 : 6, TRIANGLE = 3 * CORNER;     // numbers in the scene file
 
 [[noreturn]] inline void die(const std::string& s) { printf("FAILED: %s\n", s.c_str()); exit(1); }
+// Some random triangles get a texture of their own, somewhere in the frame's.
+template <class R> void random_texture(Tri& t, R pick, uint32_t art) {
+  if (pick(0, 1)) {
+    static const int smaller[] = {0, 1, 2, 3, 4, 4, 5, 6, 7, 8};
+    const int s = smaller[pick(0, 9)];
+    t.texture = art + 64 * uint32_t(pick(0, int(Textures::BYTES / 64) - 87381)) + uint32_t(s);
+  }
+  t.perspective = pick(0, 1); t.holes = pick(0, 2) == 0; t.fine = pick(0, 3) == 0;
+  t.glow = pick(0, 2) == 0;
+  if (pick(0, 3)) {
+    t.light = art + 64 * uint32_t(pick(0, 3) * 7) + uint32_t(pick(0, 7)); t.lu = pick(0, 0x3ffff); t.lv = pick(0, 0x3ffff);
+  }
+  if (pick(0, 3) == 0) for (int& z : t.z) z = z >> 8 | 1;                     // far away
+}
+// distance limits, light steps and the rest, some of the time
+template <class R> void random_style(Config& c, R pick) {
+  if (pick(0, 1)) { for (int& f : c.far) f = pick(0, 65535); if (pick(0, 1)) std::sort(c.far, c.far + 3, [](int a, int b) { return a > b; }); }
+  if (!TEXTURE) return;
+  c.smooth = pick(0, 1); c.flatten = pick(0, 1) ? pick(0, 3) : 0; c.bands = pick(0, 1) ? pick(0, 7) : 0;
+}
+inline uint64_t style_bits(const Config& c) {
+  return uint64_t(c.smooth) | uint64_t(c.flatten) << 1 | uint64_t(c.bands) << 3 | uint64_t(c.far[0]) << 6 | uint64_t(c.far[1]) << 22 | uint64_t(c.far[2]) << 38;
+}
 struct Object { std::vector<int> err; int scale, dist; std::vector<std::vector<float>> level; };
 inline Tri quantize(const float* v, int up) {
   Tri t;

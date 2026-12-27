@@ -21,7 +21,7 @@ static void tick() {
   if (!ram->problem.empty()) die("memory port: " + ram->problem);
 }
 static void settle(const Config& c) {
-  m->budget = c.budget; m->use_lod = c.lod; m->use_coarse = c.coarse; m->use_soft = c.soft; m->shade_clocks = c.shade_clocks;
+  m->budget = c.budget; m->use_lod = c.lod; m->use_coarse = c.coarse; m->use_soft = c.soft; m->use_coarse_light = c.coarse_light; m->style = style_bits(c); m->shade_clocks = c.shade_clocks;
   m->tex_count_log = c.textures == 4 ? 2 : c.textures == 2 ? 1 : 0;
 }
 // the picture, then sorted triangles, textures, and the lists the draws point to
@@ -36,6 +36,8 @@ static void put(uint32_t a, const Tri& t) {
     if (TEXTURE) { const uint16_t u = t.u[i], v = t.v[i]; memcpy(p + 32 + 2 * i, &u, 2); memcpy(p + 38 + 2 * i, &v, 2); }
     for (int k = 0; k < 3; k++) p[12 + 3 * i + k] = t.c[i][2 - k];
   }
+  if (TEXTURE) { memcpy(p + 44, &t.texture, 4); p[48] = uint8_t(t.perspective | t.holes << 1 | t.fine << 2 | t.glow << 3);
+    memcpy(p + 52, &t.light, 4); memcpy(p + 56, &t.lu, 4); memcpy(p + 60, &t.lv, 4); }
 }
 static void draw(uint32_t a, uint32_t count) {
   m->draw_addr = a; m->draw_count = count; m->draw_valid = 1; m->clk = 0; m->eval();
@@ -67,8 +69,8 @@ static std::vector<Pixel> check(const std::vector<Pixel>& a, const Golden& g, co
   static const char* what[7] = {"triangles", "tiles", "depth tests", "colors", "solid writes", "layers", "merged layers"};
   for (int i = 0; i < 7; i++) if (hw[i] != sw[i])
     die(name + ": " + what[i] + " is " + std::to_string(hw[i]) + ", answer key says " + std::to_string(sw[i]));
-  if (m->n_clocks < uint64_t(g.n.colors) * c.shade_clocks) die(name + ": colors took too few clocks");
-  if (m->n_misses > uint64_t(g.n.colors) * c.textures) die(name + ": more textures were read than asked for");
+  if (m->n_clocks * uint64_t(PIPES) < uint64_t(g.n.colors) * c.shade_clocks) die(name + ": colors took too few clocks");
+  if (m->n_misses > uint64_t(g.n.colors) * c.textures + 4 * uint64_t(g.n.lights)) die(name + ": more textures were read than asked for");
   return b;
 }
 static void restart() {
@@ -77,6 +79,7 @@ static void restart() {
 }
 static void power_on(size_t lists, Speed s, const Textures* art) {
   ram = new Memory<Vtiled_machine>(LISTS + lists, s);
+  Textures::address = ART;
   if (art) art->write(ram->at(ART));
   m = new Vtiled_machine;
   m->sort_base = SORT; m->tex_base = ART; m->tex_count_log = 0; m->picture_base = PICTURE; m->shade_clocks = 1; m->draw_valid = 0; m->end_frame = 0;
@@ -93,7 +96,8 @@ static int run_random(int frames, unsigned seed) {
   for (int f = 0; f < frames; f++) {
     Config c;
     static const int budgets[] = {0, 4, 8, 15, 16, 17, 32, 47, 48, 64, 127};
-    c.budget = budgets[R(0, 10)]; c.coarse = R(0, 1); c.soft = R(0, 1); c.shade_clocks = R(0, 3) ? 1 : R(1, 9);
+    c.budget = budgets[R(0, 10)]; c.coarse = R(0, 1); c.soft = R(0, 1); c.shade_clocks = R(0, 3) ? 1 : R(1, 9); c.coarse_light = R(0, 1);
+    random_style(c, R);
     if (TEXTURE) c.textures = 1 << R(0, 2);
     ram->speed = {"", R(1, 60), R(0, 10), R(0, 2) ? R(1, 4) : R(5, 12)}; ram->chaos = R(0, 1);
     settle(c);
@@ -101,7 +105,7 @@ static int run_random(int frames, unsigned seed) {
     while (!m->ready_for_frame) tick();
     if (TEXTURE && f % 10 == 9) { art = sets[f / 10 % 2 ^ 1]; art->write(ram->at(ART)); restart(); }     // other textures
     while (!m->ready_for_frame) tick();
-    Golden g(WIDTH, HEIGHT, LAYERS, art);
+    Golden g(WIDTH, HEIGHT, LAYERS, art); g.memory = ram->at(0);
     // a few big, many small, a long list in one place, or nothing at all
     const int style = f % 5, n = style == 0 ? R(0, 40) : style == 4 ? R(0, 1) : R(100, 900);
     const int hx = R(0, WIDTH * 16), hy = R(0, HEIGHT * 16);
@@ -119,6 +123,7 @@ static int run_random(int frames, unsigned seed) {
           for (int q = 0; q < 3; q++) t.c[k][q] = R(0, 255);
           if (TEXTURE) { t.u[k] = std::min(65535, std::max(0, tu + R(-tr, tr))); t.v[k] = std::min(65535, std::max(0, tv + R(-tr, tr))); }
         }
+        if (TEXTURE && f % 3) random_texture(t, R, ART);
         if (R(0, 4) && int64_t(t.x[1] - t.x[0]) * (t.y[2] - t.y[0]) - int64_t(t.y[1] - t.y[0]) * (t.x[2] - t.x[0]) < 0) {
           std::swap(t.x[1], t.x[2]); std::swap(t.y[1], t.y[2]); }
         put(at + REC * i, t); g.draw(t, c);
@@ -127,7 +132,8 @@ static int run_random(int frames, unsigned seed) {
       at += REC * (count + R(0, 20)); left -= count;
     }
     check(finish(5000000), g, c, "frame " + std::to_string(f) + " (seed " + std::to_string(seed) + ")");
-    triangles += g.n.triangles; copies += m->n_copies; misses += m->n_misses; lookups += uint64_t(g.n.colors) * c.textures; longest = std::max<uint64_t>(longest, n);
+    triangles += g.n.triangles; copies += m->n_copies; 
+    if (f % 3 == 0) { misses += m->n_misses; lookups += uint64_t(g.n.colors) * c.textures; } longest = std::max<uint64_t>(longest, n);
   }
   // about one in sixteen, unless the cache has stopped working
   if (TEXTURE && frames >= 50 && misses * 10 > lookups) die("too many textures were read from memory");
