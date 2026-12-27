@@ -111,7 +111,7 @@ At 100 MHz, with 4 textures, 1-clock colors and memory like a Kria's, `make scre
 ## Vivado and the KV260
 
 `timing.tcl` works in Vivado 2025.2. Aiming for 150 MHz, with textures and two pipes, at 1008x672, it found
-**172.8 MHz for the machine** and 162 MHz for the screen side, by itself on a K26. With an earlier version, before
+**173.7 MHz for the machine** and 181.2 MHz for the screen side, by itself on a K26. With an earlier version, before
 Doom, `build.tcl` built the whole KV260 design too, with every signal in time at 150 MHz. **It has not run on a board yet.**
 
 You need Vivado's free Standard edition, with *Zynq UltraScale+ MPSoCs* ticked in the installer (and
@@ -817,10 +817,10 @@ It got smaller although it does more, because the 64 pixel testers no longer eac
 set steps for all of them, and a tester keeps three signs. That took out 6,000 registers, and two signals that had to
 reach 6,300 places in one clock. Triangle setup lost a similar one, with 2,400 places. The memory went into the shared store.
 
-**On a Kria's chip it runs at up to 172.8 MHz** with two pipes, styles and store, says Vivado's `timing.tcl` when it aims for
+**On a Kria's chip it runs at up to 173.7 MHz** with two pipes and everything above, says Vivado's `timing.tcl` when it aims for
 150. So the 150 MHz that all times above assume is within reach. Vivado stops trying at its goal, so the limit may be higher.
 That is the machine by itself; the design for the whole board still has to be built with this version.
-**Glass and everything after it came later, and their clock speed hasn't been measured.**
+Before glass, shine, bumps, shadows, colors and faster small triangles it was 172.8 MHz, so those cost no speed.
 
 The ECP5 is too small for it: two pipes don't fit, and with one the open tools don't manage to connect all the wires.
 
