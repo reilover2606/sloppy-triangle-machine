@@ -19,7 +19,7 @@ template <class R> void random_texture(Tri& t, R pick, uint32_t art) {
   if (pick(0, 1)) {
     static const int smaller[] = {0, 1, 2, 3, 4, 4, 5, 6, 7, 8};
     const int s = smaller[pick(0, 9)];
-    t.texture = art + 64 * uint32_t(pick(0, int(Textures::BYTES / 64) - 87381)) + uint32_t(s);
+    t.texture = art + 64 * uint32_t(pick(0, int(Textures::BYTES / 64) - 87381)) + uint32_t(s) + 16 * uint32_t(pick(0, 1));
   }
   t.perspective = pick(0, 1); t.holes = pick(0, 2) == 0; t.fine = pick(0, 3) == 0;
   t.glow = pick(0, 2) == 0; t.surface = pick(0, 1) ? pick(0, 15) : 3; t.opacity = pick(0, 2) ? 0 : pick(1, 255); t.shadow = pick(0, 1);

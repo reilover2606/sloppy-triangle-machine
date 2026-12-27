@@ -32,6 +32,7 @@ processor -> control (AXI4-Lite registers, interrupt) -> tiled_machine <-> memor
 | `list_reader.v`, `sorter.v`, `square_reader.v`, `pixel_writer.v` | Its stages |
 | `texture_unit.v` | Reads textures through a 32 KB cache, multiplies them into the colors |
 | `texture_store.v` | 128 KB more, shared by both pipes' textures and light |
+| `unsqueeze.v` | Unpacks squeezed textures on their way out of that store |
 | `light_unit.v` | Works out the light on each pixel from a light map, apart from the texture |
 | `cell_pick.v`, `cell_blend.v` | Find the four texels around a pixel and blend them, for light and smooth textures |
 | `perspective_divide.v`, `log_steps.v` | Correct a texture for distance, and pick its size, pixel by pixel |
@@ -421,12 +422,13 @@ also Verilator. Without `MODEL` they fetch a sample fox. Pictures go to `build/p
 | File | What it does | Needs |
 |---|---|---|
 | `scene.h`, `scene.cpp` | meshes, images, matrices and a camera in; the machine's list of triangles out | `sloppy.h` |
+| `squeeze.h` | makes textures an eighth of the size, see [Squeezed textures](#squeezed-textures) | |
 | `looks.h` | the looks, and the settings for one | `scene.h` |
 | `glb.h`, `glb.cpp` | loads GLB and glTF files, and moves them | [cgltf](https://github.com/jkuhlmann/cgltf), [stb_image](https://github.com/nothings/stb) (fetched) |
 | `grade.h` | Oklab, color grades and the table for them, see [Colors](#colors-and-grading) | |
 | `preview.cpp`, `viewer.h` | `make view` | the answer key in `sim/` |
 
-An engine with a loader of its own only needs the first two. The processor does what a graphics
+An engine with a loader of its own only needs the first two files and `squeeze.h`. The processor does what a graphics
 card's vertex step would: move, light and cut the triangles. Outlines need a number for each surface, and
 `number_surfaces` finds those: triangles that meet at less than 35 degrees belong together, and
 surfaces that touch get different numbers.
@@ -798,7 +800,39 @@ for dividing, one bit at a time, 9 for the last one to get out of the way, and 8
 | Tiny rocks, coarser colors, 4 px | 38,400 | 11.1 ms | 5.9 ms |
 | Quake, first recorded game | | 5.5 ms | 4.7 ms |
 
-Tables further up are from before this. The toy car now mostly waits for its textures: it reads about 8 MB of them a frame.
+Tables further up are from before this. The toy car reads about 8 MB of textures a frame, which the next part brings down.
+
+## Squeezed textures
+
+A texture can now be stored at an eighth of its size. Every 4x4 texels are two colors, and 2 bits per texel pick one of them or something in
+between: 8 bytes instead of 64. It's the format that graphics cards call BC1 or DXT1, so textures made for those work as well.
+That is sloppy in color: 4x4 texels only get four shades on one line between two colors.
+
+- **They stay squeezed in the shared store**, and are unpacked on the way out (`unsqueeze.v`). So its 128 KB hold eight times as much, and one read
+  from memory brings eight blocks. The small caches in front of it didn't have to change, only the addresses they ask for.
+- **Glow fits in too.** In a block of the second kind everything glows except the first choice, so a thin bright line
+  can have something dark next to it. A texture with both glow and holes isn't squeezed.
+- **Bumps are squeezed the same way.** A more exact format with twice the bytes looked hardly better.
+- What things reflect isn't squeezed, and neither are images of up to 128 texels wide, which fit in the store as they are.
+
+The engine does it by itself (`squeeze` in `scene.h`; `squeeze 0` in `RUN` turns it off). For software of your own there is
+`sloppy_squeezed` in `sloppy.h`, and `Squeezer::block` in `squeeze.h` makes the blocks. The machine still reads uncompressed ones too.
+
+All with full shadows and Oklab colors, at 1008x672 and 150 MHz. The slow memory gives 16 bytes every 4 clocks instead of every clock:
+
+| | Textures read a frame | Time | With slow memory |
+| --- | --- | --- | --- |
+| Toy car | 8.34 -> 2.04 MB | 24.9 -> 24.7 ms | 65.0 -> 56.7 ms |
+| Damaged helmet | 2.14 -> 0.78 MB | 9.8 -> 9.8 ms | 23.6 -> 21.7 ms |
+| Corset | 1.88 -> 0.31 MB | 9.9 -> 9.9 ms | 20.5 -> 18.5 ms |
+| Boom box | 0.97 -> 0.34 MB | 8.5 -> 8.5 ms | 18.4 -> 17.6 ms |
+
+- **It saves memory traffic, not time**, as long as memory is fast: the machine wasn't waiting for it. With slow memory it's 4% to 13% faster. The
+  rest of the traffic is the picture, the shadow map and the triangles.
+- **It hardly shows.** In eight models with a plain look, about 0.5% of the pixels or fewer are off by more than 8 of 255. Very close to the boom box, with
+  a color grade, it's 1.7%, and the edge of its glowing button gets a little jagged. In the milk truck's comic
+  look it's 1.5%, because light and color go in steps there, and a small difference can end up on the other side of one.
+- What's left for the helmet is mostly what it reflects.
 
 ## How big, and how fast
 
@@ -841,7 +875,7 @@ and its C++ simulator, and measures it with a real shader program.
 - **On its own, `sloppy_machine` fits only small pictures.** 720x480 needs 47 million bits, twice what
   the Kria chip has. `tiled_machine` needed 17 of the chip's 144 memory blocks at 1008x672, before it had two memories for each square, at the cost
   of about 20% more clocks.
-- **Textures are simple.** They are square, uncompressed, and smoothed within one size, not between sizes. Before the additions for Doom and Quake, the whole system with textures needed about
+- **Textures are simple.** They are square, and smoothed within one size, not between sizes. Before the additions for Doom and Quake, the whole system with textures needed about
   31,000 LUTs, 79 multipliers and 29 of the 144 memory blocks, by Yosys's estimate.
 - **Connected in simulation only.** The board design builds in Vivado, but has not run on a
   board, and there is no Linux driver yet. The video has no HDMI encoder: it is plain colors and sync signals, which a board's

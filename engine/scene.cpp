@@ -1,4 +1,5 @@
 #include "scene.h"
+#include "squeeze.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -104,13 +105,26 @@ Scene::Scene(void* memory, uint32_t address, size_t bytes, int width, int height
   store(std::vector<uint32_t>(16, 0xff808080u), 8, false);             // 128 leaves a color as it is
 }
 
-int Scene::store(const std::vector<uint32_t>& texels, int smaller, bool glows) {
-  const uint32_t bytes = sloppy_texture_bytes(uint32_t(smaller));
+uint32_t Scene::name(const Image& image, int less) {
+  const uint32_t size = uint32_t(image.smaller + less), before = sloppy_level_start(uint32_t(image.smaller), uint32_t(less));
+  // (the start that a triangle names is the same for all of a texture's versions, so this doesn't have to be a multiple of 64)
+  return image.squeezed ? sloppy_squeezed(image.address + before / 8, size) : sloppy_texture(image.address + before, size);
+}
+int Scene::store(const std::vector<uint32_t>& texels, int smaller, bool glows, bool squeezed) {
+  // Up to 128 texels wide it fits in the card's own memory anyway. And a block can't have both glow and holes
+  if (smaller > 2) squeezed = false;
+  if (squeezed && glows) for (uint32_t t : texels) squeezed = squeezed && t >> 31;
+  const uint32_t bytes = squeezed ? sloppy_squeezed_bytes(uint32_t(smaller)) : sloppy_texture_bytes(uint32_t(smaller));
   if (free_ + uint64_t(bytes) > end_) return -1;
   std::vector<uint32_t> now = texels;
   for (int level = 0; smaller + level <= 8; level++) {
     const uint32_t side = 1024u >> (smaller + level);
-    for (uint32_t y = 0; y < side; y++) for (uint32_t x = 0; x < side; x++)
+    if (squeezed) for (uint32_t y = 0; y < side; y += 4) for (uint32_t x = 0; x < side; x += 4) {
+      uint32_t t[16];
+      for (uint32_t i = 0; i < 16; i++) t[i] = now[(y + i / 4) * side + x + i % 4];
+      const uint64_t block = Squeezer::block(t, glows);
+      memcpy(at(free_) + sloppy_squeezed_block(uint32_t(smaller), uint32_t(level), x, y), &block, 8);
+    } else for (uint32_t y = 0; y < side; y++) for (uint32_t x = 0; x < side; x++)
       memcpy(at(free_) + sloppy_texel(uint32_t(smaller), uint32_t(level), x, y), &now[y * side + x], 4);
     if (side == 4) break;
     std::vector<uint32_t> half(size_t(side / 2) * (side / 2));
@@ -126,7 +140,7 @@ int Scene::store(const std::vector<uint32_t>& texels, int smaller, bool glows) {
     }
     now.swap(half);
   }
-  images_.push_back({free_, smaller, glows});
+  images_.push_back({free_, smaller, glows, squeezed});
   free_ += (bytes + 4095) & ~4095u;
   return int(images_.size()) - 2;
 }
@@ -168,7 +182,7 @@ int Scene::add_image(const uint8_t* rgba, int width, int height, const uint8_t* 
       texels[y * side + x] = t;
     }
   }
-  return store(texels, smaller, glows);
+  return store(texels, smaller, glows, squeeze);
 }
 
 // ----------------------------------------------------------------------------- shine
@@ -240,11 +254,11 @@ int Scene::add_bumps(const uint8_t* rgba, int width, int height, int image, floa
   if (image < 0) {
     for (const Bumps& b : bumps_) if (b.plain >= 0 && images_[size_t(b.plain)].smaller == smaller) plain = b.plain;
     if (plain < 0) {
-      if (store(std::vector<uint32_t>(texels.size(), 0xff808080u), smaller, false) < 0) return -1;
+      if (store(std::vector<uint32_t>(texels.size(), 0xff808080u), smaller, false, squeeze) < 0) return -1;
       plain = int(images_.size()) - 1;
     }
   }
-  if (store(texels, smaller, false) < 0) return -1;
+  if (store(texels, smaller, false, squeeze) < 0) return -1;
   bumps_.push_back({images_.back(), plain});
   images_.pop_back();
   return int(bumps_.size()) - 1;
@@ -541,7 +555,7 @@ void Scene::put(const Corner* shape, int n, const Image& image, const Material& 
             shade(s.rgb[0]), shade(s.rgb[1]), shade(s.rgb[2]), texel(s.u - u0), texel(s.v - v0)};
   }
   sloppy_look look = {0, SLOPPY_PERSPECTIVE | how, 0, 0, 0};
-  look.texture = sloppy_texture(image.address + sloppy_level_start(uint32_t(image.smaller), uint32_t(less)), uint32_t(image.smaller + less));
+  look.texture = name(image, less);
   if (material.cutout) look.how |= SLOPPY_SEE_THROUGH;
   if (material.fine) look.how |= SLOPPY_FINE;
   if (image.glows) look.how |= SLOPPY_GLOW;
@@ -549,7 +563,7 @@ void Scene::put(const Corner* shape, int n, const Image& image, const Material& 
   // below the horizon looks the same all around, so those corners go to the side where the others are.
   float s[MOST], t_[MOST];
   const Image* bumps = bumpy && material.bumps >= 0 && !material.unlit && !(how >> 16 & 1) ? &bumps_[size_t(material.bumps)].image : nullptr;
-  if (bumps) look.light = sloppy_bumps(sloppy_texture(bumps->address + sloppy_level_start(uint32_t(image.smaller), uint32_t(less)), uint32_t(image.smaller + less)));
+  if (bumps) look.light = sloppy_bumps(name(*bumps, less));
   const Shine* shine = !bumps && shiny && material.shine >= 0 && !material.unlit && !(how >> 16 & 1) ? &shines_[size_t(material.shine)] : nullptr;
   if (shine) {
     float side_s = 0, side_t = 0;
@@ -659,7 +673,7 @@ void Scene::cast(const Mesh& mesh, const Material& material, const Matrix& model
       auto texel = [&](float v) { return uint16_t(std::min(65535.f, std::max(0.f, v * float(1024 >> image.smaller) * 16 + .5f))); };
       c[k] = {place(float(width_) / 2 + s.x), place(float(height_) / 2 + s.y), uint16_t(std::min(65535.f, std::max(1.f, 32768 + (s.z - s.sun) * 16))), 0, 0, 0, texel(s.u - u0), texel(s.v - v0)};
     }
-    const sloppy_look look = {sloppy_texture(image.address, uint32_t(image.smaller)), SLOPPY_NO_INK | (material.cutout ? uint32_t(SLOPPY_SEE_THROUGH) : 0u), 0, 0, 0};
+    const sloppy_look look = {name(image), SLOPPY_NO_INK | (material.cutout ? uint32_t(SLOPPY_SEE_THROUGH) : 0u), 0, 0, 0};
     for (int k = 1; k + 1 < n; k++) {
       const sloppy_corner q[3] = {c[0], c[k], c[k + 1]};
       // what covers no pixel's middle leaves nothing

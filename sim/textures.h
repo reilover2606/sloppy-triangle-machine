@@ -15,6 +15,20 @@ inline uint32_t texture_place(int level, uint32_t x, uint32_t y) {
   for (uint32_t b = 0; b < 8; b++) block += ((x / 4 >> b & 1) + 2 * (y / 4 >> b & 1)) << (2 * b);
   return start + block * 64 + (y % 4 * 4 + x % 4) * 4;
 }
+// The same if every 4x4 texels are squeezed into 8 bytes, see unsqueeze.v
+inline uint32_t squeezed_texel(const uint8_t* memory, uint32_t start, int level, int x, int y) {
+  const uint32_t block = texture_place(level, uint32_t(x), uint32_t(y)) / 64;
+  uint32_t ends, which;
+  memcpy(&ends, memory + uint32_t(start + block * 8), 4); memcpy(&which, memory + uint32_t(start + block * 8 + 4), 4);
+  const uint32_t a = ends & 0xffff, b = ends >> 16, w = which >> (2 * (y % 4 * 4 + x % 4)) & 3;
+  uint32_t t = a > b || !w ? 0xff : w == 3 ? 0 : 0xfe;
+  for (int k = 0; k < 3; k++) {
+    auto wide = [&](uint32_t c) { return k == 0 ? (c >> 11) << 3 | c >> 13 : k == 1 ? (c >> 5 & 63) << 2 | (c >> 9 & 3) : (c & 31) << 3 | (c >> 2 & 7); };
+    const uint32_t p = wide(a), q = wide(b);
+    t = t << 8 | (w == 0 ? p : w == 1 ? q : a <= b ? (w == 2 ? (p + q) / 2 : p) : ((w == 2 ? 2 * p + q : p + 2 * q) * 85 + 255) >> 8);
+  }
+  return t;
+}
 inline uint32_t texture_texel(const uint8_t* memory, uint32_t start, int level, int x, int y) {
   uint32_t t;
   memcpy(&t, memory + uint32_t(start + texture_place(level, uint32_t(x), uint32_t(y))), 4);
@@ -30,7 +44,7 @@ struct Textures {
     std::mt19937 rng(seed);
     for (auto& image : size) {
       for (int l = 0; l < 9; l++) image[l].resize(size_t(1024 >> l) * (1024 >> l));
-      if (noisy) { for (auto& l : image) for (auto& t : l) t = rng(); continue; }
+      if (noisy) { for (auto& l : image) for (auto& t : l) { t = rng(); if (t % 32 == 0) t = (t >> 16) * 0x10001u; } continue; }   // now and then the same color twice, for a squeezed block
       // bumps of every size from 256 texels down to 2, around the middle value
       std::vector<float> sum(1024 * 1024, 0.f);
       for (int step = 256; step >= 2; step /= 2) {

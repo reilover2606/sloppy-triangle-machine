@@ -98,7 +98,7 @@ typedef struct { int16_t x, y; uint16_t z; uint8_t r, g, b; uint16_t u, v; } slo
 
 /* How a triangle is textured, if not just by the frame's textures. */
 typedef struct {
-  uint32_t texture;            /* 0, or from sloppy_texture */
+  uint32_t texture;            /* 0, or from sloppy_texture or sloppy_squeezed */
   uint32_t how;                /* the bits below */
   uint32_t light;              /* 0, or from sloppy_light */
   uint32_t light_u, light_v;   /* where the light map has u = 0, v = 0, in 1/256 of its texels */
@@ -142,6 +142,16 @@ static inline uint32_t sloppy_texture(uint32_t address, uint32_t smaller) {
   return (address - sloppy_level_start(0, smaller)) | smaller;
 }
 
+/* A squeezed texture takes an eighth of that, and is read that much faster. Each 4x4 texels are one block of 8 bytes, in the
+ * format called BC1 or DXT1: two colors with 5, 6 and 5 bits, and 2 bits for each texel. With SLOPPY_SEE_THROUGH its holes are
+ * holes. With SLOPPY_GLOW, see engine/squeeze.h. The size can be 1024 to 8 texels
+ * wide. The block with the texel at x, y is sloppy_squeezed_block bytes from the start. Bumps can be squeezed too. */
+static inline uint32_t sloppy_squeezed_bytes(uint32_t smaller) { return (sloppy_texture_bytes(smaller) / 8 + 63) & ~63u; }
+static inline uint32_t sloppy_squeezed_block(uint32_t smaller, uint32_t level, uint32_t x, uint32_t y) { return sloppy_texel(smaller, level, x & ~3u, y & ~3u) / 8; }
+static inline uint32_t sloppy_squeezed(uint32_t address, uint32_t smaller) {
+  return (address - sloppy_level_start(0, smaller) / 8) | smaller | 16u;
+}
+
 /* Light kept apart from the texture: what's drawn is multiplied by it, and 128 leaves
  * it as it is. A light map is stored like the largest version of a 1024x1024 texture,
  * so many surfaces can share one. One of its texels covers 1 << spacing_log of the
@@ -159,8 +169,8 @@ static inline uint32_t sloppy_places(uint32_t a, uint32_t b, uint32_t c) { retur
 /* Bumps: for each texel of the triangle's own texture, which way the surface leans there. It takes the
  * place of the light map too. Its picture has the texture's size, with smaller versions as well: red is how far it leans to the
  * right and green how far up, 128 for not at all, and blue is the light it gets either way, normally 128. texture is what
- * sloppy_texture says for it. light_u and light_v then come from sloppy_places, with a sloppy_lean for each corner. */
-static inline uint32_t sloppy_bumps(uint32_t texture) { return (texture & ~63u) | 24u; }
+ * sloppy_texture or sloppy_squeezed says for it. light_u and light_v then come from sloppy_places, with a sloppy_lean for each corner. */
+static inline uint32_t sloppy_bumps(uint32_t texture) { return (texture & ~63u) | 24u | (texture >> 4 & 1); }
 /* How much lighter a corner gets by leaning right (light_u) or up (light_v): 128 for twice as light when it leans all the
  * way, below 0 for darker. From -512 to 511. */
 static inline uint32_t sloppy_lean(int lighter) { return (uint32_t)((lighter < -512 ? -512 : lighter > 511 ? 511 : lighter) + 512); }

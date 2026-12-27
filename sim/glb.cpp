@@ -12,16 +12,18 @@ int main(int argc, char** argv) {
   const size_t room = size_t(MOST) * 64 + (256u << 20);
   Verilated::randReset(2);
   clk_half = 500000 / view.mhz;
-  power_on(room, {"", (view.mhz * 250 + 999) / 1000, (view.mhz * 50 + 999) / 1000, 1}, nullptr);
+  power_on(room, {"", (view.mhz * 250 + 999) / 1000, (view.mhz * 50 + 999) / 1000, view.slower}, nullptr);
   sloppy::Scene scene(ram->at(LISTS), LISTS, room, WIDTH, HEIGHT, MOST);
   view.load(scene);
   sloppy_textures(dev, ART, 1);
+  ram->from = LISTS + MOST * 64; ram->to = scene.set_aside(16);            // the textures
   const uint32_t graded = view.stage ? scene.set_aside(SLOPPY_TABLE_BYTES) : 0;
   if (graded) sloppy::write_table(scene.memory(graded), view.grade);
   const uint32_t map = view.shadows >= 0 ? scene.set_aside(sloppy_picture_bytes(dev)) : 0;
   double total = 0, worst = 0;
   for (int i = 0; i < view.frames; i++) {
     double map_ms = 0;
+    ram->beats_between = 0;
     if (map) {
       view.cast(scene, i); sloppy::apply_map(dev, scene, map);
       Golden g(WIDTH, HEIGHT, LAYERS); g.memory = ram->at(0);
@@ -51,7 +53,7 @@ int main(int argc, char** argv) {
     if (sloppy_status(dev) & (SLOPPY_MEMORY_ERROR | SLOPPY_REFUSED)) die("wrong status after a frame");
     check(to, g, "frame " + std::to_string(i));
     view.save(g.finish(), WIDTH, HEIGHT, i);
-    printf("frame %3d: %6u triangles, %7u depth tests, %7u colors, %4.1f ms\n", i, scene.count(), g.n.ztests, g.n.colors, ms);
+    printf("frame %3d: %6u triangles, %7u depth tests, %7u colors, %4.1f ms, %.2f MB of textures read\n", i, scene.count(), g.n.ztests, g.n.colors, ms, double(ram->beats_between) * 16e-6);
     fflush(stdout);
     total += ms; worst = std::max(worst, ms);
   }

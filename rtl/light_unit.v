@@ -21,6 +21,8 @@
 //
 //   light = blue + ((red - 128) * (right - 512) + (green - 128) * (up - 512)) / 128, the same for all three colors
 //
+// Bumps can be squeezed as textures are, if bit 0 of the address is 1.
+//
 // The cache looks ahead as texture_unit's does: something new is put in place only when
 // the lookup that asked for it gets to the front.
 module light_unit #(parameter LINES_LOG = 8) (        // blocks in the cache: 256 is 16 KB
@@ -41,7 +43,7 @@ module light_unit #(parameter LINES_LOG = 8) (        // blocks in the cache: 25
   // memory: 64 bytes at a time, answers in order and never refused
   output             ask_valid,
   input              ask_ready,
-  output     [31:0]  ask_addr,
+  output     [31:0]  ask_addr,       // see texture_store
   input              rvalid,
   input      [127:0] rdata
 );
@@ -49,9 +51,10 @@ module light_unit #(parameter LINES_LOG = 8) (        // blocks in the cache: 25
   wire         bump = in_light[4] && in_light[3], shine = in_light[4] && !in_light[3];
   wire [25:0]  c_start;
   reg  [25:0]  start1;
+  reg          squeezed1;
   wire         p_valid, p_miss, p_hold, c_empty, hold_l, hold_q;
   wire [3:0]   p_place, c_level, c_smaller;
-  wire         c_bump, p_ready, k_hold;
+  wire         c_bump, c_squeezed, p_ready, k_hold;
   assign       in_ready = p_ready && !k_hold;
   reg  [3:0]   level1;                       // counted from 1024x1024
   wire [8:0]   p_fu, p_fv;
@@ -59,13 +62,13 @@ module light_unit #(parameter LINES_LOG = 8) (        // blocks in the cache: 25
   reg          hold_miss, clearing;
   reg  [1:0]   corner;
   wire         look = !c_empty && !hold_l && !hold_miss && !clearing;
-  cell_pick #(.TW(31)) pick (
+  cell_pick #(.TW(32)) pick (
     .clk(clk), .reset(reset),
-    .in_on(in_light[31:0] != 0), .in_tag({in_light[31:6], bump, bump ? in_smaller : 4'd0}),
+    .in_on(in_light[31:0] != 0), .in_tag({bump && in_light[0], in_light[31:6], bump, bump ? in_smaller : 4'd0}),
     .in_off_u(bump ? -21'd128 : shine ? 21'd0 : {3'd0, in_light[49:32]}), .in_off_v(bump ? -21'd128 : shine ? 21'd0 : {3'd0, in_light[67:50]}),
     .in_valid(in_valid && !k_hold), .in_ready(p_ready), .in_fresh(in_fresh), .in_block(in_block), .in_level(bump ? in_level : in_light[3:0]), .in_u(shine ? {2'd0, in_shine[17:0]} : {in_u, 4'd0}), .in_v(shine ? {2'd0, in_shine[35:18]} : {in_v, 4'd0}),
     .out_valid(p_valid), .out_miss(p_miss), .out_place(p_place), .out_fu(p_fu), .out_fv(p_fv), .out_hold(p_hold),
-    .want_empty(c_empty), .want({c_level, c_cell}), .want_tag({c_start, c_bump, c_smaller}), .want_pop(look && final_block));
+    .want_empty(c_empty), .want({c_level, c_cell}), .want_tag({c_squeezed, c_start, c_bump, c_smaller}), .want_pop(look && final_block));
 
   // -------------------------- a lookup for each block that a new cell is in: 1, 2 or 4 of them
   wire         two_wide = c_cell[1:0] == 2'd3, two_high = c_cell[11:10] == 2'd3;
@@ -76,11 +79,11 @@ module light_unit #(parameter LINES_LOG = 8) (        // blocks in the cache: 25
   reg  [9:0]   x1, y1;
   reg  [16:0]  near1;                        // the block, counted from the start of the largest version
   wire [9:0]   inside_it = 10'h3ff >> level1;
-  reg  [25:0]  line2, line3, line4;
+  reg  [29:0]  line2, line3, line4;          // {which eighth, whether it's squeezed, address}
   reg  [LINES_LOG-1:0] spot2, spot3, spot4;
   reg  [3:0]   inner2, inner3, inner4;
-  reg  [26:0]  tags [0:(1<<LINES_LOG)-1];    // {valid, block}
-  reg  [26:0]  tag3;
+  reg  [30:0]  tags [0:(1<<LINES_LOG)-1];    // {valid, block}
+  reg  [30:0]  tag3;
   reg          miss4;
   reg  [LINES_LOG-1:0] clear_at;
   integer i;
@@ -99,12 +102,12 @@ module light_unit #(parameter LINES_LOG = 8) (        // blocks in the cache: 25
   always @(posedge clk) begin
     a1 <= !reset && look; a2 <= !reset && a1; a3 <= !reset && a2; a4 <= !reset && a3;
     x1 <= c_cell[9:0] + {9'd0, corner[0]}; y1 <= c_cell[19:10] + {9'd0, corner[1]};
-    start1 <= c_start; level1 <= c_bump ? c_level + c_smaller : 4'd0;
-    line2 <= start1 + {9'd0, near1}; spot2 <= near1[LINES_LOG-1:0] ^ start1[LINES_LOG-1:0] ^ {{(LINES_LOG-8){1'b0}}, level1, 4'd0}; inner2 <= inner1;
+    start1 <= c_start; squeezed1 <= c_squeezed; level1 <= c_bump ? c_level + c_smaller : 4'd0;
+    line2 <= {squeezed1 ? near1[2:0] : 3'd0, squeezed1, start1 + (squeezed1 ? {12'd0, near1[16:3]} : {9'd0, near1})}; spot2 <= near1[LINES_LOG-1:0] ^ start1[LINES_LOG-1:0] ^ {{(LINES_LOG-8){1'b0}}, level1, 4'd0}; inner2 <= inner1;
     inner1 <= {c_cell[11:10], c_cell[1:0]}; kind1 <= {final_block, corner}; kind2 <= kind1; kind3 <= kind2; kind4 <= kind3;
     line3 <= line2; spot3 <= spot2; inner3 <= inner2; tag3 <= tags[spot2];
     line4 <= line3; spot4 <= spot3; inner4 <= inner3; miss4 <= tag3 != {1'b1, line3};
-    if (clearing) tags[clear_at] <= 27'd0;
+    if (clearing) tags[clear_at] <= 31'd0;
     else if (a2) tags[spot2] <= {1'b1, line2};
     if (reset) begin corner <= 2'd0; clearing <= 1'b1; clear_at <= 0; end
     else begin
@@ -116,14 +119,14 @@ module light_unit #(parameter LINES_LOG = 8) (        // blocks in the cache: 25
 
   // --------------------------------------------------------------- the memory
   wire         ask_empty, r_empty, r_pop, block_in;
-  wire [25:0]  ask_line;
+  wire [29:0]  ask_line;
   wire [127:0] r_data;
   reg  [5:0]   owed;                         // blocks asked for and not in the cache yet
-  sync_fifo #(.DW(26), .LOG(5)) asks (
+  sync_fifo #(.DW(30), .LOG(5)) asks (
     .clk(clk), .reset(reset), .push(a4 && miss4), .pop(ask_valid && ask_ready), .din(line4),
     .head(ask_line), .empty(ask_empty), .quiet(), .nearly_full());
   assign ask_valid = !ask_empty;
-  assign ask_addr  = {ask_line, 6'd0};
+  assign ask_addr  = {ask_line[25:0], ask_line[29:27], 2'd0, ask_line[26]};
   sync_fifo #(.DW(128), .LOG(7)) answers (    // room for 32 blocks
     .clk(clk), .reset(reset), .push(rvalid), .pop(r_pop), .din(rdata),
     .head(r_data), .empty(r_empty), .quiet(), .nearly_full());
