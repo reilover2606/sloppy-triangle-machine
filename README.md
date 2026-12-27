@@ -845,13 +845,14 @@ As Yosys counts it for a Lattice ECP5, the whole machine with textures at 1008x6
 | Two pipes, before the slimming | 68,000 | 26,100 | 196 | 168 |
 | Two pipes, after the slimming | 66,500 | 23,400 | 216 | 243 |
 | Two pipes, with glass, shine, bumps, shadows and colors | 88,300 | 33,300 | 318 | 325 |
-| Two pipes, now, with faster small triangles | 89,400 | 38,700 | 315 | 343 |
+| Two pipes, with faster small triangles | 89,400 | 38,700 | 315 | 343 |
+| Two pipes, now, with squeezed textures | 90,600 | 39,500 | 315 | 343 |
 
 It got smaller although it does more, because the 64 pixel testers no longer each step three 33-bit numbers. One
 set steps for all of them, and a tester keeps three signs. That took out 6,000 registers, and two signals that had to
 reach 6,300 places in one clock. Triangle setup lost a similar one, with 2,400 places. The memory went into the shared store.
 
-**On a Kria's chip it runs at up to 173.7 MHz** with two pipes and everything above, says Vivado's `timing.tcl` when it aims for
+**On a Kria's chip it runs at up to 173.7 MHz** with two pipes and everything above except squeezed textures, says Vivado's `timing.tcl` when it aims for
 150. So the 150 MHz that all times above assume is within reach. Vivado stops trying at its goal, so the limit may be higher.
 That is the machine by itself; the design for the whole board still has to be built with this version.
 Before glass, shine, bumps, shadows, colors and faster small triangles it was 172.8 MHz, so those cost no speed.
