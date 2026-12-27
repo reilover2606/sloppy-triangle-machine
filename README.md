@@ -96,8 +96,8 @@ At 100 MHz, with 4 textures, 1-clock colors and memory like a Kria's, `make scre
 | Exact | 65,280 | 65.2 ms | 15 |
 | Both savings, 4 px | 38,400 | 32.0 ms | 31 |
 
-At 150 MHz, which Vivado says a Kria allows, `make screen MHZ=150` gives 49.1 ms (20 a second) and
-22.1 ms (45 a second). That is less than 1.5 times as fast, because memory answers no sooner.
+At 150 MHz, which Vivado says a Kria allows, `make screen MHZ=150` gives 49.4 ms (20 a second) and
+22.5 ms (44 a second). That is less than 1.5 times as fast, because memory answers no sooner.
 
 ## Vivado and the KV260
 
