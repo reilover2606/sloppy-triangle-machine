@@ -17,6 +17,9 @@ int main(int argc, char** argv) {
   sloppy::Scene scene(memory.data(), 0, memory.size(), W, H, 1 << 20);
   view.load(scene);
   const uint32_t map = view.shadows >= 0 ? scene.set_aside(1024 * 4 * 704) : 0;
+  const uint32_t graded = view.stage && view.table == 17 ? scene.set_aside(SLOPPY_TABLE_BYTES) : 0;
+  if (graded) sloppy::write_table(scene.memory(graded), view.grade);
+  // the machine only has tables with 17 points
   sloppy::ColorTable table;
   if (view.table) table.make(view.grade, view.table);
   const std::function<void(const int*, uint8_t*)> grade = [&](const int* in, uint8_t* out) {
@@ -37,9 +40,9 @@ int main(int argc, char** argv) {
     view.draw(scene, i);
     sloppy::apply(nullptr, view.look, scene, view.distance, view.seconds(i));
     if (map && !sloppy::apply_shadows(nullptr, scene, map)) printf("note: no shadows, the numbers don't fit\n");
+    sloppy::apply_colors(nullptr, scene, graded);
     Config config = settings_in([](uint32_t r) { return registers[r]; });
-    config.wide = view.stage >= 1; config.squares = view.stage >= 2;
-    if (view.stage) config.grade = &grade;
+    if (view.stage && !graded) config.grade = &grade;
     Golden g(W, H, 2); g.memory = memory.data();
     for (uint32_t t = 0; t < scene.count(); t++) g.draw(triangle_at(&memory[scene.list_address() + t * 64]), config);
     view.save(g.finish(), W, H, i);

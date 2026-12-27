@@ -58,7 +58,7 @@ inline void apply(sloppy_t m, const Look& l, const Scene& s, float distance, flo
 inline void apply_map(sloppy_t m, const Scene&, uint32_t map) {
   sloppy_settings(m, 0, 0, 1); sloppy_style(m, 0, 0, 0); sloppy_distance(m, 65535, 65535, 65535);
   sloppy_ink(m, 0, 0, 0, 0); sloppy_paper(m, 0, 0, 0); sloppy_wobble(m, 0, 0);
-  sloppy_map(m, 1); sloppy_picture(m, map);
+  sloppy_colors(m, 0, 0, 0); sloppy_map(m, 1); sloppy_picture(m, map);
 }
 // After apply, for a picture with shadows. sloppy_map(m, 0) takes them away again.
 inline bool apply_shadows(sloppy_t m, const Scene& s, uint32_t map) {
@@ -66,6 +66,12 @@ inline bool apply_shadows(sloppy_t m, const Scene& s, uint32_t map) {
   if (!s.sun(sun)) { sloppy_map(m, 0); return false; }
   sloppy_shadows(m, map, &sun, uint32_t(s.softness));
   return true;
+}
+
+// After apply too: colors past white if Scene::wide is on, light added right if Light::added_right is, and a grade from
+// write_table in grade.h, or 0 for none.
+inline void apply_colors(sloppy_t m, const Scene& s, uint32_t table) {
+  sloppy_colors(m, s.wide, s.light.added_right, table ? SLOPPY_TABLE(table) : 0);
 }
 
 }  // namespace sloppy

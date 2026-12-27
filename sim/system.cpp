@@ -165,6 +165,8 @@ static void configure(const Config& c) {
   sloppy_style(dev, c.smooth, uint32_t(c.flatten), uint32_t(c.bands));
   sloppy_distance(dev, uint32_t(c.far[0]), uint32_t(c.far[1]), uint32_t(c.far[2]));
   sloppy_ink(dev, c.ink, uint32_t(c.ink_color), uint32_t(c.ink_from), uint32_t(c.ink_thick));
+  sloppy_colors(dev, c.wide, c.squares, c.table | (c.graded ? 1 : 0));
+  if (R(0, 1) && reg_read(SLOPPY_TONE) != written[SLOPPY_TONE]) die("a register reads back wrong");
   if (c.sun.on) {
     sloppy_sun s; sloppy_sun_place* to[3] = {&s.right, &s.down, &s.near};
     for (int k = 0; k < 3; k++) *to[k] = {c.sun.place[k][0], c.sun.place[k][1], c.sun.place[k][2], c.sun.place[k][3]};
@@ -230,7 +232,7 @@ static int run_random(int frames, unsigned seed) {
     Config c; static const int budgets[] = {0, 4, 16, 17, 48, 64, 127};
     c.budget = budgets[R(0, 6)]; c.lod = R(0, 1); c.coarse = R(0, 1); c.soft = R(0, 1); c.shade_clocks = R(0, 3) ? 1 : R(2, 9); c.coarse_light = R(0, 1);
     random_style(c, R);
-    if (TEXTURE) random_sun(c, R, ART, WIDTH, HEIGHT);
+    if (TEXTURE) { random_sun(c, R, ART, WIDTH, HEIGHT); random_tone(c, R, ART); }
     if (TEXTURE) {
       c.textures = 1 << R(0, 2);
       if (f % 4 == 3) { art = sets[f / 4 % 2 ^ 1]; art->write(ram->at(ART)); }
@@ -256,7 +258,7 @@ static int run_random(int frames, unsigned seed) {
         put(at + REC * i, t); g.draw(t, c);
       }
       sloppy_draw(dev, at, count); at += REC * count; left -= count;
-      if (!R(0, 5)) { Config other = c; other.budget ^= 64; other.coarse ^= 1; other.smooth ^= 1; other.far[1] ^= 999; configure(other); configure(c); configure(other); }   // must wait for the next frame
+      if (!R(0, 5)) { Config other = c; other.budget ^= 64; other.coarse ^= 1; other.smooth ^= 1; other.wide ^= 1; other.squares ^= 1; other.graded ^= 1; other.far[1] ^= 999; configure(other); configure(c); configure(other); }   // must wait for the next frame
     }
     if (sloppy_status(dev) & SLOPPY_REFUSED) die(name + ": a write was refused");
     if (by_irq && d->irq) die(name + ": interrupt too soon");

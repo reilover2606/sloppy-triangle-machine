@@ -12,18 +12,19 @@ module shadows #(
   input                    clk, reset,
   input                    fresh, start,         // a picture begins, a square begins
   input      [377:0]       sun,                  // see control
+  input                    squares,              // light is added up in squares of colors, see pixel_blend
   input      [9:0]         x_first, y_first,
   output                   in_hold,              // stop soon: up to 26 more clocks of pixels may come
   input                    in_step,
   input      [9:0]         in_x, in_y,
   input      [AW-1:0]      in_along,
-  input      [PIPES*47-1:0]   in_solid,          // {how much light is the sun's, is it ink, depth, rgb}
-  input      [PIPES*K*50-1:0] in_layers,
+  input      [PIPES*53-1:0]   in_solid,          // {how much light is the sun's, is it ink, depth, rgb}
+  input      [PIPES*K*56-1:0] in_layers,
   input                    hold,
   output reg               out_step,
   output     [AW-1:0]      out_along,
-  output     [PIPES*41-1:0]   out_solid,         // {is it ink, depth, rgb}
-  output     [PIPES*K*50-1:0] out_layers,
+  output     [PIPES*47-1:0]   out_solid,         // {is it ink, depth, rgb}
+  output     [PIPES*K*56-1:0] out_layers,
   // memory: 64 bytes at a time, answers in order and never refused
   output                   ask,
   input                    ask_ready,
@@ -31,7 +32,7 @@ module shadows #(
   input                    rvalid,
   input      [127:0]       rdata
 );
-  localparam DW = AW + PIPES*(47 + K*50), PLACE = 26;
+  localparam DW = AW + PIPES*(53 + K*56), PLACE = 26;
   wire         on = sun[20], map = sun[21];
   wire [31:0]  base = {sun[19:0], 12'd0};
   genvar g;
@@ -41,8 +42,8 @@ module shadows #(
   wire          b_empty, b_hold, w_empty, w_full, take;
   wire [DW-1:0] b_head;
   wire [AW-1:0] w_along;
-  wire [PIPES*47-1:0] w_solid;
-  wire [PIPES*K*50-1:0] w_layers;
+  wire [PIPES*53-1:0] w_solid;
+  wire [PIPES*K*56-1:0] w_layers;
   sync_fifo #(.DW(DW), .LOG(9), .ROOM(30)) queue (
     .clk(clk), .reset(reset), .push(in_step), .pop(!b_empty && !w_full), .din({in_along, in_solid, in_layers}),
     .head(b_head), .empty(b_empty), .quiet(), .nearly_full(b_hold));
@@ -68,8 +69,8 @@ module shadows #(
   clock_ring #(.DW(PIPES), .N(PLACE)) wait_known (.clk(clk), .d(known), .q(p_known));
   generate
     for (g = 0; g < PIPES; g = g + 1) begin : g_lane
-      assign z[g*16 +: 16] = in_solid[g*47+24 +: 16];
-      assign known[g] = on && in_solid[g*47+41 +: 6] != 6'd0 && in_solid[g*47+24 +: 16] != 16'd0;
+      assign z[g*16 +: 16] = in_solid[g*53+30 +: 16];
+      assign known[g] = on && in_solid[g*53+47 +: 6] != 6'd0 && in_solid[g*53+30 +: 16] != 16'd0;
       shadow_lane lane (
         .clk(clk), .reset(reset), .fresh(fresh), .base(base), .in_valid(going[PLACE]), .in_known(p_known[g]), .in_look(p_look[g]),
         .in_spot(p_spot[g*8 +: 8]), .in_line(p_line[g*16 +: 16]), .in_texel(p_texel[g*4 +: 4]), .in_depth(p_depth[g*16 +: 16]),
@@ -91,33 +92,40 @@ module shadows #(
     .in_valid(&l_valid), .in_ready(blur_ready), .in(l_out), .out_valid(n_valid), .out_ready(take), .out(n));
 
   // ------------------------------------------------------------------- darker
+  // Less light, by up to 252 of 256. With squares that's of the light, and the color goes by the square root of what's left.
   assign take = !w_empty && n_valid && !hold;
-  reg          v1, v2;
-  reg  [AW-1:0] along1, along2, along3;
-  reg  [PIPES*47-1:0] solid1;
-  reg  [PIPES*41-1:0] solid2, solid3;
-  reg  [PIPES*K*50-1:0] layers1, layers2, layers3;
+  reg  [8:0]   roots [0:255];                // of 256 * (256 - less)
+  integer      j, t, bit_at;
+  initial for (t = 0; t < 256; t = t + 1) begin
+    roots[t] = 9'd0;
+    for (bit_at = 256; bit_at > 0; bit_at = bit_at / 2)
+      if (({23'd0, roots[t]} + bit_at) * ({23'd0, roots[t]} + bit_at) <= (256 - t) * 256) roots[t] = roots[t] + bit_at[8:0];
+  end
+  reg          v1, v2, v3;
+  reg  [AW-1:0] along1, along2, along3, along4;
+  reg  [PIPES*53-1:0] solid1;
+  reg  [PIPES*47-1:0] solid2, solid3, solid4;
+  reg  [PIPES*K*56-1:0] layers1, layers2, layers3, layers4;
   reg  [PIPES*8-1:0] less1;                  // of 256
-  reg  [PIPES*51-1:0] lit2;                  // three of 17 bits
-  wire [PIPES*9-1:0] keep;
-  generate
-    for (g = 0; g < PIPES; g = g + 1) begin : g_keep assign keep[g*9 +: 9] = 9'd256 - {1'b0, less1[g*8 +: 8]}; end
-  endgenerate
-  integer j;
+  reg  [PIPES*9-1:0] keep2, root2;
+  reg  [PIPES*57-1:0] lit3;                  // three of 19 bits
   always @(posedge clk) begin
-    v1 <= !reset && take; v2 <= !reset && v1; out_step <= !reset && v2;
-    along1 <= w_along; along2 <= along1; along3 <= along2;
-    layers1 <= w_layers; layers2 <= layers1; layers3 <= layers2; solid1 <= w_solid;
+    v1 <= !reset && take; v2 <= !reset && v1; v3 <= !reset && v2; out_step <= !reset && v3;
+    along1 <= w_along; along2 <= along1; along3 <= along2; along4 <= along3;
+    layers1 <= w_layers; layers2 <= layers1; layers3 <= layers2; layers4 <= layers3; solid1 <= w_solid;
+    solid3 <= solid2;
     for (i = 0; i < PIPES; i = i + 1) begin
-      less1[i*8 +: 8] <= w_solid[i*47+41 +: 6] * {5'd0, n[i*3 +: 3]};
-      solid2[i*41 +: 41] <= solid1[i*47 +: 41];
-      solid3[i*41+24 +: 17] <= solid2[i*41+24 +: 17];
+      less1[i*8 +: 8] <= w_solid[i*53+47 +: 6] * {5'd0, n[i*3 +: 3]};
+      keep2[i*9 +: 9] <= 9'd256 - {1'b0, less1[i*8 +: 8]};
+      root2[i*9 +: 9] <= roots[less1[i*8 +: 8]];
+      solid2[i*47 +: 47] <= solid1[i*53 +: 47];
+      solid4[i*47+30 +: 17] <= solid3[i*47+30 +: 17];
       for (j = 0; j < 3; j = j + 1)
-        lit2[(i*3+j)*17 +: 17] <= {9'd0, solid1[i*47+j*8 +: 8]} * {8'd0, keep[i*9 +: 9]};
-      solid3[i*41 +: 24] <= map ? {solid2[i*41+24 +: 16], 8'd0} : {lit2[(i*3+2)*17+8 +: 8], lit2[(i*3+1)*17+8 +: 8], lit2[i*51+8 +: 8]};
+        lit3[(i*3+j)*19 +: 19] <= {9'd0, solid2[i*47+j*10 +: 10]} * {10'd0, squares ? root2[i*9 +: 9] : keep2[i*9 +: 9]};
+      solid4[i*47 +: 30] <= map ? {2'd0, solid3[i*47+38 +: 8], 2'd0, solid3[i*47+30 +: 8], 10'd0} : {lit3[(i*3+2)*19+8 +: 10], lit3[(i*3+1)*19+8 +: 10], lit3[i*57+8 +: 10]};
     end
   end
-  assign out_along = along3;
-  assign out_solid = solid3;
-  assign out_layers = layers3;
+  assign out_along = along4;
+  assign out_solid = solid4;
+  assign out_layers = layers4;
 endmodule

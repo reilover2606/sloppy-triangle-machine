@@ -16,6 +16,8 @@ int main(int argc, char** argv) {
   sloppy::Scene scene(ram->at(LISTS), LISTS, room, WIDTH, HEIGHT, MOST);
   view.load(scene);
   sloppy_textures(dev, ART, 1);
+  const uint32_t graded = view.stage ? scene.set_aside(SLOPPY_TABLE_BYTES) : 0;
+  if (graded) sloppy::write_table(scene.memory(graded), view.grade);
   const uint32_t map = view.shadows >= 0 ? scene.set_aside(sloppy_picture_bytes(dev)) : 0;
   double total = 0, worst = 0;
   for (int i = 0; i < view.frames; i++) {
@@ -34,6 +36,7 @@ int main(int argc, char** argv) {
     view.draw(scene, i);
     sloppy::apply(dev, view.look, scene, view.distance, view.seconds(i));
     if (map && !sloppy::apply_shadows(dev, scene, map)) die("no shadows, the numbers don't fit");
+    sloppy::apply_colors(dev, scene, graded);
     const Config config = settings_in([](uint32_t r) { return written[r]; });
     Golden g(WIDTH, HEIGHT, LAYERS); g.memory = ram->at(0);
     for (uint32_t t = 0; t < scene.count(); t++) g.draw(get(scene.list_address() + t * 64), config);

@@ -596,6 +596,7 @@ uint32_t Scene::set_aside(uint32_t bytes) {
   free_ += (bytes + 4095) & ~4095u;
   return to;
 }
+void* Scene::memory(uint32_t address) { return at(address); }
 void Scene::begin_map(const float middle[3], float radius) { begin_map(middle, radius, start_); }
 void Scene::begin_map(const float middle[3], float radius, uint32_t list) {
   list_ = list; count_ = dropped_ = 0;

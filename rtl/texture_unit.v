@@ -54,6 +54,7 @@ module texture_unit #(
   input      [3:0]   in_block,
   input      [3:0]   in_level,       // 0 is full size, up to 8 - smaller
   input      [15:0]  in_u, in_v,     // texels, 4 fraction bits
+  input              wide,           // keep colors up to twice as bright as white: 510 is white, instead of 255
   input      [23:0]  in_rgb,
   input      [PW-1:0] in_data,
   output             out_valid,
@@ -61,7 +62,7 @@ module texture_unit #(
   output             out_fresh,
   output             out_hole,       // there is nothing here
   output             out_glow,       // light doesn't change it
-  output     [23:0]  out_rgb,
+  output     [29:0]  out_rgb,
   output     [PW-1:0] out_data,
   output             quiet,
   output reg         ev_miss,
@@ -263,11 +264,11 @@ module texture_unit #(
   reg  [23:0]  rgb1, tex1;
   reg  [47:0]  lit2;                         // three of 16 bits
   reg  [PW-1:0] data1, data2;
-  wire [23:0]  rgb2;
+  wire [29:0]  rgb2;
   genvar       g;
   generate
     for (g = 0; g < 3; g = g + 1) begin : g_lit
-      assign rgb2[g*8 +: 8] = lit2[g*16+15] ? 8'd255 : lit2[g*16+7 +: 8];
+      assign rgb2[g*10 +: 10] = wide ? lit2[g*16+6 +: 10] : lit2[g*16+15] ? 10'd255 : {2'd0, lit2[g*16+7 +: 8]};
     end
   endgenerate
   assign f_pop = !f_empty && (smooth ? m_valid : !f_fresh || !t_empty) && !o_hold;
@@ -281,7 +282,7 @@ module texture_unit #(
     p1 <= !reset && f_pop; p2 <= !reset && p1;
   end
   // the way out: two more can arrive after o_hold goes high
-  sync_fifo #(.DW(3+24+PW), .LOG(3), .ROOM(4)) finished (
+  sync_fifo #(.DW(3+30+PW), .LOG(3), .ROOM(4)) finished (
     .clk(clk), .reset(reset), .push(p2), .pop(out_valid && out_ready), .din({fresh2, glow2, hole2, rgb2, data2}),
     .head({out_fresh, out_glow, out_hole, out_rgb, out_data}), .empty(o_empty), .quiet(o_quiet), .nearly_full(o_hold));
   assign out_valid = !o_empty;

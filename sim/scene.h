@@ -59,6 +59,12 @@ template <class R> void random_sun(Config& c, R pick, uint32_t art, int w, int h
   for (int i = 0; i < 2; i++) s.place[2][i] = int(pick(-100, 100) * scale);
   s.place[2][2] = 0; s.place[2][3] = pick(0, 65535);
 }
+// How colors are kept, added and graded. The table is any piece of memory from art on.
+template <class R> void random_tone(Config& c, R pick, uint32_t art) {
+  c.wide = pick(0, 2); c.squares = pick(0, 2); c.graded = pick(0, 1);
+  c.table = (art + 4095) / 4096 * 4096 + 4096 * uint32_t(pick(0, 1000));
+}
+inline uint32_t tone_of(const Config& c) { return c.table >> 12 << 3 | uint32_t(c.graded) << 2 | uint32_t(c.squares) << 1 | uint32_t(c.wide); }
 // the machine's sun input, 378 bits
 template <class Wide> void set_sun(Wide& to, const Sun& s) {
   for (int i = 0; i < 12; i++) to[i] = 0;

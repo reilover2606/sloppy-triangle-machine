@@ -56,13 +56,14 @@ module sloppy_machine #(
   // shadows, only with textures: see shadows
   input      [377:0] sun,
   input              sun_fresh,      // a picture begins
+  input      [22:0]  tone,           // how colors are kept, added and graded: see sloppy_colors. Only with textures
   output             sun_ask,
   input              sun_ask_ready,
   output     [31:0]  sun_addr,
   input              sun_rvalid,
   input      [127:0] sun_rdata,
   // picture
-  input              pix_hold,       // stop soon: 29 more clocks of pixels may come
+  input              pix_hold,       // stop soon: 50 more clocks of pixels may come
   output     [PIPES-1:0]    pix_valid,     // see scan_out
   output     [PIPES*20-1:0] pix_addr,
   output     [PIPES*24-1:0] pix_rgb,
@@ -164,8 +165,8 @@ module sloppy_machine #(
   wire [PIPES-1:0] p_ready, p_idle, p_swe, p_lwe, ev_ztest, ev_color, ev_merged, p_ask, p_ask_ready, p_rvalid;
   wire [PIPES*2-1:0]  ev_miss;
   wire [PIPES*32-1:0] p_ask_addr;
-  wire [PIPES*50-1:0] b_solid;
-  wire [PIPES*K*50-1:0] b_layers;
+  wire [PIPES*56-1:0] b_solid;
+  wire [PIPES*K*56-1:0] b_layers;
   wire         s_busy, s_we;
   wire [BAW-1:0] s_raddr, s_waddr;
   reg          front;                        // with two pictures: which is being drawn
@@ -208,10 +209,10 @@ module sloppy_machine #(
       assign p_idle[g] = idle && mine_quiet;
 
       wire [BAW-1:0]  p_raddr, p_waddr;
-      wire [49:0]     p_solid_d;
-      wire [K*50-1:0] p_layers_d;
+      wire [55:0]     p_solid_d;
+      wire [K*56-1:0] p_layers_d;
       pixel_pipe #(.EW(EW), .DW(DW), .AW(BAW), .STRIDE(STRIDE), .PIPES(PIPES), .K(K), .MEM(MEM), .TEXTURE(TEXTURE)) pipe (
-        .clk(clk), .reset(reset), .soft_on(soft_on), .coarse_log(rate_log), .light_log(light_log), .style(style[53:0]), .shade_clocks(shade_clocks),
+        .clk(clk), .reset(reset), .soft_on(soft_on), .coarse_log(rate_log), .light_log(light_log), .style(style[53:0]), .wide(TEXTURE != 0 && tone[0]), .squares(TEXTURE != 0 && tone[1]), .shade_clocks(shade_clocks),
         .dex(dex), .dey(dey), .area(area), .recip(recip), .band(band), .rband(rband), .z(z), .rgb(rgb),
         .u(tex_u), .v_tex(tex_v), .level(level), .lod(lod), .tex(tex), .light(light),
         .tex_base(tex_base), .tex_count_log(tex_count_log),
@@ -219,36 +220,36 @@ module sloppy_machine #(
         .tile_valid(mine_valid), .tile_ready(mine_ready), .tile_mask(mine_mask),
         .tile_x(mine_x), .tile_y(mine_y), .tile_e(mine_e), .tile_slot(mine_slot), .tile_gone(gone[g]), .gone_slot(gone_slot[g*4 +: 4]),
         .tri_we(slot_we), .tri_slot(slot), .idle(idle),
-        .mem_raddr(p_raddr), .solid_q(d_solid[39:0]), .layers_q(d_layers),
+        .mem_raddr(p_raddr), .solid_q(d_solid[45:0]), .layers_q(d_layers),
         .solid_we(p_swe[g]), .solid_d(p_solid_d), .layers_we(p_lwe[g]), .layers_d(p_layers_d),
         .mem_waddr(p_waddr), .ev_ztest(ev_ztest[g]), .ev_color(ev_color[g]), .ev_merged(ev_merged[g]), .ev_miss(ev_miss[g*2 +: 2]));
 
       // The memory: a picture being drawn, and with two of them also one coming out.
       // Its inputs come from registers, which takes one of MEM's clocks.
-      wire [49:0]     m_solid [0:BUFFERS-1];       // {how much light is the sun's, surface number, depth, rgb}
-      wire [K*50-1:0] m_layers [0:BUFFERS-1];
-      wire [49:0]     d_solid = m_solid[BUFFERS == 2 && front];
-      wire [K*50-1:0] d_layers = m_layers[BUFFERS == 2 && front];
-      assign b_solid[g*50 +: 50] = m_solid[BUFFERS == 2 && !front];
-      assign b_layers[g*K*50 +: K*50] = m_layers[BUFFERS == 2 && !front];
+      wire [55:0]     m_solid [0:BUFFERS-1];       // {how much light is the sun's, surface number, depth, rgb}
+      wire [K*56-1:0] m_layers [0:BUFFERS-1];
+      wire [55:0]     d_solid = m_solid[BUFFERS == 2 && front];
+      wire [K*56-1:0] d_layers = m_layers[BUFFERS == 2 && front];
+      assign b_solid[g*56 +: 56] = m_solid[BUFFERS == 2 && !front];
+      assign b_layers[g*K*56 +: K*56] = m_layers[BUFFERS == 2 && !front];
       for (h = 0; h < BUFFERS; h = h + 1) begin : g_picture
         reg             solid_we, layer_we;
         reg  [BAW-1:0]  waddr, raddr;
-        reg  [49:0]     solid_d;
-        reg  [K*50-1:0] layers_d;
+        reg  [55:0]     solid_d;
+        reg  [K*56-1:0] layers_d;
         wire            drawing = BUFFERS == 1 || front == h[0], out = BUFFERS == 1 || !drawing;
         wire            wipe = state == S_CLEAR || (s_we && out);
         always @(posedge clk) begin
           solid_we <= wipe || (p_swe[g] && drawing);
           layer_we <= wipe || (p_lwe[g] && drawing);
           waddr    <= state == S_CLEAR ? clear_addr : wipe ? s_waddr : p_waddr;
-          solid_d  <= wipe ? 50'd0 : p_solid_d;
-          layers_d <= wipe ? {(K*50){1'b0}} : p_layers_d;
+          solid_d  <= wipe ? 56'd0 : p_solid_d;
+          layers_d <= wipe ? {(K*56){1'b0}} : p_layers_d;
           raddr    <= out && (s_busy || BUFFERS == 2) ? s_raddr : p_raddr;
         end
-        pixel_ram #(.DW(50), .AW(BAW), .DEPTH(BANK), .DELAY(MEM-1)) solid_ram (
+        pixel_ram #(.DW(56), .AW(BAW), .DEPTH(BANK), .DELAY(MEM-1)) solid_ram (
           .clk(clk), .we(solid_we), .waddr(waddr), .wdata(solid_d), .raddr(raddr), .rdata(m_solid[h]));
-        pixel_ram #(.DW(K*50), .AW(BAW), .DEPTH(BANK), .DELAY(MEM-1)) layer_ram (
+        pixel_ram #(.DW(K*56), .AW(BAW), .DEPTH(BANK), .DELAY(MEM-1)) layer_ram (
           .clk(clk), .we(layer_we), .waddr(waddr), .wdata(layers_d), .raddr(raddr), .rdata(m_layers[h]));
       end
     end
@@ -274,7 +275,7 @@ module sloppy_machine #(
     if (reset) front <= 1'b0; else if (scan_start) front <= BUFFERS == 2 && !front;
   end
   scan_out #(.WIDTH(WIDTH), .HEIGHT(HEIGHT), .STRIDE(STRIDE), .PIPES(PIPES), .BAW(BAW), .K(K), .MEM(MEM), .SHADOWS(TEXTURE), .MAP_W(MAP_W), .MAP_H(MAP_H)) scan (
-    .sun(sun), .sun_fresh(sun_fresh), .sun_ask(sun_ask), .sun_ask_ready(sun_ask_ready), .sun_addr(sun_addr), .sun_rvalid(sun_rvalid), .sun_rdata(sun_rdata),
+    .tone(tone), .sun(sun), .sun_fresh(sun_fresh), .sun_ask(sun_ask), .sun_ask_ready(sun_ask_ready), .sun_addr(sun_addr), .sun_rvalid(sun_rvalid), .sun_rdata(sun_rdata),
     .clk(clk), .reset(reset), .start(scan_start), .ink(style[110:54]), .sheet(style[140:111]), .x_first(x_first), .y_first(y_first), .hold(pix_hold), .busy(s_busy),
     .raddr(s_raddr), .solid_q(b_solid), .layers_q(b_layers),
     .we(s_we), .waddr(s_waddr), .out_valid(pix_valid), .out_addr(pix_addr),

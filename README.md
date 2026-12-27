@@ -47,6 +47,7 @@ processor -> control (AXI4-Lite registers, interrupt) -> tiled_machine <-> memor
 | `layer_insert.v` | Keeps a pixel's see-through layers sorted, and merges two when there are too many |
 | `scan_out.v`, `pixel_blend.v`, `blend_layer.v` | Blend the layers and send the picture out, a pixel per clock for each pipe |
 | `shadows.v`, `shadow_place.v`, `recip16.v`, `shadow_lane.v`, `shadow_blur.v` | Shadows from a map, on the way out: where a pixel is on the map, a 16 KB cache for each pipe, and soft edges |
+| `color_table.v`, `root_pipe.v` | Color grades from a table, and square roots for blending light |
 | `ink_lines.v`, `ink_test.v`, `paper.v` | Outlines, and the paper's color and grain, on the way out |
 | `sync_fifo.v`, `pixel_ram.v`, `delay.v`, `pixel_ring.v`, `clock_ring.v` | Queue, memory and delay lines |
 
@@ -422,7 +423,7 @@ also Verilator. Without `MODEL` they fetch a sample fox. Pictures go to `build/p
 | `scene.h`, `scene.cpp` | meshes, images, matrices and a camera in; the machine's list of triangles out | `sloppy.h` |
 | `looks.h` | the looks, and the settings for one | `scene.h` |
 | `glb.h`, `glb.cpp` | loads GLB and glTF files, and moves them | [cgltf](https://github.com/jkuhlmann/cgltf), [stb_image](https://github.com/nothings/stb) (fetched) |
-| `grade.h` | Oklab, color grades and the table for them, see [Colors](#colors-only-in-the-preview-so-far) | |
+| `grade.h` | Oklab, color grades and the table for them, see [Colors](#colors-and-grading) | |
 | `preview.cpp`, `viewer.h` | `make view` | the answer key in `sim/` |
 
 An engine with a loader of its own only needs the first two. The processor does what a graphics
@@ -643,29 +644,46 @@ only, or for the car none. So for a sun and things that stand still they cost no
 each other. It leaves out the edges of shadows, by a few of the map's pixels. Shadows add about 16% more logic (28,300 LUT4 and 78,500 registers for two pipes), 38 multipliers and
 46 memory blocks.
 
-## Colors, only in the preview so far
-
-**The circuit doesn't do this yet.** The answer key does, to see if it's worth building:
+## Colors and grading
 
 ```
-make view MODEL=thing.glb RUN="ground 6080c0 shadows 3 exposure 1.8 color 3"
+make view MODEL=thing.glb RUN="ground 6080c0 shadows 3 exposure 1.8 color 3"        # or make glb, for the circuit
 ```
 
-`color` goes up in steps, and 0 is what the circuit does:
+`color` goes up in steps:
 
-1. **Colors brighter than white are kept until the end.** The circuit cuts red, green and blue off at 255, each by itself, so a fox in strong light turns
-   yellow. Here they have 10 bits, where 510 is white, and at the end what's too bright is squeezed in without changing its hue.
+1. **Colors brighter than white are kept until the end.** Cutting red, green and blue off at 255, each by itself, turns a fox in strong light
+   yellow. So they have 10 bits on the chip, where 510 is white, and at the end what's too bright is squeezed in without changing its hue.
 2. **Light is added right.** A screen's numbers aren't amounts of light: they can be multiplied as if they were, but not added. So `Light::added_right`
-   adds the sun to the rest of the light before turning the sum into such a number, once for each corner. In the machine, gloss, glass, soft edges and
-   shadows use squares and square roots, which come close.
+   adds the sun to the rest of the light before turning the sum into such a number, once for each corner. The machine goes by squares, which are close to
+   amounts of light: it blends glass and soft edges as squares and takes the root at the end, and darkens shadows by the root of what's left of the light.
 3. **And it's graded in [Oklab](https://bottosson.github.io/posts/oklab)**: `chroma`, `contrast`, `lift` and `turn-hue FROM,BY,WIDTH`. Without those it's a sample grade.
 
-Ink and paper aren't graded, so they have just the colors a look asks for. The rest is, also glass and shadows.
+In `engine/`:
+
+```
+scene.wide = scene.light.added_right = true;
+uint32_t table = scene.set_aside(SLOPPY_TABLE_BYTES);                     // once
+sloppy::write_table(scene.memory(table), grade);                          // when the grade changes
+sloppy::apply(machine, look, ...); sloppy::apply_colors(machine, scene, table);        // each frame
+```
 
 The grade is a table: a grid of 17x17x17 colors, with the color to show for each, and a blend of the closest four in between. So it can be anything that depends on
 nothing but a pixel's color. For a grade of your own, set `Grade::own` in `engine/grade.h`: it gets lightness, a and b, once for each of the 4,913 points.
+The machine reads the table from memory, 20 KB, at the start of every frame. So several can wait in memory, and another one is just another address.
+Ink and paper aren't graded, so they have just the colors a look asks for. The rest is, also glass and shadows.
 
-How far the table is from working out every pixel, on whole pictures with the sample grade, in steps of 255:
+**It costs no time that shows.** On the circuit at 150 MHz, every pixel checked:
+
+| Model | Look | With `color 3` | Without |
+|---|---|---|---|
+| Fox | plain, full shadows | 8.0 ms | 8.0 ms |
+| Boom box | plain, full shadows | 10.0 ms | 10.0 ms |
+| Milk truck | comic | 6.8 ms | 6.8 ms |
+| Toy car, 104,180 triangles | plain, full shadows | 71.8 ms | 71.8 ms |
+
+- **Sloppy where it's cheap to be:** gloss should be added as the root of two squares. It's the most of four simple sums instead, about 3% off at most, and takes no multipliers.
+- **The table is sloppy too.** This is how far it is from working out every pixel, on whole pictures with the sample grade, in steps of 255. The machine has 17 points:
 
 | Picture | 17 points: average | 99% within | 33 points: average | 99% within |
 |---|---|---|---|---|
@@ -674,7 +692,9 @@ How far the table is from working out every pixel, on whole pictures with the sa
 | Milk truck | 2.4 | 13 | 0.9 | 5 |
 | Boom box | 0.8 | 2 | 0.1 | 1 |
 
-Single pixels are up to 43 off, or 36 with 33 points. In the circuit, 17 points should take about 16 memory blocks and 33 about 80. That's an estimate from their size, not a measurement.
+- Single pixels are up to 43 off, or 36 with 33 points.
+- Textures are still blended, and made smaller, by the screen's numbers.
+- It adds about 18% more logic (33,300 LUT4 and 88,300 registers for two pipes), 42 multipliers and 27 memory blocks, 16 of them for the table.
 
 `make test-engine` checks Oklab against its author's numbers, that a grade that does nothing changes nothing, that squeezing colors in turns no hue by more than 0.1 degrees,
 and half of the scenes with shadows from a map with light added right.
@@ -757,9 +777,10 @@ As Yosys counts it for a Lattice ECP5, the whole machine with textures at 1008x6
 | | Registers | Logic cells (LUT4) | Multipliers | Memory blocks (18 Kbit) |
 | --- | --- | --- | --- | --- |
 | One pipe, before the slimming | 46,600 | 18,700 | 113 | 126 |
-| One pipe, now | 43,100 | 15,100 | 126 | 199 |
+| One pipe, after the slimming | 43,100 | 15,100 | 126 | 199 |
 | Two pipes, before the slimming | 68,000 | 26,100 | 196 | 168 |
-| Two pipes, now | 66,500 | 23,400 | 216 | 243 |
+| Two pipes, after the slimming | 66,500 | 23,400 | 216 | 243 |
+| Two pipes, now, with glass, shine, bumps, shadows and colors | 88,300 | 33,300 | 318 | 325 |
 
 It got smaller although it does more, because the 64 pixel testers no longer each step three 33-bit numbers. One
 set steps for all of them, and a tester keeps three signs. That took out 6,000 registers, and two signals that had to
@@ -768,6 +789,7 @@ reach 6,300 places in one clock. Triangle setup lost a similar one, with 2,400 p
 **On a Kria's chip it runs at up to 172.8 MHz** with two pipes, styles and store, says Vivado's `timing.tcl` when it aims for
 150. So the 150 MHz that all times above assume is within reach. Vivado stops trying at its goal, so the limit may be higher.
 That is the machine by itself; the design for the whole board still has to be built with this version.
+**Glass and everything after it came later, and their clock speed hasn't been measured.**
 
 The ECP5 is too small for it: two pipes don't fit, and with one the open tools don't manage to connect all the wires.
 

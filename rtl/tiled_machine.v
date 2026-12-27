@@ -32,6 +32,7 @@ module tiled_machine #(
   input              use_lod, use_coarse, use_soft, use_coarse_light,
   input      [152:0]  style,
   input      [377:0] sun,              // shadows, only with textures: see control
+  input      [22:0]  tone,             // colors, the same
   input      [7:0]   shade_clocks,
   input      [15:0]  obj_err0, obj_err1, obj_err2,
   input      [15:0]  obj_focal_scale,
@@ -193,7 +194,7 @@ module tiled_machine #(
   wire [31:0] m_tiles, m_ztests, m_colors, m_solid, m_layers, m_merged, m_misses;
   assign q_take = q_tri ? m_tri_ready : m_ready;
   sloppy_machine #(.WIDTH(64), .HEIGHT(64), .K(K), .TEXTURE(TEXTURE), .PIPES(PIPES), .BUFFERS(2), .STORE_LOG(STORE_LOG), .MAP_W(WIDTH), .MAP_H(HEIGHT)) machine (
-    .sun(sun), .sun_fresh(q_start), .sun_ask(sun_ask), .sun_ask_ready(sun_ask_ready), .sun_addr(sun_addr), .sun_rvalid(sun_rvalid), .sun_rdata(rdata),
+    .tone(tone), .sun(sun), .sun_fresh(q_start), .sun_ask(sun_ask), .sun_ask_ready(sun_ask_ready), .sun_addr(sun_addr), .sun_rvalid(sun_rvalid), .sun_rdata(rdata),
     .clk(clk), .reset(reset), .budget(budget), .use_lod(use_lod), .use_coarse(use_coarse), .use_soft(use_soft), .use_coarse_light(use_coarse_light),
     .style({12'd0, style[140:0]}),         // the sorter has moved the corners already
    

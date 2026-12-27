@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <vector>
 #include "textures.h"
@@ -21,10 +22,12 @@ struct Config {
   int far[3] = {65535, 65535, 65535};                    // depths from which on blocks may be 2x2, 4x4, 8x8
   bool ink = false; int ink_color = 0, ink_from = 0, ink_thick = 65535;      // outlines: from this depth on, twice as thick from that one on
   int wobble = 0, phase = 0, paper = 0, fade = 0, paper_color = 0xf0e8d8;                  // how far corners sway, and where they are in it; grain and fading of the paper
-  // Not in the circuit yet. wide: colors have 10 bits inside, where 510 is white, so light can go on past it.
+  // wide: colors have 10 bits inside, where 510 is white, so light can go on past it.
   // squares: what's added or blended is squared first, which is close to amounts of light.
-  // grade: from those colors to what is shown, for all but lines and paper. See engine/grade.h
-  bool wide = false, squares = false;
+  // graded: at the end all but lines and paper is looked up in a table in memory, see color_table.v
+  // grade: something else in its place, that isn't in the circuit
+  bool wide = false, squares = false, graded = false;
+  uint32_t table = 0;
   const std::function<void(const int*, uint8_t*)>* grade = nullptr;
 };
 struct Pixel { uint8_t r, g, b; uint16_t back; bool operator==(const Pixel& o) const {
@@ -230,7 +233,8 @@ class Golden {
       it.glass = t.opacity != 0; it.shadow = it.glass && t.shadow;
       if (t.light && !(kept & GLOW)) for (int i = 0; i < 3; i++) {
         const int c = it.c[i], l = light[i];
-        it.c[i] = uint16_t(std::min(top, !(t.light & 32) ? c * l >> 7 : cfg.squares ? int(isqrt(c * c + l * l * one * one)) : c + l * one));
+        const int m = l * one;                 // about the root of both squares together
+        it.c[i] = uint16_t(std::min(top, !(t.light & 32) ? c * l >> 7 : cfg.squares ? std::max({c, m, c - c / 8 + m / 2, m - m / 8 + c / 2}) : c + m));
       }
       if (!(kept & GLOW)) it.sun = uint8_t((t.sun[0] * wa + t.sun[1] * wb + t.sun[2] * wc) >> 15);
       if (cov >= 255 && !it.glass) { s = it; n.solid++; continue; }
@@ -258,6 +262,7 @@ class Golden {
     std::vector<uint8_t> dark(W * H);           // 2: the sun can shine here, 1: but something is in the way
     if (style.sun.on) for (int p = 0; p < W * H; p++) { const Layer s = inked(p % W, p / W); if (s.z && s.sun && !s.line) dark[p] = uint8_t(2 | hidden(p % W, p / W, s.z)); }
     const int one = style.wide ? 2 : 1;
+    auto part = [&](int c) { return style.squares ? (c * c + 7) >> 3 : c; };
     for (int p = 0; p < W * H; p++) {
       int left = 256, acc[3] = {0, 0, 0};
       Layer s = inked(p % W, p / W);
@@ -270,13 +275,15 @@ class Golden {
       if (style.sun.map) { s.c[0] = uint8_t(s.z >> 8); s.c[1] = uint8_t(s.z); s.c[2] = 0; }
       for (const Layer& l : layers[p]) if (l.z > s.z) {
         const int k = l.glass ? left * l.cov >> 8 : std::min(left, l.cov);
-        for (int i = 0; i < 3; i++) acc[i] += k * (style.squares ? l.c[i] * l.c[i] : l.c[i]);
+        for (int i = 0; i < 3; i++) acc[i] += k * part(l.c[i]);
         left -= k;
       }
-      if (s.z) for (int i = 0; i < 3; i++) acc[i] += left * (style.squares ? s.c[i] * s.c[i] : s.c[i]);
-      for (int& c : acc) c = style.squares ? int(isqrt(c >> 8)) : c >> 8;
+      if (s.z) for (int i = 0; i < 3; i++) acc[i] += left * part(s.c[i]);
+      for (int& c : acc) c = style.squares ? int(isqrt(c >> 8 << 3)) : c >> 8;
       uint8_t shown[3];
-      if (style.grade && (s.z || left < 256) && !(s.line && left == 256)) (*style.grade)(acc, shown);
+      const bool graded = (s.z || left < 256) && !(s.line && left == 256);
+      if (graded && style.grade) (*style.grade)(acc, shown);
+      else if (graded && style.graded) look(acc, shown);
       else for (int i = 0; i < 3; i++) shown[i] = uint8_t(std::min(255, acc[i] / one));
       out[p] = {shown[0], shown[1], shown[2], uint16_t(s.z ? 0 : left)};
       if ((style.paper || style.fade) && !out[p].back) {
@@ -299,6 +306,26 @@ class Golden {
   }
  private:
   Config style;
+  // A color in the table: a blend of four of its points
+  void look(const int* in, uint8_t* out) const {
+    int at[3], far[3];                          // red, green, blue: the point before it, and how far to the next, of 128
+    for (int k = 0; k < 3; k++) {
+      const int from = in[k] >= 512 ? 512 : in[k] >= 256 ? 256 : 0, step = from == 512 ? 128 : from ? 64 : 32;
+      at[k] = (from == 512 ? 12 : from ? 8 : 0) + (in[k] - from) / step; far[k] = (in[k] - from) % step * (128 / step);
+    }
+    int sum[3] = {256, 256, 256}, left = 128;
+    bool gone[3] = {};
+    for (int q = 0; q < 4; q++) {
+      int next = -1;
+      for (int k = 0; k < 3; k++) if (!gone[k] && (next < 0 || far[k] > far[next])) next = k;
+      const int to = next < 0 ? 0 : far[next];
+      uint32_t point; memcpy(&point, memory + style.table + 4 * (at[0] + 17 * (at[1] + 17 * at[2])), 4);
+      for (int k = 0; k < 3; k++) sum[k] += int(point >> 10 * k & 1023) * (left - to);
+      left = to;
+      if (next >= 0) { gone[next] = true; at[next]++; }
+    }
+    for (int k = 0; k < 3; k++) out[k] = uint8_t(std::min(255, sum[k] >> 9));
+  }
   // Is something nearer the sun than what's at that pixel, at that depth?
   bool hidden(int x, int y, int z) const {
     const Sun& u = style.sun;

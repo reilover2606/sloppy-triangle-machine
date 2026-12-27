@@ -1,10 +1,10 @@
 // Color grading in Oklab, for the last step before a picture leaves the machine.
 //
-// The machine would get a table: a grid of colors, each with the color to show for it, and blend between the
+// The machine has a table: a grid of colors, each with the color to show for it, and blend between the
 // closest four. So a grade can be anything that depends on nothing but a pixel's color. To use one of your own, set
 // Grade::own, which gets lightness, a and b of every point of the grid once, when the table is made.
 //
-// So far only the answer key does this. The circuit doesn't have it.
+// A machine's table has 17 points a side: see write_table. ColorTable is for comparing sizes, and can have 33.
 #pragma once
 #include <algorithm>
 #include <array>
@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <functional>
 #include <vector>
+#include "scene.h"
 
 namespace sloppy {
 
@@ -144,5 +145,14 @@ struct ColorTable {
     for (int k = 0; k < 3; k++) out[k] = uint8_t(std::min(255, sum[k] >> 9));
   }
 };
+
+// For the machine: SLOPPY_TABLE_BYTES at an address from Scene::set_aside. Then see apply_colors in looks.h
+inline void write_table(void* to, const Grade& g) {
+  ColorTable t; t.make(g, SLOPPY_TABLE_SIZE);
+  for (uint32_t b = 0; b < SLOPPY_TABLE_SIZE; b++) for (uint32_t gr = 0; gr < SLOPPY_TABLE_SIZE; gr++) for (uint32_t r = 0; r < SLOPPY_TABLE_SIZE; r++) {
+    const auto& c = t.at[(b * SLOPPY_TABLE_SIZE + gr) * SLOPPY_TABLE_SIZE + r];
+    sloppy_put_point(to, r, gr, b, c[0], c[1], c[2]);
+  }
+}
 
 }  // namespace sloppy

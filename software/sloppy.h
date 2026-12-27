@@ -59,6 +59,7 @@ enum {
   SLOPPY_WOBBLE = 0x78,        /* see sloppy_wobble */
   SLOPPY_SUN = 0xb0,           /* the shadow map | shift << 5 | softness << 2 | drawing a map << 1 | shadows on: see sloppy_shadows */
   SLOPPY_SUN_SLACK = 0xb4,
+  SLOPPY_TONE = 0xb8,          /* see sloppy_colors */
   SLOPPY_SUN_PLACE = 0xc0,     /* 12 words, in the order of sloppy_sun */
   SLOPPY_COUNTS = 0x80         /* 11 words, in the order of the names below */
 };
@@ -257,6 +258,23 @@ static inline void sloppy_shadows(sloppy_t m, uint32_t map, const sloppy_sun *su
 }
 /* on: the next frames are maps. Off: they are pictures, without shadows. */
 static inline void sloppy_map(sloppy_t m, int on) { SLOPPY_WRITE(m, SLOPPY_SUN, on ? 2 : 0); }
+/* How colors are kept and added up. All 0 is off, and only machines with textures can do it.
+ * past_white: light can make a color twice as bright as white before it's cut off.
+ * as_light: gloss, glass, soft edges and shadows go by the squares of colors, which are close to amounts of light.
+ * table: SLOPPY_TABLE(address) of a color table, a multiple of 4096. Everything but lines and paper is looked up in it, and the
+ *   background if something see-through is in front. It's read again for each frame, so a new one can wait at another
+ *   address. Without a table, what's brighter than white is cut off at the end. */
+#define SLOPPY_TABLE(address) ((address) | 1u)
+static inline void sloppy_colors(sloppy_t m, int past_white, int as_light, uint32_t table) {
+  SLOPPY_WRITE(m, SLOPPY_TONE, (table & ~4095u) | (table & 1) << 2 | (as_light ? 2u : 0u) | (past_white ? 1u : 0u));
+}
+/* A color table has SLOPPY_TABLE_SIZE points a side: for that much red, green and blue, what to show. Point i of a side stands for
+ * sloppy_table_level(i) / 510 of white with past_white, or / 255 without. The colors to show are from 0 to 1020. */
+enum { SLOPPY_TABLE_SIZE = 17, SLOPPY_TABLE_BYTES = 17 * 17 * 17 * 4 };
+static inline uint32_t sloppy_table_level(uint32_t i) { return i <= 8 ? i * 32 : i <= 12 ? 256 + (i - 8) * 64 : 512 + (i - 12) * 128; }
+static inline void sloppy_put_point(void *table, uint32_t red, uint32_t green, uint32_t blue, uint32_t r, uint32_t g, uint32_t b) {
+  ((uint32_t *)table)[red + 17 * (green + 17 * blue)] = r | g << 10 | b << 20;
+}
 static inline void sloppy_sort_room(sloppy_t m, uint32_t address) { SLOPPY_WRITE(m, SLOPPY_SORT, address); }
 static inline void sloppy_picture(sloppy_t m, uint32_t address) { SLOPPY_WRITE(m, SLOPPY_PICTURE, address); }
 

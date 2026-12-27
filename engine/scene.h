@@ -124,7 +124,8 @@ class Scene {
   // The smaller the ball, the sharper the shadows. If neither the light nor what's in it moves, the same map will do again.
   // Glass throws no shadow and gets none, but what's behind it does. Triangles whose back is to the sun throw none, unless
   // their material has both sides: with closed shapes that makes no difference.
-  uint32_t set_aside(uint32_t bytes);                 // its address, or 0 if memory is full
+  uint32_t set_aside(uint32_t bytes);                 // its address, or 0 if memory is full. Also for a color table
+  void* memory(uint32_t address);                     // where that is for the processor
   void begin_map(const float middle[3], float radius);
   void begin_map(const float middle[3], float radius, uint32_t list);
   void cast(const Mesh& mesh, const Material& material, const Matrix& model);
@@ -132,7 +133,7 @@ class Scene {
   int softness = 3;                                   // of their edges: 0 hard, 7 very soft. Set it before begin_map
 
   Light light;
-  bool wide = false;                    // the machine keeps colors brighter than white. Not in the circuit yet
+  bool wide = false;                    // the machine keeps colors brighter than white: see apply_colors in looks.h
   bool bumpy = true;                                  // whether bumps show
   bool shiny = true;                                  // whether materials shine at all
   float sway = 0;                                     // how many pixels corners may move each way with sloppy_wobble: see sway_of in looks.h

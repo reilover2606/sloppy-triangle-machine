@@ -16,6 +16,8 @@ template <class Read> Config settings_in(Read read) {
   const uint32_t sun = read(SLOPPY_SUN), slack = read(SLOPPY_SUN_SLACK);
   c.sun.on = sun & 1; c.sun.map = sun & 2; c.sun.soft = sun >> 2 & 7; c.sun.shift = sun >> 5 & 31; c.sun.base = sun & ~4095u; c.sun.slack = slack & 0xffff; c.sun.slack_far = slack >> 16 & 255;
   for (uint32_t i = 0; i < 12; i++) c.sun.place[i / 4][i % 4] = int32_t(read(SLOPPY_SUN_PLACE + 4 * i) << 5) >> 5;
+  const uint32_t tone = read(SLOPPY_TONE);
+  c.wide = tone & 1; c.squares = tone & 2; c.graded = tone & 4; c.table = tone & ~4095u;
   return c;
 }
 inline Tri triangle_at(const uint8_t* p, bool textured = true) {

@@ -27,7 +27,7 @@ module burst_writer (
   sync_fifo #(.DW(40), .LOG(5), .ROOM(4)) addrs (
     .clk(clk), .reset(reset), .push(addr_push), .pop(awvalid && awready), .din({addr, len}),
     .head({awaddr, awlen}), .empty(a_empty), .quiet(), .nearly_full(a_full));
-  sync_fifo #(.DW(129), .LOG(6), .ROOM(24)) beats (
+  sync_fifo #(.DW(129), .LOG(6), .ROOM(32)) beats (
     .clk(clk), .reset(reset), .push(data_push), .pop(wvalid && wready), .din({data_last, data}),
     .head({wlast, wdata}), .empty(d_empty), .quiet(), .nearly_full(d_full));
   assign awvalid = !a_empty;
