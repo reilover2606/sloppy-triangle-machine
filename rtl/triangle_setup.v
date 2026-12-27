@@ -13,6 +13,7 @@ module triangle_setup #(
   input              clk, reset,
   input              soft_on,          // soft edges on
   input      [6:0]   budget,        // pixels, 4 fraction bits
+  input      [11:0]  sway,          // see wobble
   // the part of the picture being drawn. x_first and y_first are multiples of 8.
   input      [9:0]   x_first, x_last, y_first, y_last,
   input              in_valid,
@@ -35,7 +36,7 @@ module triangle_setup #(
   wire signed [EW-1:0] farea;
   wire [39:0]  fbox;
   triangle_front #(.EW(EW), .CW(324)) front (
-    .clk(clk), .reset(reset), .soft_on(soft_on), .budget(budget),
+    .clk(clk), .reset(reset), .soft_on(soft_on), .budget(budget), .sway(sway),
     .x_first(x_first), .x_last(x_last), .y_first(y_first), .y_last(y_last),
     .in_valid(in_valid), .in_ready(in_ready), .in_x(in_x), .in_y(in_y), .in_corners({in_light, in_tex, in_v, in_u, in_z, in_rgb}),
     .out_valid(front_valid), .out_ready(back_idle), .out_x(fx), .out_y(fy), .out_corners(fc),

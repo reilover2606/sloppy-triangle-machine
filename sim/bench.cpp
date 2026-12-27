@@ -21,7 +21,7 @@ static Vsloppy_machine* m;
 static void tick() { m->clk = 0; m->eval(); m->clk = 1; m->eval(); m->clk = 0; m->eval(); }
 
 static void settle(const Config& c) {
-  m->budget = c.budget; m->use_lod = c.lod; m->use_coarse = c.coarse; m->use_soft = c.soft; m->use_coarse_light = 0; m->style = style_bits(c);
+  m->budget = c.budget; m->use_lod = c.lod; m->use_coarse = c.coarse; m->use_soft = c.soft; m->use_coarse_light = 0; set_style(m->style, c);
   m->shade_clocks = c.shade_clocks; m->eval();
 }
 static void wait_ready() {

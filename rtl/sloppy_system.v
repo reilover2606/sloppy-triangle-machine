@@ -116,7 +116,7 @@ module sloppy_system #(
 
   wire         machine_reset, use_lod, use_coarse, use_soft, use_coarse_light, draw_valid, draw_ready, end_frame, ready, done, no_room;
   wire [6:0]   budget;
-  wire [53:0]  style;
+  wire [152:0]  style;
   wire [7:0]   shade_clocks;
   wire [31:0]  sort_base, picture_base, tex_base, draw_addr, screen_base, shown, missed;
   wire [1:0]   tex_count_log, level;

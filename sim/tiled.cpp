@@ -21,7 +21,7 @@ static void tick() {
   if (!ram->problem.empty()) die("memory port: " + ram->problem);
 }
 static void settle(const Config& c) {
-  m->budget = c.budget; m->use_lod = c.lod; m->use_coarse = c.coarse; m->use_soft = c.soft; m->use_coarse_light = c.coarse_light; m->style = style_bits(c); m->shade_clocks = c.shade_clocks;
+  m->budget = c.budget; m->use_lod = c.lod; m->use_coarse = c.coarse; m->use_soft = c.soft; m->use_coarse_light = c.coarse_light; set_style(m->style, c); m->shade_clocks = c.shade_clocks;
   m->tex_count_log = c.textures == 4 ? 2 : c.textures == 2 ? 1 : 0;
 }
 // the picture, then sorted triangles, textures, and the lists the draws point to
@@ -36,7 +36,7 @@ static void put(uint32_t a, const Tri& t) {
     if (TEXTURE) { const uint16_t u = t.u[i], v = t.v[i]; memcpy(p + 32 + 2 * i, &u, 2); memcpy(p + 38 + 2 * i, &v, 2); }
     for (int k = 0; k < 3; k++) p[12 + 3 * i + k] = t.c[i][2 - k];
   }
-  if (TEXTURE) { memcpy(p + 44, &t.texture, 4); p[48] = uint8_t(t.perspective | t.holes << 1 | t.fine << 2 | t.glow << 3);
+  if (TEXTURE) { memcpy(p + 44, &t.texture, 4); p[48] = uint8_t(t.perspective | t.holes << 1 | t.fine << 2 | t.glow << 3 | t.surface << 4);
     memcpy(p + 52, &t.light, 4); memcpy(p + 56, &t.lu, 4); memcpy(p + 60, &t.lv, 4); }
 }
 static void draw(uint32_t a, uint32_t count) {

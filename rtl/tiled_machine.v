@@ -29,7 +29,7 @@ module tiled_machine #(
   // settings: see sloppy_machine
   input      [6:0]   budget,
   input              use_lod, use_coarse, use_soft, use_coarse_light,
-  input      [53:0]  style,
+  input      [152:0]  style,
   input      [7:0]   shade_clocks,
   input      [15:0]  obj_err0, obj_err1, obj_err2,
   input      [15:0]  obj_focal_scale,
@@ -146,7 +146,7 @@ module tiled_machine #(
       table_mem[state == S_CLEAR ? clear_at : s_we ? s_waddr : q_raddr] <= s_we ? s_d : 40'd0;
   end
   sorter #(.COLS(COLS), .ROWS(ROWS), .SLOG(SLOG), .SIZE_LOG(SIZE_LOG), .CHUNKS(CHUNKS)) sort (
-    .clk(clk), .reset(reset), .start(t_start), .soft_on(soft_on), .budget(budget),
+    .clk(clk), .reset(reset), .start(t_start), .soft_on(soft_on), .budget(budget), .sway(style[152:141]),
     .x_last(XLAST[9:0]), .y_last(YLAST[9:0]), .base(sort_base),
     .rec_valid(rec_valid && sorting), .rec_ready(s_ready), .rec(rec), .idle(s_idle),
     .out_of_room(out_of_room), .ev_copy(ev_copy),
@@ -183,7 +183,9 @@ module tiled_machine #(
   wire [31:0] m_tiles, m_ztests, m_colors, m_solid, m_layers, m_merged, m_misses;
   assign q_take = q_tri ? m_tri_ready : m_ready;
   sloppy_machine #(.WIDTH(64), .HEIGHT(64), .K(K), .TEXTURE(TEXTURE), .PIPES(PIPES), .BUFFERS(2)) machine (
-    .clk(clk), .reset(reset), .budget(budget), .use_lod(use_lod), .use_coarse(use_coarse), .use_soft(use_soft), .use_coarse_light(use_coarse_light), .style(style),
+    .clk(clk), .reset(reset), .budget(budget), .use_lod(use_lod), .use_coarse(use_coarse), .use_soft(use_soft), .use_coarse_light(use_coarse_light),
+    .style({12'd0, style[140:0]}),         // the sorter has moved the corners already
+   
     .shade_clocks(shade_clocks), .obj_err0(obj_err0), .obj_err1(obj_err1), .obj_err2(obj_err2),
     .obj_focal_scale(obj_focal_scale), .obj_distance(obj_distance), .obj_level(obj_level),
     .x_first({col, 6'd0}), .x_last(x_far > XLAST[9:0] ? XLAST[9:0] : x_far),

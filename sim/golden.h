@@ -8,12 +8,14 @@
 #include "textures.h"
 
 // x, y in 1/16 pixel; u, v in 1/16 texel. texture: 0 for the frame's, or as in texture_unit.
-struct Tri { int x[3], y[3], z[3]; uint8_t c[3][3]; int u[3] = {}, v[3] = {}; uint32_t texture = 0; bool perspective = false, holes = false, fine = false, glow = false;
+struct Tri { int x[3], y[3], z[3]; uint8_t c[3][3]; int u[3] = {}, v[3] = {}; uint32_t texture = 0; bool perspective = false, holes = false, fine = false, glow = false; int surface = 0;      // surface: a number from 0 to 15, for outlines
              uint32_t light = 0; int lu = 0, lv = 0; };      // light: 0 for none, or as in light_unit
 struct Config {
   int budget = 0; bool lod = false, coarse = false, soft = false, coarse_light = false; int shade_clocks = 1, textures = 0;
   bool smooth = false; int flatten = 0, bands = 0;       // blend textures; how many sizes smaller; lowest bits of light to drop
   int far[3] = {65535, 65535, 65535};                    // depths from which on blocks may be 2x2, 4x4, 8x8
+  bool ink = false; int ink_color = 0, ink_from = 0, ink_thick = 65535;      // outlines: from this depth on, twice as thick from that one on
+  int wobble = 0, phase = 0, paper = 0, fade = 0, paper_color = 0xf0e8d8;                  // how far corners sway, and where they are in it; grain and fading of the paper
 };
 struct Pixel { uint8_t r, g, b; uint16_t back; bool operator==(const Pixel& o) const {
   return r == o.r && g == o.g && b == o.b && back == o.back; } };
@@ -44,14 +46,39 @@ inline int golden_log(uint64_t v) {
   return top * 8 + int((v << 3 >> top) & 7);
 }
 
+// A wave from -64 to 63 and back again, 256 steps long.
+inline int golden_wave(int t) { t &= 255; return (t < 128 ? t : 255 - t) - 64; }
+// Where a corner ends up. It depends on nothing but the place, so what touches stays together.
+inline void golden_wobble(const Config& c, int& x, int& y) {
+  if (!c.wobble || x < -16384 || x > 16383 || y < -16384 || y > 16383) return;
+  const int dx = golden_wave((y >> 3) + (x >> 5) + c.phase) + (golden_wave((x >> 1) + (y >> 2) + 3 * c.phase) >> 1);
+  const int dy = golden_wave((x >> 3) - (y >> 4) + 2 * c.phase + 85) + (golden_wave((y >> 1) - (x >> 2) + 5 * c.phase) >> 1);
+  x += dx * c.wobble >> 5; y += dy * c.wobble >> 5;
+}
+// The paper: 64x64 dents from 0 to 15, repeated.
+struct Paper {
+  uint8_t dent[64][64];
+  static int noise(int x, int y) { uint32_t v = uint32_t((x & 63) * 1619 + (y & 63) * 31337 + 6971) & 0xffff; v = (v ^ v >> 7) * 40503 & 0xffff; v = (v ^ v >> 9) * 30011 & 0xffff; return int(v >> 12); }
+  static int height(int x, int y) {
+    int s = 0;
+    for (int j = 0; j < 3; j++) for (int i = 0; i < 3; i++) s += noise(x + i, y + j);
+    for (int j = -1; j < 4; j++) for (int i = -1; i < 4; i++) s += noise(x + i, y + j);
+    return s;
+  }
+  Paper() { for (int y = 0; y < 64; y++) for (int x = 0; x < 64; x++) dent[y][x] = uint8_t(std::min(15, std::max(0, 7 + (height(x + 1, y + 1) - height(x, y)) / 6))); }
+};
+
 class Golden {
  public:
-  struct Layer { int z, cov; uint8_t c[3]; };
+  struct Layer { int z, cov; uint8_t c[3]; uint8_t surface = 0; bool line = false; };
   int W, H; size_t K; Counts n; const Textures* art;
   const uint8_t* memory = nullptr;          // where triangles with their own texture find it
   Golden(int w, int h, size_t k, const Textures* a = nullptr) : W(w), H(h), K(k), art(a), solid(w * h), layers(w * h) {}
 
-  void draw(const Tri& t, const Config& cfg) {
+  void draw(const Tri& as_sent, const Config& cfg) {
+    Tri t = as_sent;
+    for (int k = 0; k < 3; k++) golden_wobble(cfg, t.x[k], t.y[k]);
+    style = cfg;
     n.triangles++;
     const bool soft = cfg.soft && cfg.budget;
     const int most = cfg.budget >= 96 ? 3 : cfg.budget >= 48 ? 2 : cfg.budget >= 16 ? 1 : 0;      // blocks are 1 << this wide
@@ -177,7 +204,7 @@ class Golden {
         own.color = kept;
       }
       if (kept >> 24 & 1) continue;
-      Layer it{z, cov, {uint8_t(kept), uint8_t(kept >> 8), uint8_t(kept >> 16)}};
+      Layer it{z, cov, {uint8_t(kept), uint8_t(kept >> 8), uint8_t(kept >> 16)}, uint8_t(t.surface)};
       if (t.light && !(kept >> 25)) for (int i = 0; i < 3; i++) it.c[i] = uint8_t(std::min(255, it.c[i] * light[i] >> 7));
       if (cov >= 255) { s = it; n.solid++; continue; }
       n.layers++;
@@ -198,7 +225,7 @@ class Golden {
     std::vector<Pixel> out(W * H);
     for (int p = 0; p < W * H; p++) {
       int left = 256, acc[3] = {0, 0, 0};
-      const Layer& s = solid[p];
+      const Layer s = inked(p % W, p / W);
       for (const Layer& l : layers[p]) if (l.z > s.z) {
         const int k = std::min(left, l.cov);
         for (int i = 0; i < 3; i++) acc[i] += k * l.c[i];
@@ -206,10 +233,35 @@ class Golden {
       }
       if (s.z) for (int i = 0; i < 3; i++) acc[i] += left * s.c[i];
       out[p] = {uint8_t(acc[0] >> 8), uint8_t(acc[1] >> 8), uint8_t(acc[2] >> 8), uint16_t(s.z ? 0 : left)};
+      if ((style.paper || style.fade) && !out[p].back) {
+        auto fade = [&](uint8_t& c, int to) { c = uint8_t(c + ((to - c) * (s.line ? 0 : style.fade) >> 3)); };
+        fade(out[p].r, style.paper_color >> 16 & 255); fade(out[p].g, style.paper_color >> 8 & 255); fade(out[p].b, style.paper_color & 255);
+        static const Paper paper;
+        const int keep = 256 - style.paper * paper.dent[p / W & 63][p % W & 63];
+        out[p].r = uint8_t(out[p].r * keep >> 8); out[p].g = uint8_t(out[p].g * keep >> 8); out[p].b = uint8_t(out[p].b * keep >> 8);
+      }
     }
     return out;
   }
  private:
+  Config style;
+  // A line goes where the surface's number changes, or where depth jumps: a flat surface's depth
+  // changes evenly on screen, so then the change itself changes. Only pixels to the left and above count.
+  Layer inked(int x, int y) const {
+    const Layer s = solid[y * W + x];
+    if (!style.ink) return s;
+    bool line = false; int nearest = s.z;
+    for (int way = 0; way < 2; way++) {
+      if ((way ? y : x) < 2) continue;
+      const Layer &a = solid[y * W + x - (way ? W : 1)], &b = solid[y * W + x - (way ? W : 1) * 2];
+      const int top = std::max(s.z, std::max(a.z, b.z)), d1 = s.z - a.z, d2 = a.z - b.z;
+      const bool thick = top >= style.ink_thick, jump = std::abs(d1 - d2) * 16 > top + 32;
+      if (top < style.ink_from || s.surface == 15 || a.surface == 15 || b.surface == 15) continue;
+      if (s.surface != a.surface || (thick && s.surface != b.surface) || (jump && (thick || std::abs(d1) >= std::abs(d2)))) { line = true; nearest = std::max(nearest, top); }
+    }
+    if (!line) return s;
+    return Layer{nearest, 256, {uint8_t(style.ink_color >> 16), uint8_t(style.ink_color >> 8), uint8_t(style.ink_color)}, 0, true};
+  }
   uint32_t own_texel(uint32_t texture, int level, int x, int y) const { return texture_texel(memory, texture & ~63u, level, x, y); }
   std::vector<Layer> solid;
   std::vector<std::vector<Layer>> layers;

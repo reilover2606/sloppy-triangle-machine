@@ -21,6 +21,7 @@
 //                   smaller than 1024x1024 it is: 0 to 8 halvings
 //   byte 48:        1: correct for distance   2: see-through   4: always color every pixel
 //                   8: glows where a texel's fourth byte is even: drawn as it is
+//                   bits 4 to 7: the surface's number, for outlines, see ink_test
 //   bytes 52 to 63: a light map, see light_unit: its address, plus how far apart its texels
 //                   are; then the place on it where u is 0, and where v is
 // A smaller texture is stored like the end of a large one. Its "start" is where the

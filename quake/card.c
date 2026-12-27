@@ -385,12 +385,21 @@ static void moved(const place *w, const float *p, double out[3]) {
   for (k = 0; k < 3; k++) out[k] = w ? w->at[k] + p[0] * w->forward[k] - p[1] * w->right[k] + p[2] * w->up[k] : p[k];
 }
 
+/* Which way a flat surface faces, as a number for outlines: 1 to 6 along an axis, 7 to 11 between. */
+static uint32_t surface_number(const msurface_t *s) {
+  const float *n = s->plane->normal;
+  const int back = (s->flags & SURF_PLANEBACK) != 0;
+  int k;
+  for (k = 0; k < 3; k++) if (fabs(n[k]) > .999) return (uint32_t)(1 + 2 * k + ((n[k] < 0) != back));
+  return 7 + ((uint32_t)(int)floor(n[0] * 7.3 + 100) * 5 + (uint32_t)(int)floor(n[1] * 7.3 + 100) * 7 + (uint32_t)(int)floor(n[2] * 7.3 + 100) * 3 + (uint32_t)back) % 5;
+}
+
 static void put_surface(model_t *m, msurface_t *s, const place *w) {
   const mtexinfo_t *t = s->texinfo;
   spot p[MOST];
   int i, n = s->numedges < MOST - 8 ? s->numedges : MOST - 8;
   texture_t *texture;
-  sloppy_look look = {0, SLOPPY_PERSPECTIVE, 0, 0, 0};
+  sloppy_look look = {0, SLOPPY_PERSPECTIVE | SLOPPY_SURFACE(surface_number(s)), 0, 0, 0};
   const patch *light;
   for (i = 0; i < n; i++) {
     const int e = m->surfedges[s->firstedge + i];
@@ -402,7 +411,7 @@ static void put_surface(model_t *m, msurface_t *s, const place *w) {
   if (s->flags & SURF_DRAWSKY) { put_sky(p, n, t->texture); return; }
   n = cut_to_view(p, n, NEAREST);
   if (n < 3) return;
-  if (s->flags & SURF_DRAWTURB) { look.texture = water_texture(t->texture); put_piece(p, n, look, 128, 128, 1); return; }
+  if (s->flags & SURF_DRAWTURB) { look.how = SLOPPY_PERSPECTIVE | SLOPPY_SURFACE(12); look.texture = water_texture(t->texture); put_piece(p, n, look, 128, 128, 1); return; }
   texture = R_TextureAnimation(t->texture);
   look.texture = picture_texture(texture, 0, (byte *)texture + texture->offsets[0], (int)texture->width, (int)texture->height, 1, 0);
   if ((light = light_for(s))) {
@@ -514,7 +523,7 @@ static void put_creature(entity_t *e, int weapon) {    /* everything made of a m
     part += i; skin = &g->skindescs[i];
   }
   look.texture = picture_texture(e->model, part, (byte *)h + skin->skin, m->skinwidth, m->skinheight, 0, 0);
-  look.how = SLOPPY_GLOW | (weapon ? 0 : SLOPPY_PERSPECTIVE) | (card_sharp ? SLOPPY_FINE : 0);
+  look.how = SLOPPY_SURFACE(weapon ? 14 : 13) | SLOPPY_GLOW | (weapon ? 0 : SLOPPY_PERSPECTIVE) | (card_sharp ? SLOPPY_FINE : 0);
 
   angles[ROLL] = e->angles[ROLL]; angles[PITCH] = -e->angles[PITCH]; angles[YAW] = e->angles[YAW];
   AngleVectors(angles, w.forward, w.right, w.up); VectorCopy(e->origin, w.at);
@@ -551,7 +560,7 @@ mspriteframe_t *R_GetSpriteframe(msprite_t *sprite);
 static void put_sprite(entity_t *e) {                  /* flat pictures: explosions, bubbles */
   const msprite_t *m = e->model->cache.data;
   const mspriteframe_t *f;
-  const sloppy_look none = {0, SLOPPY_SEE_THROUGH | SLOPPY_GLOW, 0, 0, 0};
+  const sloppy_look none = {0, SLOPPY_NO_INK | SLOPPY_SEE_THROUGH | SLOPPY_GLOW, 0, 0, 0};
   sloppy_look look = none;
   vec3_t up, right, forward;
   spot p[MOST];
@@ -592,7 +601,7 @@ static void find_sparks(void) {                        /* before Quake moves the
   }
 }
 static void put_sparks(void) {
-  const sloppy_look look = {white, 0, 0, 0, 0};
+  const sloppy_look look = {white, SLOPPY_NO_INK, 0, 0, 0};
   int i, k;
   for (i = 0; i < spark_count; i++) {
     const double at[3] = {sparks[i].at[0], sparks[i].at[1], sparks[i].at[2]};
@@ -681,7 +690,7 @@ void R_RenderView(void) {
 int card_list(void) {
   static uint32_t overlay;
   static uint32_t overlay_at;
-  sloppy_look look = {0, SLOPPY_SEE_THROUGH | SLOPPY_FINE, 0, 0, 0};
+  sloppy_look look = {0, SLOPPY_NO_INK | SLOPPY_SEE_THROUGH | SLOPPY_FINE, 0, 0, 0};
   const double scale = height / 240., left = (width - 320 * scale) / 2;
   int first = 240, last = 0, x, y, i, n;
   byte *memory;

@@ -151,6 +151,7 @@ static void put(uint32_t a, const Tri& t) {
   if (t.holes) look.how |= SLOPPY_SEE_THROUGH;
   if (t.fine) look.how |= SLOPPY_FINE;
   if (t.glow) look.how |= SLOPPY_GLOW;
+  look.how |= SLOPPY_SURFACE(t.surface);
   sloppy_put_look(ram->at(a), REC, c, &look);
 }
 static Tri get(uint32_t a) {                       // and back, for triangles that software wrote
@@ -162,7 +163,7 @@ static Tri get(uint32_t a) {                       // and back, for triangles th
     for (int j = 0; j < 3; j++) t.c[q][j] = p[14 + 3 * q - j];
   }
   if (TEXTURE) {
-    memcpy(&t.texture, p + 44, 4); t.perspective = p[48] & 1; t.holes = p[48] & 2; t.fine = p[48] & 4; t.glow = p[48] & 8;
+    memcpy(&t.texture, p + 44, 4); t.perspective = p[48] & 1; t.holes = p[48] & 2; t.fine = p[48] & 4; t.glow = p[48] & 8; t.surface = p[48] >> 4;
     memcpy(&t.light, p + 52, 4); memcpy(&t.lu, p + 56, 4); memcpy(&t.lv, p + 60, 4);
   }
   return t;
@@ -172,6 +173,8 @@ static void configure(const Config& c) {
                    (c.soft ? SLOPPY_SOFT_EDGES : 0), c.shade_clocks);
   sloppy_style(dev, c.smooth, uint32_t(c.flatten), uint32_t(c.bands));
   sloppy_distance(dev, uint32_t(c.far[0]), uint32_t(c.far[1]), uint32_t(c.far[2]));
+  sloppy_ink(dev, c.ink, uint32_t(c.ink_color), uint32_t(c.ink_from), uint32_t(c.ink_thick));
+  sloppy_paper(dev, uint32_t(c.paper_color), uint32_t(c.fade), uint32_t(c.paper)); sloppy_wobble(dev, uint32_t(c.wobble), uint32_t(c.phase));
 }
 static void check(uint32_t base, const Golden& g, const std::string& name) {
   const auto b = g.finish(); const uint32_t stride = sloppy_picture_stride(dev);

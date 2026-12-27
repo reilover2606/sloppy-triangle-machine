@@ -1,6 +1,6 @@
 // The same as timing_top, for the machine with outside memory at 1008x672.
 module timing_tiled #(parameter TEXTURE = 0, parameter PIPES = 1) (input clk, reset, din, output reg dout);
-  localparam IN = 446, OUT = 572;
+  localparam IN = 545, OUT = 572;
   reg  [IN-1:0]  in;
   reg  [OUT-1:0] held;
   wire [OUT-1:0] out;
@@ -15,7 +15,7 @@ module timing_tiled #(parameter TEXTURE = 0, parameter PIPES = 1) (input clk, re
   end
   wire         use_lod, use_coarse, use_soft, use_coarse_light, draw_valid, end_frame, arready, rvalid, awready, wready, bvalid;
   wire [6:0]   budget;
-  wire [53:0]  style;
+  wire [152:0]  style;
   wire [7:0]   shade_clocks;
   wire [15:0]  err0, err1, err2, scale;
   wire [19:0]  dist;

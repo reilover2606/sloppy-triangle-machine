@@ -55,6 +55,7 @@ extern "C" void card_frame(int n) {
   if (at < 0) return;
   const bool draw = at % every == 0, film = movie && at % movie == 0;
   if (!draw && !film) return;
+  config.phase = seen_frames / 4 * 11 & 255;
   Golden g(WIDTH, HEIGHT, LAYERS); g.memory = ram->at(0);
   for (int i = 0; i < n; i++) g.draw(get(LIST + uint32_t(i) * 64), config);
   char name[64];
@@ -99,6 +100,9 @@ int main(int argc, char** argv) {
     else if (a == "smooth") config.smooth = true; else if (a == "flatten") config.flatten = std::min(3, number());
     else if (a == "bands") config.bands = std::min(7, number());
     else if (a == "far") for (int& f : config.far) f = std::min(65535, number());
+    else if (a == "ink") config.ink = true; else if (a == "from") config.ink_from = number(); else if (a == "thick") config.ink_thick = number();
+    else if (a == "pen") config.ink_color = int(strtol(argv[++i], nullptr, 16)); else if (a == "sheet") config.paper_color = int(strtol(argv[++i], nullptr, 16)); else if (a == "fade") config.fade = std::min(7, number());
+    else if (a == "wobble") config.wobble = std::min(15, number()); else if (a == "paper") config.paper = std::min(7, number());
     else die("don't know what " + a + " means");
   }
   std::string commands; std::vector<std::pair<int, std::string>> later;
