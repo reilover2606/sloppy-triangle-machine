@@ -12,6 +12,7 @@ module record_reader #(parameter BEATS = 2) (       // 2 or 4
   output             rec_valid,
   input              rec_ready,
   output     [BEATS*128-1:0] rec,
+  output     [31:0]  rec_addr,       // where it came from
   output             quiet,          // nothing asked for that hasn't been handed over
   // AXI4
   output reg         arvalid,
@@ -53,7 +54,19 @@ module record_reader #(parameter BEATS = 2) (       // 2 or 4
     .clk(clk), .reset(reset), .push(move), .pop(take), .din(big_head),
     .head(rec), .empty(empty), .quiet(), .nearly_full(full));
 
+  // the requests that these records belong to
+  localparam SIZE_LOG = BEATS == 4 ? 6 : 5;
+  wire [31-SIZE_LOG:0] first;
+  wire [4:0]           count;
+  reg  [4:0]           n;
+  wire                 final_rec = n + 5'd1 == count;
+  sync_fifo #(.DW(37-SIZE_LOG), .LOG(LOG)) asks (
+    .clk(clk), .reset(reset), .push(ask), .pop(take && final_rec), .din({ask_addr[31:SIZE_LOG], ask_count}),
+    .head({first, count}), .empty(), .quiet(), .nearly_full());
+  assign rec_addr = {first + {{(27-SIZE_LOG){1'b0}}, n}, {SIZE_LOG{1'b0}}};
+
   always @(posedge clk) begin
+    if (reset) n <= 5'd0; else if (take) n <= final_rec ? 5'd0 : n + 5'd1;
     taken <= !reset && take;
     if (rvalid && !whole) early[beat*128 +: 128] <= rdata;
     if (ask) begin

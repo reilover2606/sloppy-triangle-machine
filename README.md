@@ -5,14 +5,14 @@ triangles exactly, or saves work by staying within an error budget measured in
 pixels.
 
 ```
-corners -> triangle_setup -> queue -> tile_walker -> pixel_pipe -> memory -> scan_out -> picture
+corners -> triangle_setup -> tile_walker -> pixel_pipe -> memory -> scan_out -> picture
                                      (8x8 testers)
 ```
 
 With outside memory, the same machine draws the picture one 64x64 square at a time:
 
 ```
-triangles in memory -> sorter -> a list per square, in memory
+triangles in memory -> sorter -> a list of their addresses per square, in memory
     -> square_reader -> sloppy_machine (one square) -> pixel_writer -> picture in memory
 ```
 
@@ -39,8 +39,8 @@ processor -> control (AXI4-Lite registers, interrupt) -> tiled_machine <-> memor
 | `record_reader.v`, `burst_writer.v` | The reading and writing halves of the memory port |
 | `sloppy_machine.v` | The whole machine: settings, memory, frame control, counters |
 | `lod_select.v` | Triangle budget: picks an object's simplest version within the budget, without dividing |
-| `wobble.v`, `triangle_front.v`, `triangle_setup.v` | Swaying corners, bounding box and back-face removal, then edge values and dividers |
-| `serial_recip.v`, `serial_sqrt.v` | One-bit-per-clock divider and square root |
+| `wobble.v`, `triangle_front.v`, `triangle_setup.v` | Swaying corners, bounding box and back-face removal, then edge values and slopes |
+| `quick_recip.v`, `quick_root.v`, `leading_one.v` | Dividing and square roots from small tables, a new one every clock |
 | `tile_walker.v`, `tester_grid.v`, `pixel_tester.v` | 64 pixel testers, and the tiles of 8x8 pixels they visit |
 | `pixel_pipe.v`, `tri_field.v` | Depth test, color, coarser shading, soft edges, for several triangles at once |
 | `edge_share.v`, `edge_ramp.v`, `mix3.v` | The pixel pipe's arithmetic, in short steps |
@@ -724,7 +724,7 @@ A count of what the machine did in each clock of a Quake frame showed that most 
 39% on sending finished squares out while nothing was drawn, and 36% on letting one triangle leave the pipes
 before the next came in. With tiny triangles that second part was about 80%.
 
-- **Triangles follow each other closely.** Up to 16 can be in the pipes at once. Every stage looks up the numbers of
+- **Triangles follow each other closely.** Up to 16 can be in the pipes at once (32 [by now](#faster-small-triangles)). Every stage looks up the numbers of
   its own pixel's triangle in a small table. A tile waits only if it has a pixel in common with one that's still in the
   pipe, and neighbours in a mesh don't.
 - **The next square is drawn while the last one goes out**, so there are two memories for a square.
@@ -770,6 +770,36 @@ same blocks, and forgot them too soon. Smooth textures waited for the cache, whi
 **Being exact got cheaper than being sloppy did.** Smooth exact Quake now takes only 10% longer than the painted look. What
 sloppiness still saves is memory traffic, about three quarters of it, which counts when memory is slow or shared.
 
+## Faster small triangles
+
+With small triangles, nearly all time went into getting each one ready. A count for the toy car, 104,180 triangles: 43 clocks each
+for dividing, one bit at a time, 9 for the last one to get out of the way, and 8 for sorting, as that wrote a copy of every triangle to memory.
+
+- **Dividing with a table.** Every triangle needs a division for its area, and for soft edges three more and three square roots. Now a
+  table of 512 entries and one multiplication do each, with a new one every clock. So one divider and one root serve all of them,
+  and a triangle can start every 4 clocks. That is sloppy, but hardly: it's off by less than 2 in a million. In five pictures, at most 0.008%
+  of the pixels changed at all, nearly all of them by 1 or 2 of 255.
+- **The next triangle's tiles follow right behind the last one's.** 32 triangles can be in the pixel pipes, not 16.
+- **Sorting writes addresses, not triangles**: 4 bytes instead of 64, collected on the chip until there are 16. The room it needs in memory
+  went from 64 MB to 4 MB. For software one thing changes: leave the triangles as they are until the frame is done.
+- **Bumps and shine take one lookup for most pixels, not four**, and their cache is 16 KB per pipe instead of 4. With the rest out of the way,
+  that was what the toy car waited for.
+
+| 1008x672 at 150 MHz | Triangles | Before | After |
+| --- | --- | --- | --- |
+| Toy car, plain, full shadows | 104,180 | 71.8 ms | 24.8 ms |
+| Corset, plain, full shadows | 18,324 | 15.4 ms | 9.9 ms |
+| Damaged helmet, plain, full shadows | 15,452 | 14.1 ms | 9.9 ms |
+| Boom box, plain, full shadows | 6,036 | 10.0 ms | 8.5 ms |
+| Walking man, comic, full shadows | 4,672 | 8.4 ms | 7.2 ms |
+| Milk truck, comic | 3,606 | 6.8 ms | 5.8 ms |
+| Fox, plain, full shadows | 576 | 8.0 ms | 7.9 ms |
+| Tiny rocks, exact | 65,280 | 30.1 ms | 23.4 ms |
+| Tiny rocks, coarser colors, 4 px | 38,400 | 11.1 ms | 5.9 ms |
+| Quake, first recorded game | | 5.5 ms | 4.7 ms |
+
+Tables further up are from before this. The toy car now mostly waits for its textures: it reads about 8 MB of them a frame.
+
 ## How big, and how fast
 
 As Yosys counts it for a Lattice ECP5, the whole machine with textures at 1008x672:
@@ -780,7 +810,8 @@ As Yosys counts it for a Lattice ECP5, the whole machine with textures at 1008x6
 | One pipe, after the slimming | 43,100 | 15,100 | 126 | 199 |
 | Two pipes, before the slimming | 68,000 | 26,100 | 196 | 168 |
 | Two pipes, after the slimming | 66,500 | 23,400 | 216 | 243 |
-| Two pipes, now, with glass, shine, bumps, shadows and colors | 88,300 | 33,300 | 318 | 325 |
+| Two pipes, with glass, shine, bumps, shadows and colors | 88,300 | 33,300 | 318 | 325 |
+| Two pipes, now, with faster small triangles | 89,400 | 38,700 | 315 | 343 |
 
 It got smaller although it does more, because the 64 pixel testers no longer each step three 33-bit numbers. One
 set steps for all of them, and a tester keeps three signs. That took out 6,000 registers, and two signals that had to

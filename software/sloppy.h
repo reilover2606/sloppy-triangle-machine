@@ -83,7 +83,7 @@ static inline uint32_t sloppy_status(sloppy_t m) { return SLOPPY_READ(m, SLOPPY_
 /* how much memory to set aside, and the size of one triangle in it */
 static inline uint32_t sloppy_triangle_bytes(sloppy_t m) { return SLOPPY_READ(m, SLOPPY_BUILD) & 1 ? 64 : 32; }
 static inline uint32_t sloppy_sort_bytes(sloppy_t m) {
-  return (SLOPPY_READ(m, SLOPPY_BUILD) >> 8 & 0xfffff) * 16 * sloppy_triangle_bytes(m);
+  return (SLOPPY_READ(m, SLOPPY_BUILD) >> 8 & 0xfffff) * 64;
 }
 static inline uint32_t sloppy_picture_stride(sloppy_t m) {      /* bytes from one row to the next */
   return ((SLOPPY_READ(m, SLOPPY_SIZE) & 0xffff) + 63) / 64 * 256;
@@ -296,7 +296,7 @@ static inline uint32_t sloppy_level(sloppy_t m, const uint16_t errors[3], uint16
 }
 
 /* Draws count triangles, waiting for room in the queue. address is a multiple of
- * sloppy_triangle_bytes. */
+ * sloppy_triangle_bytes. Leave the triangles as they are until the frame is done: they are read twice. */
 static inline void sloppy_draw(sloppy_t m, uint32_t address, uint32_t count) {
   while (sloppy_status(m) & SLOPPY_QUEUE_FULL) {}
   SLOPPY_WRITE(m, SLOPPY_DRAW_ADDRESS, address);

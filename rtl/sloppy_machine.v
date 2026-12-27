@@ -1,6 +1,6 @@
 // The sloppy triangle machine.
 //
-//   corners -> triangle_setup -> queue -> tile_walker (8x8 testers)
+//   corners -> triangle_setup -> tile_walker (8x8 testers)
 //           -> pixel_pipe -> memory -> scan_out -> picture
 //
 // How to use it: hold reset, wait for ready_for_frame, then send triangles.
@@ -81,6 +81,7 @@ module sloppy_machine #(
   localparam [31:0] LAST = BANK - 1;
   localparam BW = 40 + 6*EW + 6*DW + EW + 41 + 72 + 99 + 4 + 12 + 92 + 64 + 192 + 48 + 72;
 
+  localparam SL = 5;        // 2^SL triangles can be in the pixel pipes at once
   localparam MEM = 4;       // clocks a memory read takes, end to end
 
   reg       soft_on;
@@ -101,8 +102,8 @@ module sloppy_machine #(
   reg [BAW-1:0] clear_addr;
   assign ready_for_frame = state == S_DRAW;
 
-  wire setup_ready, setup_valid, setup_idle, q_full, q_empty, q_quiet, q_pop;
-  wire [BW-1:0] setup_data, t;
+  wire setup_ready, setup_idle, q_empty, q_pop;
+  wire [BW-1:0] t;
   assign tri_ready = setup_ready && state == S_DRAW;
   triangle_setup #(.EW(EW), .DW(DW), .BW(BW)) setup (
     .clk(clk), .reset(reset), .soft_on(soft_on), .budget(budget), .sway(style[152:141]),
@@ -110,11 +111,7 @@ module sloppy_machine #(
     .in_valid(tri_valid && state == S_DRAW), .in_ready(setup_ready),
     .in_x(tri_x), .in_y(tri_y), .in_z(tri_z), .in_rgb(tri_rgb),
     .in_u(tri_u), .in_v(tri_v), .in_tex(tri_tex), .in_light(tri_light),
-    .out_valid(setup_valid), .out_ready(!q_full), .out_data(setup_data), .idle(setup_idle));
-  // the walker first looks at a triangle a clock after it sees there is one
-  sync_fifo #(.DW(BW), .LOG(2), .ROOM(1), .LATE(1)) queue (
-    .clk(clk), .reset(reset), .push(setup_valid && !q_full), .pop(q_pop),
-    .din(setup_data), .head(t), .empty(q_empty), .quiet(q_quiet), .nearly_full(q_full));
+    .out_empty(q_empty), .out_pop(q_pop), .out_data(t), .idle(setup_idle));
 
   wire [9:0] x0, x1, y0, y1;
   wire [3*EW-1:0] e_first, bias;
@@ -132,33 +129,33 @@ module sloppy_machine #(
   assign {x0, x1, y0, y1, e_first, bias, dex, dey, area, recip, band, rband, level, lod, light, tex, tex_v, tex_u, z, rgb} = t;
 
   wire tile_valid, tile_ready, tile_tested, pipe_idle, walker_idle, slot_we, tile_added;
-  wire [3:0] slot, tile_slot;
+  wire [SL-1:0] slot, slot_filled, slot_added, tile_slot;
   reg  slot_free;
   wire [63:0] tile_mask;
   wire [6:0] tile_x, tile_y;
   wire [3*EW-1:0] tile_e;
-  tile_walker #(.EW(EW), .DW(DW)) walker (
-    .clk(clk), .reset(reset), .tri_valid(!q_empty), .tri_done(q_pop),
+  tile_walker #(.EW(EW), .DW(DW), .SL(SL)) walker (
+    .clk(clk), .reset(reset), .tri_empty(q_empty), .tri_pop(q_pop),
     .x0(x0), .x1(x1), .y0(y0), .y1(y1), .e_first(e_first), .bias(bias), .dex(dex), .dey(dey),
     .tile_valid(tile_valid), .tile_ready(tile_ready), .tile_mask(tile_mask),
     .tile_x(tile_x), .tile_y(tile_y), .tile_e(tile_e),
-    .tile_slot(tile_slot), .slot(slot), .slot_we(slot_we), .slot_free(slot_free), .tile_added(tile_added),
+    .tile_slot(tile_slot), .slot(slot), .slot_we(slot_we), .slot_filled(slot_filled), .slot_free(slot_free),
+    .tile_added(tile_added), .slot_added(slot_added),
     .idle(walker_idle), .tile_tested(tile_tested));
 
   // How many tiles of each slot's triangle aren't finished. A slot is free again at 0.
   localparam TW = $clog2(WIDTH*HEIGHT/64 + 1) + 1;
-  reg  [TW-1:0] tiles_of [0:15];
+  reg  [TW-1:0] tiles_of [0:(1<<SL)-1];
   wire [PIPES-1:0] gone;
-  wire [PIPES*4-1:0] gone_slot;
-  wire [3:0]    next_slot = slot + 4'd1;
+  wire [PIPES*SL-1:0] gone_slot;
   integer j;
   always @(posedge clk) begin
-    for (j = 0; j < 16; j = j + 1)
+    for (j = 0; j < (1 << SL); j = j + 1)
       if (reset) tiles_of[j] <= 0;
-      else tiles_of[j] <= tiles_of[j] + {{(TW-1){1'b0}}, tile_added && slot == j[3:0]}
-                          - {{(TW-1){1'b0}}, gone[0] && gone_slot[3:0] == j[3:0]}
-                          - {{(TW-1){1'b0}}, PIPES == 2 && gone[PIPES-1] && gone_slot[PIPES*4-1 -: 4] == j[3:0]};
-    slot_free <= !reset && tiles_of[next_slot] == 0;     // settled long before the next triangle
+      else tiles_of[j] <= tiles_of[j] + {{(TW-1){1'b0}}, tile_added && slot_added == j[SL-1:0]}
+                          - {{(TW-1){1'b0}}, gone[0] && gone_slot[SL-1:0] == j[SL-1:0]}
+                          - {{(TW-1){1'b0}}, PIPES == 2 && gone[PIPES-1] && gone_slot[PIPES*SL-1 -: SL] == j[SL-1:0]};
+    slot_free <= !reset && tiles_of[slot] == 0;     // the tiles of the last triangle that had it have long been counted
   end
 
   // each pipe has its own share of the memory, and reads its own textures
@@ -190,7 +187,7 @@ module sloppy_machine #(
       wire [63:0]     mine_mask;
       wire [6:0]      mine_x, mine_y;
       wire [3*EW-1:0] mine_e;
-      wire [3:0]      mine_slot;
+      wire [SL-1:0]   mine_slot;
       if (PIPES == 1) begin : g_direct
         assign mine_valid = tile_valid;
         assign p_ready[g] = mine_ready;
@@ -201,7 +198,7 @@ module sloppy_machine #(
         wire full, empty;
         assign p_ready[g] = !full;
         assign mine_valid = !empty;
-        sync_fifo #(.DW(4+64+14+3*EW), .LOG(3), .ROOM(1)) tiles (
+        sync_fifo #(.DW(SL+64+14+3*EW), .LOG(3), .ROOM(1)) tiles (
           .clk(clk), .reset(reset), .push(tile_valid && !full && owner == g[0]), .pop(mine_valid && mine_ready),
           .din({tile_slot, tile_mask, tile_x, tile_y, tile_e}), .head({mine_slot, mine_mask, mine_x, mine_y, mine_e}),
           .empty(empty), .quiet(mine_quiet), .nearly_full(full));
@@ -211,15 +208,15 @@ module sloppy_machine #(
       wire [BAW-1:0]  p_raddr, p_waddr;
       wire [55:0]     p_solid_d;
       wire [K*56-1:0] p_layers_d;
-      pixel_pipe #(.EW(EW), .DW(DW), .AW(BAW), .STRIDE(STRIDE), .PIPES(PIPES), .K(K), .MEM(MEM), .TEXTURE(TEXTURE)) pipe (
+      pixel_pipe #(.SL(SL), .EW(EW), .DW(DW), .AW(BAW), .STRIDE(STRIDE), .PIPES(PIPES), .K(K), .MEM(MEM), .TEXTURE(TEXTURE)) pipe (
         .clk(clk), .reset(reset), .soft_on(soft_on), .coarse_log(rate_log), .light_log(light_log), .style(style[53:0]), .wide(TEXTURE != 0 && tone[0]), .squares(TEXTURE != 0 && tone[1]), .shade_clocks(shade_clocks),
         .dex(dex), .dey(dey), .area(area), .recip(recip), .band(band), .rband(rband), .z(z), .rgb(rgb),
         .u(tex_u), .v_tex(tex_v), .level(level), .lod(lod), .tex(tex), .light(light),
         .tex_base(tex_base), .tex_count_log(tex_count_log),
         .tex_ask(p_ask[g]), .tex_ask_ready(p_ask_ready[g]), .tex_addr(p_ask_addr[g*32 +: 32]), .tex_rvalid(p_rvalid[g]), .tex_rdata(i_rdata),
         .tile_valid(mine_valid), .tile_ready(mine_ready), .tile_mask(mine_mask),
-        .tile_x(mine_x), .tile_y(mine_y), .tile_e(mine_e), .tile_slot(mine_slot), .tile_gone(gone[g]), .gone_slot(gone_slot[g*4 +: 4]),
-        .tri_we(slot_we), .tri_slot(slot), .idle(idle),
+        .tile_x(mine_x), .tile_y(mine_y), .tile_e(mine_e), .tile_slot(mine_slot), .tile_gone(gone[g]), .gone_slot(gone_slot[g*SL +: SL]),
+        .tri_we(slot_we), .tri_slot(slot_filled), .idle(idle),
         .mem_raddr(p_raddr), .solid_q(d_solid[45:0]), .layers_q(d_layers),
         .solid_we(p_swe[g]), .solid_d(p_solid_d), .layers_we(p_lwe[g]), .layers_d(p_layers_d),
         .mem_waddr(p_waddr), .ev_ztest(ev_ztest[g]), .ev_color(ev_color[g]), .ev_merged(ev_merged[g]), .ev_miss(ev_miss[g*2 +: 2]));
@@ -271,7 +268,7 @@ module sloppy_machine #(
   wire       scan_start = state == S_FLUSH && (&still) && !s_busy;
   assign     frame_taken = scan_start;
   always @(posedge clk) begin
-    still <= state == S_FLUSH && !scan_start ? {still[1:0], setup_idle && q_quiet && walker_idle && pipe_idle} : 3'd0;
+    still <= state == S_FLUSH && !scan_start ? {still[1:0], setup_idle && walker_idle && pipe_idle} : 3'd0;
     if (reset) front <= 1'b0; else if (scan_start) front <= BUFFERS == 2 && !front;
   end
   scan_out #(.WIDTH(WIDTH), .HEIGHT(HEIGHT), .STRIDE(STRIDE), .PIPES(PIPES), .BAW(BAW), .K(K), .MEM(MEM), .SHADOWS(TEXTURE), .MAP_W(MAP_W), .MAP_H(MAP_H)) scan (

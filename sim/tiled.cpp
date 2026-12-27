@@ -25,7 +25,7 @@ static void settle(const Config& c) {
   m->tex_count_log = c.textures == 4 ? 2 : c.textures == 2 ? 1 : 0;
 }
 // the picture, then sorted triangles, textures, and the lists the draws point to
-static const uint32_t REC = TEXTURE ? 64 : 32, PICTURE = 0x1000, SORT = 0x800000, ART = SORT + CHUNKS * 16u * REC,
+static const uint32_t REC = TEXTURE ? 64 : 32, PICTURE = 0x1000, SORT = 0x800000, ART = SORT + CHUNKS * 64u,
                       LISTS = ART + (TEXTURE ? Textures::BYTES : 0);
 static void put(uint32_t a, const Tri& t) {
   uint8_t* p = ram->at(a);
@@ -108,7 +108,7 @@ static int run_random(int frames, unsigned seed) {
     while (!m->ready_for_frame) tick();
     Golden g(WIDTH, HEIGHT, LAYERS, art); g.memory = ram->at(0);
     // a few big, many small, a long list in one place, or nothing at all
-    const int style = f % 5, n = style == 0 ? R(0, 40) : style == 4 ? R(0, 1) : R(100, 900);
+    const int style = f % 5, n = style == 0 ? R(0, 120) : style == 4 ? R(0, 1) : R(100, 900);
     const int hx = R(0, WIDTH * 16), hy = R(0, HEIGHT * 16);
     uint32_t at = LISTS + REC * R(0, 31);
     for (int left = n; left > 0;) {

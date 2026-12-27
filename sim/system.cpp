@@ -132,7 +132,7 @@ static uint32_t reg_read(uint32_t r) {
 }
 
 // memory: two pictures, sorting, textures, triangles
-static const uint32_t REC = TEXTURE ? 64 : 32, PICTURES[2] = {0x100000, 0x500000}, SORT = 0x900000, ART = SORT + CHUNKS * 16u * REC,
+static const uint32_t REC = TEXTURE ? 64 : 32, PICTURES[2] = {0x100000, 0x500000}, SORT = 0x900000, ART = SORT + CHUNKS * 64u,
                       LISTS = ART + (TEXTURE ? Textures::BYTES : 0);
 static void power_on(size_t lists, Speed s, const Textures* art) {
   ram = new Memory<DrawPort>(LISTS + lists, s); screen_ram = new Memory<ScreenPort>(*ram, s);
@@ -143,7 +143,7 @@ static void power_on(size_t lists, Speed s, const Textures* art) {
   for (int i = 0; i < 40; i++) tick();
   d->aresetn = 1; draw_port.reset = screen_port.reset = false;
   if (!sloppy_found(dev)) die("the machine doesn't answer");
-  if (sloppy_triangle_bytes(dev) != REC || sloppy_sort_bytes(dev) != CHUNKS * 16u * REC) die("SLOPPY_BUILD is wrong");
+  if (sloppy_triangle_bytes(dev) != REC || sloppy_sort_bytes(dev) != CHUNKS * 64u) die("SLOPPY_BUILD is wrong");
   if (sloppy_picture_stride(dev) != (WIDTH + 63) / 64 * 256) die("SLOPPY_SIZE is wrong");
   sloppy_sort_room(dev, SORT);
 }

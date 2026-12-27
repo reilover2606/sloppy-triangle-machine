@@ -1,8 +1,8 @@
 // The sloppy triangle machine with outside memory: any picture up to 1024x1024
 // with the same small memory on the chip.
 //
-//   list in memory -> record_reader -> sorter -> a list per 64x64 square in memory
-//   lists -> record_reader -> square_reader -> sloppy_machine (one square)
+//   triangles in memory -> record_reader -> sorter -> for each 64x64 square, a list of addresses, in memory
+//   lists -> square_reader -> record_reader -> sloppy_machine (one square)
 //         -> pixel_writer -> picture in memory
 //
 // Depth and see-through layers never leave the chip; only triangles and finished
@@ -16,7 +16,7 @@
 // See texture_unit for that, and for how textures are stored. Hand over draws while
 // ready_for_frame is high, then raise end_frame for one clock. frame_done is high
 // for one clock once the whole picture is in memory. Settings and addresses must
-// not change in between.
+// not change in between, and neither must the triangles: they are read again to draw them.
 module tiled_machine #(
   parameter WIDTH  = 360,    // both must be multiples of 8, at most 1024
   parameter HEIGHT = 240,
@@ -24,7 +24,7 @@ module tiled_machine #(
   parameter TEXTURE = 0,     // 1 to multiply colors by textures
   parameter PIPES  = 1,      // pixels per clock, 1 or 2
   parameter STORE_LOG = 11,  // texture blocks kept: 11 is 128 KB, 0 for none. See texture_store
-  parameter CHUNKS = 65536   // memory for sorted triangles, in chunks of 16, at most 2^18
+  parameter CHUNKS = 65536   // memory for sorted triangles, in chunks of 16 with 4 bytes each, at most 2^18
 ) (
   input              clk, reset,
   // settings: see sloppy_machine
@@ -39,7 +39,7 @@ module tiled_machine #(
   input      [19:0]  obj_distance,
   output     [1:0]   obj_level,
   // where things go in memory, multiples of 4096
-  input      [31:0]  sort_base,        // CHUNKS * 16 triangles
+  input      [31:0]  sort_base,        // CHUNKS * 64 bytes
   input      [31:0]  picture_base,     // whole 64x64 squares, 4 bytes per pixel
   // textures, not used if TEXTURE is 0. Reset the machine after changing them.
   input      [31:0]  tex_base,
@@ -93,35 +93,40 @@ module tiled_machine #(
   // Sorting and drawing take turns, so the two halves of the port need no referee.
   wire         l_ask, q_ask, ask_ready, rec_valid, s_ready, q_ready, r_quiet;
   wire [31:0]  l_addr, q_addr;
-  wire [4:0]   l_count, q_count;
+  wire [4:0]   l_count;
+  wire [31:0]  rec_addr, chunk_addr;
+  wire         chunk_ask, chunk_ready, chunk_rvalid;
   wire [RW-1:0] rec;
   wire         r_arvalid, r_arready, r_rvalid, tex_ask, tex_ask_ready, tex_rvalid;
   wire [31:0]  r_araddr, tex_addr, sun_addr;
   wire         sun_ask, sun_ask_ready, sun_rvalid;
   reg          q_start;
   wire [7:0]   r_arlen;
+  // whole blocks together: addresses, the shadow map and textures. Then those and the triangles
+  wire         b_ask, b_ready, b_rvalid, t_ask, t_ready, t_rvalid;
+  wire [31:0]  b_addr, t_addr;
   generate
     if (TEXTURE != 0) begin : g_share
-      // the shadow map and textures together, then those and the lists
-      wire        b_ask, b_ready, b_rvalid;
-      wire [31:0] b_addr;
       ask_share blocks (
         .clk(clk), .reset(reset), .a_ask(sun_ask), .b_ask(tex_ask), .a_ready(sun_ask_ready), .b_ready(tex_ask_ready),
         .a_addr(sun_addr), .b_addr(tex_addr), .a_rvalid(sun_rvalid), .b_rvalid(tex_rvalid),
-        .ask(b_ask), .ask_ready(b_ready), .addr(b_addr), .rvalid(b_rvalid));
-      read_share share (
-        .clk(clk), .reset(reset), .a_valid(b_ask), .a_ready(b_ready), .a_addr(b_addr), .a_len(8'd3),
-        .a_rvalid(b_rvalid), .b_valid(r_arvalid), .b_ready(r_arready), .b_addr(r_araddr), .b_len(r_arlen),
-        .b_rvalid(r_rvalid), .arvalid(arvalid), .arready(arready), .araddr(araddr), .arlen(arlen), .rvalid(rvalid));
+        .ask(t_ask), .ask_ready(t_ready), .addr(t_addr), .rvalid(t_rvalid));
     end else begin : g_alone
-      assign {arvalid, araddr, arlen, r_arready, r_rvalid} = {r_arvalid, r_araddr, r_arlen, arready, rvalid};
-      assign {tex_ask_ready, tex_rvalid, sun_ask_ready, sun_rvalid} = 4'b0000;
+      assign {t_ask, t_addr, tex_ask_ready, tex_rvalid, sun_ask_ready, sun_rvalid} = 37'd0;
     end
   endgenerate
+  ask_share lists_first (
+    .clk(clk), .reset(reset), .a_ask(chunk_ask), .b_ask(t_ask), .a_ready(chunk_ready), .b_ready(t_ready),
+    .a_addr(chunk_addr), .b_addr(t_addr), .a_rvalid(chunk_rvalid), .b_rvalid(t_rvalid),
+    .ask(b_ask), .ask_ready(b_ready), .addr(b_addr), .rvalid(b_rvalid));
+  read_share share (
+    .clk(clk), .reset(reset), .a_valid(b_ask), .a_ready(b_ready), .a_addr(b_addr), .a_len(8'd3),
+    .a_rvalid(b_rvalid), .b_valid(r_arvalid), .b_ready(r_arready), .b_addr(r_araddr), .b_len(r_arlen),
+    .b_rvalid(r_rvalid), .arvalid(arvalid), .arready(arready), .araddr(araddr), .arlen(arlen), .rvalid(rvalid));
   record_reader #(.BEATS(BEATS)) reader (
     .clk(clk), .reset(reset), .ask_valid(sorting ? l_ask : q_ask), .ask_ready(ask_ready),
-    .ask_addr(sorting ? l_addr : q_addr), .ask_count(sorting ? l_count : q_count),
-    .rec_valid(rec_valid), .rec_ready(sorting ? s_ready : q_ready), .rec(rec), .quiet(r_quiet),
+    .ask_addr(sorting ? l_addr : q_addr), .ask_count(sorting ? l_count : 5'd1),
+    .rec_valid(rec_valid), .rec_ready(sorting ? s_ready : q_ready), .rec(rec), .rec_addr(rec_addr), .quiet(r_quiet),
     .arvalid(r_arvalid), .arready(r_arready), .araddr(r_araddr), .arlen(r_arlen),
     .rvalid(r_rvalid), .rready(rready), .rdata(rdata));
 
@@ -130,7 +135,7 @@ module tiled_machine #(
   wire [127:0] s_data, p_data;
   burst_writer writer (
     .clk(clk), .reset(reset),
-    .addr_push(s_apush || p_apush), .addr(s_apush ? s_addr : p_addr), .len(s_apush ? BEATS[7:0] - 8'd1 : 8'd15),
+    .addr_push(s_apush || p_apush), .addr(s_apush ? s_addr : p_addr), .len(s_apush ? 8'd3 : 8'd15),
     .data_push(s_dpush || p_dpush), .data(s_dpush ? s_data : p_data), .data_last(s_dpush ? s_last : p_last),
     .hold(w_hold), .quiet(w_quiet),
     .awvalid(awvalid), .awready(awready), .awaddr(awaddr), .awlen(awlen),
@@ -149,6 +154,8 @@ module tiled_machine #(
   reg  [39:0] tab_q;
   reg  [39:0] table_mem [0:(1<<SLOG)-1];
   wire [SLOG-1:0] s_raddr, s_waddr, q_raddr;
+  wire [SLOG+1:0] look_at;
+  wire [127:0] look_q;
   wire        s_we, q_we, ev_copy;
   wire [39:0] s_d;
   wire [SLOG-1:0] tab_raddr = sorting ? s_raddr : q_raddr;
@@ -160,28 +167,29 @@ module tiled_machine #(
   sorter #(.COLS(COLS), .ROWS(ROWS), .SLOG(SLOG), .SIZE_LOG(SIZE_LOG), .CHUNKS(CHUNKS)) sort (
     .clk(clk), .reset(reset), .start(t_start), .soft_on(soft_on), .budget(budget), .sway(style[152:141]),
     .x_last(XLAST[9:0]), .y_last(YLAST[9:0]), .base(sort_base),
-    .rec_valid(rec_valid && sorting), .rec_ready(s_ready), .rec(rec), .idle(s_idle),
+    .rec_valid(rec_valid && sorting), .rec_ready(s_ready), .rec_x(rec[47:0]), .rec_y(rec[95:48]), .rec_addr(rec_addr), .idle(s_idle),
     .out_of_room(out_of_room), .ev_copy(ev_copy),
     .tab_raddr(s_raddr), .tab_q(tab_q), .tab_we(s_we), .tab_waddr(s_waddr), .tab_d(s_d),
+    .look(!sorting), .look_at(look_at), .look_q(look_q),
     .addr_push(s_apush), .addr(s_addr), .data_push(s_dpush), .data(s_data), .data_last(s_last), .hold(w_hold));
 
   // --------------------------------------------------------------------- draw
   wire         q_valid, q_take, q_tri, q_last;
-  wire [RW-1:0] q_rec;
   wire [255:0] q_uv;
   generate
     if (TEXTURE != 0) begin : g_uv
-      assign q_uv = q_rec[511:256];
+      assign q_uv = rec[511:256];
     end else begin : g_no_uv
       assign q_uv = 256'd0;
     end
   endgenerate
   square_reader #(.SQUARES(COLS*ROWS), .SLOG(SLOG), .SIZE_LOG(SIZE_LOG)) squares (
     .clk(clk), .reset(reset), .start(q_start), .base(sort_base),
-    .tab_raddr(q_raddr), .tab_q(tab_q), .tab_we(q_we),
-    .ask_valid(q_ask), .ask_ready(!sorting && ask_ready), .ask_addr(q_addr), .ask_count(q_count),
-    .rec_valid(rec_valid && !sorting), .rec_ready(q_ready), .rec(rec),
-    .out_valid(q_valid), .out_ready(q_take), .out_triangle(q_tri), .out_last(q_last), .out_rec(q_rec));
+    .tab_raddr(q_raddr), .tab_q(tab_q), .tab_we(q_we), .look_at(look_at), .look_q(look_q),
+    .chunk_ask(chunk_ask), .chunk_ready(chunk_ready), .chunk_addr(chunk_addr), .chunk_rvalid(chunk_rvalid), .rdata(rdata),
+    .ask_valid(q_ask), .ask_ready(!sorting && ask_ready), .ask_addr(q_addr),
+    .rec_valid(rec_valid && !sorting), .rec_ready(q_ready),
+    .out_valid(q_valid), .out_ready(q_take), .out_triangle(q_tri), .out_last(q_last));
 
   // the square being drawn, and the one coming out
   reg  [3:0]  col, row, out_col, out_row;
@@ -196,14 +204,13 @@ module tiled_machine #(
   sloppy_machine #(.WIDTH(64), .HEIGHT(64), .K(K), .TEXTURE(TEXTURE), .PIPES(PIPES), .BUFFERS(2), .STORE_LOG(STORE_LOG), .MAP_W(WIDTH), .MAP_H(HEIGHT)) machine (
     .tone(tone), .sun(sun), .sun_fresh(q_start), .sun_ask(sun_ask), .sun_ask_ready(sun_ask_ready), .sun_addr(sun_addr), .sun_rvalid(sun_rvalid), .sun_rdata(rdata),
     .clk(clk), .reset(reset), .budget(budget), .use_lod(use_lod), .use_coarse(use_coarse), .use_soft(use_soft), .use_coarse_light(use_coarse_light),
-    .style({12'd0, style[140:0]}),         // the sorter has moved the corners already
-   
+    .style(style),
     .shade_clocks(shade_clocks), .obj_err0(obj_err0), .obj_err1(obj_err1), .obj_err2(obj_err2),
     .obj_focal_scale(obj_focal_scale), .obj_distance(obj_distance), .obj_level(obj_level),
     .x_first({col, 6'd0}), .x_last(x_far > XLAST[9:0] ? XLAST[9:0] : x_far),
     .y_first({row, 6'd0}), .y_last(y_far > YLAST[9:0] ? YLAST[9:0] : y_far),
     .tri_valid(q_valid && q_tri), .tri_ready(m_tri_ready),
-    .tri_x(q_rec[47:0]), .tri_y(q_rec[95:48]), .tri_rgb(q_rec[167:96]), .tri_z(q_rec[215:168]),
+    .tri_x(rec[47:0]), .tri_y(rec[95:48]), .tri_rgb(rec[167:96]), .tri_z(rec[215:168]),
     .tri_u(q_uv[47:0]), .tri_v(q_uv[95:48]), .tri_tex(q_uv[159:96]),
     .tri_light({q_uv[253:224], q_uv[221:192], q_uv[191:160]}), .tex_base(tex_base), .tex_count_log(tex_count_log),
     .tex_ask(tex_ask), .tex_ask_ready(tex_ask_ready), .tex_addr(tex_addr), .tex_rvalid(tex_rvalid), .tex_rdata(rdata),
