@@ -44,7 +44,7 @@ template <class R> void random_style(Config& c, R pick) {
 template <class R> void random_sun(Config& c, R pick, uint32_t art, int w, int h) {
   if (!pick(0, 2)) return;
   Sun& s = c.sun;
-  s.on = true; s.map = pick(0, 9) == 0; s.soft = pick(0, 7); s.shift = pick(15, 31); s.base = (art + 4095) / 4096 * 4096 + 4096 * uint32_t(pick(0, 1000));
+  s.on = true; s.map = pick(0, 4) == 0; s.soft = pick(0, 7); s.shift = pick(15, 31); s.base = (art + 4095) / 4096 * 4096 + 4096 * uint32_t(pick(0, 1000));
   s.slack = pick(0, 1) ? pick(0, 65535) : pick(0, 30); s.slack_far = pick(0, 255);
   for (auto& p : s.place) for (int& v : p) v = pick(-(1 << 26), (1 << 26) - 1);
   if (!pick(0, 3)) return;

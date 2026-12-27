@@ -106,7 +106,7 @@ static int run_random(int frames, unsigned seed) {
     while (!m->ready_for_frame) tick();
     if (TEXTURE && f % 10 == 9) { art = sets[f / 10 % 2 ^ 1]; art->write(ram->at(ART)); restart(); }     // other textures
     while (!m->ready_for_frame) tick();
-    Golden g(WIDTH, HEIGHT, LAYERS, art); g.memory = ram->at(0);
+    Golden g(WIDTH, HEIGHT, LAYERS, art); g.memory = ram->at(0); g.settings(c);
     // a few big, many small, a long list in one place, or nothing at all
     const int style = f % 5, n = style == 0 ? R(0, 120) : style == 4 ? R(0, 1) : R(100, 900);
     const int hx = R(0, WIDTH * 16), hy = R(0, HEIGHT * 16);

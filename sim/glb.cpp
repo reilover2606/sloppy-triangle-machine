@@ -28,6 +28,7 @@ int main(int argc, char** argv) {
       view.cast(scene, i); sloppy::apply_map(dev, scene, map);
       Golden g(WIDTH, HEIGHT, LAYERS); g.memory = ram->at(0);
       const Config config = settings_in([](uint32_t r) { return written[r]; });
+      g.settings(config);
       for (uint32_t t = 0; t < scene.count(); t++) g.draw(get(scene.list_address() + t * 64), config);
       const uint64_t start = now_ps;
       sloppy_draw(dev, scene.list_address(), scene.count()); sloppy_end(dev);
@@ -41,6 +42,7 @@ int main(int argc, char** argv) {
     sloppy::apply_colors(dev, scene, graded);
     const Config config = settings_in([](uint32_t r) { return written[r]; });
     Golden g(WIDTH, HEIGHT, LAYERS); g.memory = ram->at(0);
+    g.settings(config);
     for (uint32_t t = 0; t < scene.count(); t++) g.draw(get(scene.list_address() + t * 64), config);
     const uint32_t to = PICTURES[i & 1];
     sloppy_picture(dev, to);

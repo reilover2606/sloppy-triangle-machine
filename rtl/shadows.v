@@ -3,8 +3,6 @@
 //
 //   pixel -> shadow_place -> shadow_lane, one for each lane -> shadow_blur -> darker or not
 //        \-> queue ------------------------------------------------------->
-//
-// When a map itself is being drawn, the pixels' depths go out in place of their colors.
 module shadows #(
   parameter PIPES = 1, parameter K = 2, parameter WIDTH = 64, parameter HEIGHT = 64, parameter STRIDE = 64,
   parameter MAP_W = 360, parameter MAP_H = 240, parameter AW = 1        // bits that just go along
@@ -33,7 +31,7 @@ module shadows #(
   input      [127:0]       rdata
 );
   localparam DW = AW + PIPES*(53 + K*56), PLACE = 26;
-  wire         on = sun[20], map = sun[21];
+  wire         on = sun[20];
   wire [31:0]  base = {sun[19:0], 12'd0};
   genvar g;
   integer i;
@@ -122,7 +120,7 @@ module shadows #(
       solid4[i*47+30 +: 17] <= solid3[i*47+30 +: 17];
       for (j = 0; j < 3; j = j + 1)
         lit3[(i*3+j)*19 +: 19] <= {9'd0, solid2[i*47+j*10 +: 10]} * {10'd0, squares ? root2[i*9 +: 9] : keep2[i*9 +: 9]};
-      solid4[i*47 +: 30] <= map ? {2'd0, solid3[i*47+38 +: 8], 2'd0, solid3[i*47+30 +: 8], 10'd0} : {lit3[(i*3+2)*19+8 +: 10], lit3[(i*3+1)*19+8 +: 10], lit3[i*57+8 +: 10]};
+      solid4[i*47 +: 30] <= {lit3[(i*3+2)*19+8 +: 10], lit3[(i*3+1)*19+8 +: 10], lit3[i*57+8 +: 10]};
     end
   end
   assign out_along = along4;

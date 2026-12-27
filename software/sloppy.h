@@ -241,8 +241,8 @@ static inline void sloppy_wobble(sloppy_t m, uint32_t amount, uint32_t phase) {
   SLOPPY_WRITE(m, SLOPPY_WOBBLE, (amount & 15) | (phase & 255) << 4);
 }
 /* Shadows of anything on anything. First draw what throws them as the sun sees it, into a picture of its own: that's
- * the map. For that frame call sloppy_map(m, 1), and use no glass, soft edges, outlines or paper. Pixels get their depth in
- * place of a color, and empty ones 0. Then draw the real picture with sloppy_shadows, which darkens what the map has
+ * the map. For that frame call sloppy_map(m, 1), and only solid things count: glass and soft edges leave nothing. Pixels get their depth in
+ * place of green and red, and empty ones 0. The settings for looks don't matter then. Then draw the real picture with sloppy_shadows, which darkens what the map has
  * something in front of.
  *
  * A pixel's place on the map comes from its place x, y on the screen and its depth, in three numbers: how far across the

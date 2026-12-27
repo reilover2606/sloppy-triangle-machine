@@ -125,7 +125,7 @@ module tiled_machine #(
     .b_rvalid(r_rvalid), .arvalid(arvalid), .arready(arready), .araddr(araddr), .arlen(arlen), .rvalid(rvalid));
   record_reader #(.BEATS(BEATS)) reader (
     .clk(clk), .reset(reset), .ask_valid(sorting ? l_ask : q_ask), .ask_ready(ask_ready),
-    .ask_addr(sorting ? l_addr : q_addr), .ask_count(sorting ? l_count : 5'd1),
+    .ask_addr(sorting ? l_addr : q_addr), .ask_count(sorting ? l_count : 5'd1), .brief(sorting),       // where the corners are is all the sorter needs
     .rec_valid(rec_valid), .rec_ready(sorting ? s_ready : q_ready), .rec(rec), .rec_addr(rec_addr), .quiet(r_quiet),
     .arvalid(r_arvalid), .arready(r_arready), .araddr(r_araddr), .arlen(r_arlen),
     .rvalid(r_rvalid), .rready(rready), .rdata(rdata));
@@ -199,6 +199,9 @@ module tiled_machine #(
   wire [PIPES*20-1:0] m_addr;
   wire [PIPES*24-1:0] m_rgb;
   wire [PIPES*9-1:0]  m_back;
+  wire         d_valid, d_start, d_last;         // a shadow map's depths
+  wire [5:0]   d_row;
+  wire [127:0] d_data;
   wire [31:0] m_tiles, m_ztests, m_colors, m_solid, m_layers, m_merged, m_misses;
   assign q_take = q_tri ? m_tri_ready : m_ready;
   sloppy_machine #(.WIDTH(64), .HEIGHT(64), .K(K), .TEXTURE(TEXTURE), .PIPES(PIPES), .BUFFERS(2), .STORE_LOG(STORE_LOG), .MAP_W(WIDTH), .MAP_H(HEIGHT)) machine (
@@ -216,6 +219,7 @@ module tiled_machine #(
     .tex_ask(tex_ask), .tex_ask_ready(tex_ask_ready), .tex_addr(tex_addr), .tex_rvalid(tex_rvalid), .tex_rdata(rdata),
     .end_frame(q_valid && q_take && q_last), .ready_for_frame(m_ready),
     .pix_hold(w_hold), .pix_valid(m_valid), .pix_addr(m_addr), .pix_rgb(m_rgb), .pix_back(m_back),
+    .map_valid(d_valid), .map_start(d_start), .map_row(d_row), .map_last(d_last), .map_data(d_data),
     .frame_taken(m_taken), .frame_done(m_done), .n_triangles(), .n_tiles(m_tiles), .n_ztests(m_ztests), .n_colors(m_colors),
     .n_solid(m_solid), .n_layers(m_layers), .n_merged(m_merged), .n_misses(m_misses), .n_clocks());
 
@@ -223,6 +227,7 @@ module tiled_machine #(
   pixel_writer #(.COLS(COLS), .PIPES(PIPES)) pixels (
     .clk(clk), .reset(reset), .base(picture_base), .col(out_col), .row(out_row),
     .pix_valid(m_valid), .pix_addr(m_addr[11:0]), .pix_rgb(m_rgb), .pix_back(m_back), .idle(p_idle),
+    .map_valid(d_valid), .map_start(d_start), .map_row(d_row), .map_last(d_last), .map_data(d_data),
     .addr_push(p_apush), .addr(p_addr), .data_push(p_dpush), .data(p_data), .data_last(p_last));
 
   // ------------------------------------------------------------ taking turns

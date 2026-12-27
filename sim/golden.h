@@ -102,6 +102,7 @@ class Golden {
   const uint8_t* memory = nullptr;          // where triangles with their own texture find it
   Golden(int w, int h, size_t k, const Textures* a = nullptr) : W(w), H(h), K(k), art(a), solid(w * h), layers(w * h) {}
 
+  void settings(const Config& cfg) { style = cfg; }      // for a frame that may stay empty; draw does this too
   void draw(const Tri& as_sent, const Config& cfg) {
     Tri t = as_sent;
     for (int k = 0; k < 3; k++) golden_wobble(cfg, t.x[k], t.y[k]);
@@ -252,6 +253,7 @@ class Golden {
       }
       if (!(kept & GLOW)) it.sun = uint8_t((t.sun[0] * wa + t.sun[1] * wb + t.sun[2] * wc) >> 15);
       if (cov >= 255 && !it.glass) { s = it; n.solid++; continue; }
+      if (cfg.sun.map) continue;                // only solid things throw shadows
       n.layers++;
       auto& l = layers[y * W + x];
       l.erase(std::remove_if(l.begin(), l.end(), [&](const Layer& q) { return q.z <= s.z; }), l.end());
@@ -275,6 +277,10 @@ class Golden {
     std::vector<Pixel> out(W * H);
     std::vector<uint8_t> dark(W * H);           // 2: the sun can shine here, 1: but something is in the way
     if (style.sun.on) for (int p = 0; p < W * H; p++) { const Layer s = inked(p % W, p / W); if (s.z && s.sun && !s.line) dark[p] = uint8_t(2 | hidden(p % W, p / W, s.z)); }
+    if (style.sun.map) {                        // just depths
+      for (int p = 0; p < W * H; p++) out[p] = {uint8_t(solid[p].z >> 8), uint8_t(solid[p].z), 0, 0};
+      return out;
+    }
     const int one = style.wide ? 2 : 1;
     auto part = [&](int c) { return style.squares ? (c * c + 7) >> 3 : c; };
     for (int p = 0; p < W * H; p++) {
@@ -286,7 +292,6 @@ class Golden {
         for (uint16_t& c : s.c) c = uint16_t(c * (style.squares ? int(isqrt(keep * 256)) : keep) >> 8);
       }
       if (s.line) for (uint16_t& c : s.c) c = uint16_t(c * one);
-      if (style.sun.map) { s.c[0] = uint8_t(s.z >> 8); s.c[1] = uint8_t(s.z); s.c[2] = 0; }
       for (const Layer& l : layers[p]) if (l.z > s.z) {
         const int k = l.glass ? left * l.cov >> 8 : std::min(left, l.cov);
         for (int i = 0; i < 3; i++) acc[i] += k * part(l.c[i]);
