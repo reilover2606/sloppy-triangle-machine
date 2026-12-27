@@ -27,6 +27,9 @@
 //   byte 50:        1 for glass that's a shadow, which a pixel has only once. See layer_insert
 //   bytes 52 to 63: a light map, see light_unit: its address, plus how far apart its texels
 //                   are; then the place on it where u is 0, and where v is
+//                   Bit 5 of the address: it's added to the color instead of multiplied by it.
+//                   Bit 4: it's shine, see light_unit. Bytes 56 to 59 then have the corners' places
+//                   across the picture, 10 bits each, and bytes 60 to 63 those down it
 // A smaller texture is stored like the end of a large one. Its "start" is where the
 // large one's would have been, so usually somewhere before it: see sloppy_texture in
 // software/sloppy.h. u and v count its own texels, and it repeats after its own size.
@@ -88,7 +91,7 @@ module texture_unit #(
   cell_pick #(.TW(30)) pick (
     .clk(clk), .reset(reset), 
     .in_on(1'b1), .in_tag({in_start, in_smaller}), .in_off_u(-21'd128), .in_off_v(-21'd128),
-    .in_valid(smooth && in_valid && !hold_f), .in_ready(s_ready), .in_fresh(in_fresh), .in_block(in_block), .in_level(in_level), .in_u(in_u), .in_v(in_v),
+    .in_valid(smooth && in_valid && !hold_f), .in_ready(s_ready), .in_fresh(in_fresh), .in_block(in_block), .in_level(in_level), .in_u({in_u, 4'd0}), .in_v({in_v, 4'd0}),
     .out_valid(s_valid), .out_miss(s_miss), .out_place(s_place), .out_fu(s_fu), .out_fv(s_fv), .out_hold(s_hold),
     .want_empty(s_empty), .want(s_cell), .want_tag({s_start, s_smaller}), .want_pop(s_look && final_block));
 

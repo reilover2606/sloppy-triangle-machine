@@ -442,10 +442,10 @@ These took this long on the circuit at 150 MHz (1008x672, two frames each):
 
 Most of that is the picture itself, not the model: an almost empty one takes 3.8 ms.
 
-What it can't show: images that are clearer in some places than in others (they get one opacity), reflections in glass, shine and
+What it can't show: images that are clearer in some places than in others (they get one opacity), reflections in glass,
 bumps from metal, roughness and normal maps, shapes that morph, shadows on anything but flat ground, and compressed GLB files (Draco,
 meshopt, KTX2, WebP). Images are stored as squares of at most 1024. `make view` says what it left out of a file,
-except for shine and bumps.
+except for bumps.
 
 `make test-engine` checks `scene.cpp` against rays: 291 stretched, turned and mirrored boxes seen from inside, where
 nothing may show through and the images must be in the right place.
@@ -468,7 +468,7 @@ transmission come out as glass.
 
 - **Up to two panes in front of something are right,** in any order: `make test-engine` finds no color more than 1.6 of 255 off.
 - **With more, the two that are closest together become one,** in the color of whichever hides more. Random stacks of up to four panes
-  in random colors are 2 to 3 of 255 off on average, and up to six 5 to 8. Panes of the same color hardly show it.
+  in random colors are 2 to 4 of 255 off on average, and up to six 5 to 8. Panes of the same color hardly show it.
 - **Glass has hard edges,** even with soft edges on, or every seam between a pane's triangles would show as a line.
 - **With soft edges on, only one pane is sure to be right.** The seams of the solid triangles behind it need layers as well.
 - **Glass has no outlines,** but lines behind it show through.
@@ -516,6 +516,41 @@ With a square of ground and a shadow, on the circuit at 150 MHz, every pixel che
 
 `make test-engine` compares 550 random shadows with rays from the ground to the light. The rule adds about 1% more logic (23,900 LUT4 and 67,500
 registers for two pipes), and 4 more memory blocks.
+
+## Shine
+
+Metal shows what's around it in its own color. Paint and plastic show it on top of theirs, much fainter. Both keep their own
+image. In `engine/`:
+
+```
+int chrome = scene.add_shine(0.05f, true);     // how rough, 0 to 1, and whether it's metal; once, for all chrome
+material.shine = chrome;
+```
+
+What's around is a picture made once: a sky, a bright horizon, the ground (`sloppy::Surroundings`), and the sun where `scene.light` has it. The
+rougher the thing, the more blurred the picture. It stays put in the world, so highlights move as they should when the camera
+or the thing turns. It isn't the scene itself: things don't see each other.
+
+**In the circuit** this is the light map's path, which already read a second image and multiplied the color by it. New are a place on that
+image for each corner, separate from the texture's, and adding instead of multiplying, for gloss. See `sloppy_shine` in
+`software/sloppy.h`. A triangle has either a light map or shine. Where on the picture a pixel looks is blended straight from the corners, without the
+correction for distance. `make test-engine` compares metal balls with rays: 1.2 to 1.4 of 255 off on average.
+
+On the circuit at 150 MHz, every pixel checked:
+
+| Model | Triangles | With shine | Without |
+|---|---|---|---|
+| Boom box, plain | 6,036 | 5.4 ms | 5.1 ms |
+| Toy car on a cloth, plain, close by | 108,936 | 39.5 ms | 39.5 ms |
+
+The car takes long because of its many triangles, not its shine.
+
+- **A triangle is all metal or not at all,** and has one roughness. The GLB loader splits a model along that, so where an image changes from one to the other,
+  the edges of triangles can show faintly.
+- **Glass gets gloss too, but faint,** as it's see-through like the rest of the pane.
+- It adds about 1% more logic (24,200 LUT4 and 68,900 registers for two pipes), 12 multipliers and 3 memory blocks.
+
+The toy car is by Guido Odendahl and Eric Chadwick (CC0).
 
 ## Two pixels per clock
 

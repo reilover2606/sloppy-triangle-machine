@@ -194,7 +194,7 @@ module tiled_machine #(
     .tri_valid(q_valid && q_tri), .tri_ready(m_tri_ready),
     .tri_x(q_rec[47:0]), .tri_y(q_rec[95:48]), .tri_rgb(q_rec[167:96]), .tri_z(q_rec[215:168]),
     .tri_u(q_uv[47:0]), .tri_v(q_uv[95:48]), .tri_tex(q_uv[144:96]),
-    .tri_light({q_uv[241:224], q_uv[209:192], q_uv[191:160]}), .tex_base(tex_base), .tex_count_log(tex_count_log),
+    .tri_light({q_uv[253:224], q_uv[221:192], q_uv[191:160]}), .tex_base(tex_base), .tex_count_log(tex_count_log),
     .tex_ask(tex_ask), .tex_ask_ready(tex_ask_ready), .tex_addr(tex_addr), .tex_rvalid(tex_rvalid), .tex_rdata(rdata),
     .end_frame(q_valid && q_take && q_last), .ready_for_frame(m_ready),
     .pix_hold(w_hold), .pix_valid(m_valid), .pix_addr(m_addr), .pix_rgb(m_rgb), .pix_back(m_back),

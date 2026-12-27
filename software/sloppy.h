@@ -141,6 +141,14 @@ static inline uint32_t sloppy_texture(uint32_t address, uint32_t smaller) {
  * triangle's own, both ways, and the machine blends smoothly between them. */
 static inline uint32_t sloppy_light(uint32_t address, uint32_t spacing_log) { return address | spacing_log; }
 
+/* Shine: what a shiny thing reflects, drawn over it. It takes the place of the light map in
+ * sloppy_look. address has a picture of what's around, stored like a texture 1024 >> smaller texels wide. For
+ * metal the color is multiplied by it, and 128 leaves it as it is. For anything else it's added
+ * on top, so it's black where there's nothing to see. light_u and light_v say where on it the corners are. */
+static inline uint32_t sloppy_shine(uint32_t address, uint32_t smaller, int metal) { return address | smaller | 16u | (metal ? 0 : 32u); }
+/* three places across or down the picture, 0 to 1023 */
+static inline uint32_t sloppy_places(uint32_t a, uint32_t b, uint32_t c) { return a | b << 10 | c << 20; }
+
 /* Writes one triangle in the machine's format. bytes is sloppy_triangle_bytes. look
  * needs a machine with textures, and may be 0. */
 static inline void sloppy_put_look(void *to, uint32_t bytes, const sloppy_corner c[3], const sloppy_look *look) {

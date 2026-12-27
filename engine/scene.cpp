@@ -169,6 +169,42 @@ int Scene::add_image(const uint8_t* rgba, int width, int height, const uint8_t* 
   return store(texels, smaller, glows);
 }
 
+// ----------------------------------------------------------------------------- shine
+void reflected(const float direction[3], float roughness, const Surroundings& around, const Light& light, float rgb[3]) {
+  float d[3] = {direction[0], direction[1], direction[2]}, to_sun[3] = {-light.direction[0], -light.direction[1], -light.direction[2]};
+  normalize(d); normalize(to_sun);
+  auto step = [](float a, float b, float x) { x = std::min(1.f, std::max(0.f, (x - a) / (b - a))); return x * x * (3 - 2 * x); };
+  const float soft = .04f + .6f * roughness, above = step(-soft, soft, d[1]), high = std::pow(std::max(0.f, d[1]), .6f);
+  // the sun: a small bright spot in a mirror, a wide faint one in something rough
+  const float narrow = 1 / (roughness * roughness * roughness * roughness + .0005f), spot = std::min(4.f, std::max(.35f, .08f * narrow)) * std::exp((dot(d, to_sun) - 1) * narrow);
+  const float brightest = std::max({light.sun[0], light.sun[1], light.sun[2], 1e-6f});
+  for (int k = 0; k < 3; k++)
+    rgb[k] = around.ground[k] + (around.horizon[k] + (around.sky[k] - around.horizon[k]) * high - around.ground[k]) * above + spot * light.sun[k] / brightest;
+}
+
+int Scene::add_shine(float roughness, bool metal, const Surroundings& around) {
+  // A round picture: straight up is in the middle, straight down all along the rim
+  roughness = std::min(1.f, std::max(0.f, roughness));
+  const int smaller = roughness < .2f ? 2 : roughness < .45f ? 3 : 4, side = 1024 >> smaller;
+  std::vector<uint32_t> texels(size_t(side) * side);
+  for (int y = 0; y < side; y++) for (int x = 0; x < side; x++) {
+    const float a = (float(x) + .5f) / float(side) * 2 - 1, b = (float(y) + .5f) / float(side) * 2 - 1, far = std::min(1.f, a * a + b * b), k = 2 * std::sqrt(1 - far);
+    const float d[3] = {a * k, 1 - 2 * far, b * k};
+    float c[3];
+    reflected(d, roughness, around, light, c);
+    uint32_t t = 0xff000000u;
+    for (int q = 0; q < 3; q++) {
+      const float gloss = std::max(0.f, c[q] - (d[1] < 0 ? around.ground[q] : 0)) * .16f * (1 - roughness);        // the ground hardly shows
+      t |= uint32_t(std::min(255.f, (metal ? c[q] * 128 : gloss * 255) + .5f)) << (16 - 8 * q);
+    }
+    texels[size_t(y) * side + x] = t;
+  }
+  if (store(texels, smaller, false) < 0) return -1;
+  shines_.push_back({images_.back(), metal});
+  images_.pop_back();
+  return int(shines_.size()) - 1;
+}
+
 // --------------------------------------------------------------------------- drawing
 void Scene::begin(const Camera& camera) { begin(camera, start_); }
 void Scene::begin(const Camera& camera, uint32_t list) {
@@ -209,7 +245,7 @@ template <class Corner, class Inside> static int cut(Corner* shape, int n, Insid
       const float f = d[i] / (d[i] - d[e]);
       const float *from = &shape[i].x, *to = &shape[e].x;
       float* made_at = &kept[made++].x;
-      for (int j = 0; j < 8; j++) made_at[j] = from[j] + (to[j] - from[j]) * f;
+      for (size_t j = 0; j < sizeof(Corner) / sizeof(float); j++) made_at[j] = from[j] + (to[j] - from[j]) * f;
     }
   }
   std::copy(kept, kept + made, shape);
@@ -236,6 +272,9 @@ void Scene::draw(const Mesh& mesh, const Material& material, const Matrix& model
   const bool mirrored = dot(&model[0], side[0]) < 0;
   float to_light[3] = {-light.direction[0], -light.direction[1], -light.direction[2]};
   normalize(to_light);
+  const bool shines = shiny && material.shine >= 0 && !material.unlit, metal = shines && shines_[size_t(material.shine)].metal;
+  float eye[3];
+  for (int k = 0; k < 3; k++) eye[k] = -dot(&view_[k * 4], &view_[12]);
   // 128 leaves an image as it is, and everything else is a color up to 255
   const float full = material.image >= 0 ? 128 : 255;
 
@@ -252,10 +291,18 @@ void Scene::draw(const Mesh& mesh, const Material& material, const Matrix& model
     for (int k = 0; k < 3; k++) n[k] = (side[0][k] * v.normal[0] + side[1][k] * v.normal[1] + side[2][k] * v.normal[2]) * (mirrored ? -1.f : 1.f);
     normalize(n);
     const float toward = dot(n, to_light);
+    if (shines) {                               // where a ray from the eye goes from here. Both sides of a sheet send it the same way
+      float d[3];
+      for (int k = 0; k < 3; k++) d[k] = model[k] * p[0] + model[4 + k] * p[1] + model[8 + k] * p[2] + model[12 + k] - eye[k];
+      normalize(d);
+      const float in = 2 * dot(d, n), r[3] = {d[0] - in * n[0], d[1] - in * n[1], d[2] - in * n[2]};
+      const float far = std::sqrt(r[0] * r[0] + r[2] * r[2] + (r[1] + 1) * (r[1] + 1));
+      c.s = far > 1e-4f ? .5f + .5f * r[0] / far : 1; c.t = far > 1e-4f ? .5f + .5f * r[2] / far : .5f;
+    }
     for (int back = 0; back < (material.both_sides ? 2 : 1); back++) {
       const float lit = std::max(0.f, back ? -toward : toward);
       for (int k = 0; k < 3; k++) {
-        const float l = material.unlit ? 1 : light.everywhere[k] + light.sun[k] * lit;
+        const float l = material.unlit || metal ? 1 : light.everywhere[k] + light.sun[k] * lit;
         c.rgb[k] = std::min(255.f, full * v.color[k] * material.color[k] * l);
       }
       seen_[back * mesh.vertices.size() + i] = c;
@@ -372,8 +419,37 @@ void Scene::put(const Corner* shape, int n, const Image& image, const Material& 
   if (material.cutout) look.how |= SLOPPY_SEE_THROUGH;
   if (material.fine) look.how |= SLOPPY_FINE;
   if (image.glows) look.how |= SLOPPY_GLOW;
+  // Straight down is all along the rim, so a triangle that looks there could cut across the sky. What's far enough
+  // below the horizon looks the same all around, so those corners go to the side where the others are.
+  float s[MOST], t_[MOST];
+  const Shine* shine = shiny && material.shine >= 0 && !material.unlit && !(how >> 16) ? &shines_[size_t(material.shine)] : nullptr;
+  if (shine) {
+    float side_s = 0, side_t = 0;
+    auto deep = [&](int k) { return std::hypot(shape[k].s - .5f, shape[k].t - .5f); };
+    int kept = 0;
+    for (int k = 0; k < n; k++) if (deep(k) < .42f) { side_s += shape[k].s - .5f; side_t += shape[k].t - .5f; kept++; }
+    if (!kept) { side_s = shape[0].s - .5f; side_t = shape[0].t - .5f; }
+    const float l = std::hypot(side_s, side_t);
+    for (int k = 0; k < n; k++) {
+      s[k] = shape[k].s; t_[k] = shape[k].t;
+      if (deep(k) >= .42f && l > 1e-4f) { const float d = deep(k); s[k] = .5f + side_s / l * d; t_[k] = .5f + side_t / l * d; }
+    }
+  }
   for (int k = 1; k + 1 < n; k++) {
     if (count_ == most_) { dropped_++; continue; }
+    if (shine) {
+      // a version of the picture with about a texel for each pixel
+      const int q[3] = {0, k + 1, k};
+      auto area = [](float ax, float ay, float bx, float by) { return std::abs(ax * by - ay * bx); };
+      const float pixels = area(float(c[k + 1].x - c[0].x), float(c[k + 1].y - c[0].y), float(c[k].x - c[0].x), float(c[k].y - c[0].y)) / 256;
+      int size = shine->image.smaller;
+      float texels_in = area(s[k + 1] - s[0], t_[k + 1] - t_[0], s[k] - s[0], t_[k] - t_[0]) * float(1024 >> size) * float(1024 >> size);
+      while (size < 6 && texels_in > 2 * pixels) { size++; texels_in /= 4; }
+      const float wide = float(1024 >> size);
+      auto place = [&](float v) { return uint32_t(std::min((wide - 1) / wide * 1024, std::max(0.f, (v - .5f / wide) * 1024 + .5f))); };
+      look.light = sloppy_shine(shine->image.address + sloppy_level_start(uint32_t(shine->image.smaller), uint32_t(size - shine->image.smaller)), uint32_t(size), shine->metal);
+      look.light_u = sloppy_places(place(s[q[0]]), place(s[q[1]]), place(s[q[2]])); look.light_v = sloppy_places(place(t_[q[0]]), place(t_[q[1]]), place(t_[q[2]]));
+    }
     const sloppy_corner t[3] = {c[0], c[k + 1], c[k]};               // the machine wants them clockwise
     sloppy_put_look(at(list_) + 64 * size_t(count_++), 64, t, &look);
   }

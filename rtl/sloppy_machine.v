@@ -41,7 +41,7 @@ module sloppy_machine #(
   input      [71:0]  tri_rgb,
   input      [47:0]  tri_u, tri_v,   // place on the texture: texels, 4 fraction bits
   input      [48:0]  tri_tex,        // which texture, how, and how much glass hides: see texture_unit
-  input      [67:0]  tri_light,      // light map: see light_unit
+  input      [91:0]  tri_light,      // light map or shine: see texture_unit
   input              end_frame,
   output             ready_for_frame,
   // textures: see texture_unit
@@ -69,7 +69,7 @@ module sloppy_machine #(
   localparam STRIDE = PIPES == 2 ? (WIDTH + 15) / 16 * 8 : WIDTH;
   localparam BANK = STRIDE*HEIGHT, BAW = $clog2(BANK);
   localparam [31:0] LAST = BANK - 1;
-  localparam BW = 40 + 6*EW + 6*DW + EW + 41 + 72 + 99 + 4 + 12 + 68 + 49 + 192 + 48 + 72;
+  localparam BW = 40 + 6*EW + 6*DW + EW + 41 + 72 + 99 + 4 + 12 + 92 + 49 + 192 + 48 + 72;
 
   localparam MEM = 4;       // clocks a memory read takes, end to end
 
@@ -117,7 +117,7 @@ module sloppy_machine #(
   wire [95:0] tex_u, tex_v;       // times z, for perspective
   wire signed [11:0] lod;
   wire [48:0] tex;
-  wire [67:0] light;
+  wire [91:0] light;
   wire [3:0] level;
   assign {x0, x1, y0, y1, e_first, bias, dex, dey, area, recip, band, rband, level, lod, light, tex, tex_v, tex_u, z, rgb} = t;
 

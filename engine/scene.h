@@ -37,6 +37,7 @@ struct Material {
   int image = -1;                       // from add_image, or -1 for just a color
   float color[3] = {1, 1, 1};           // times the image; 1 leaves it as it is
   float opacity = 1;                    // below 1 it's glass: how much of what's behind it is hidden. No need to sort
+  int shine = -1;                       // from add_shine, or -1 for dull
   bool cutout = false;                  // nothing is drawn where the image is see-through
   bool both_sides = false;
   bool unlit = false;                   // the light doesn't change it
@@ -54,6 +55,12 @@ struct Light {
   float sun[3] = {0.75f, 0.73f, 0.68f}, everywhere[3] = {0.38f, 0.4f, 0.46f};
   float shadow = -1;                    // how dark shadows are, 0 to 1. Below 0: as dark as this light makes them
 };
+// What shiny things reflect, besides the sun. 1 is as bright as white in the sun.
+struct Surroundings {
+  float sky[3] = {0.42f, 0.56f, 0.8f}, horizon[3] = {1.05f, 1.0f, 0.95f}, ground[3] = {0.2f, 0.17f, 0.15f};
+};
+// The color seen in that direction by something that rough, 0 to 1. All add_shine does is make a picture of it.
+void reflected(const float direction[3], float roughness, const Surroundings& around, const Light& light, float rgb[3]);
 // Something flat for shadows to fall on.
 struct Ground {
   float point[3] = {0, 0, 0}, up[3] = {0, 1, 0};
@@ -76,6 +83,11 @@ class Scene {
   // Below the cutoff, alpha counts as see-through. Returns the image's number, or -1 if memory is full.
   int add_image(const uint8_t* rgba, int width, int height, const uint8_t* glow = nullptr, int cutoff = 128);
 
+  // A picture of what something reflects that is as rough as this, 0 for a mirror to 1. One will do for everything
+  // with the same roughness. It stays put in the world, y up, with the sun where light has it now. Metal reflects in its own
+  // color and does nothing else; other things have some gloss on top. Returns its number, or -1 if memory is full.
+  int add_shine(float roughness, bool metal, const Surroundings& around = Surroundings());
+
   void begin(const Camera& camera);
   void begin(const Camera& camera, uint32_t list);    // with a list of your own, to fill one while another is drawn
   // Draws first in a frame: a color, 0xrrggbb, behind everything. Without it, it's the screen's background.
@@ -88,6 +100,7 @@ class Scene {
   void shadow(const Mesh& mesh, const Material& material, const Matrix& model, const Ground& ground);
 
   Light light;
+  bool shiny = true;                                  // whether materials shine at all
   float sway = 0;                                     // how many pixels corners may move each way with sloppy_wobble: see sway_of in looks.h
   uint32_t list_address() const { return list_; }
   uint32_t count() const { return count_; }
@@ -96,7 +109,9 @@ class Scene {
 
  private:
   struct Image { uint32_t address; int smaller; bool glows; };
-  struct Corner { float x, y, z, u, v, rgb[3]; };     // seen from the camera; z is how far ahead
+  struct Shine { Image image; bool metal; };
+  // seen from the camera; z is how far ahead. s, t: the place on what's reflected, 0 to 1
+  struct Corner { float x, y, z, u, v, rgb[3], s = 0, t = 0; };
   static const int MOST = 40;                         // corners a triangle can have after all the cutting
   int cut_to_view(Corner* shape, int n) const;
   // how: SLOPPY_ bits of its own. lift: how much nearer than it is, in the machine's depth
@@ -110,6 +125,7 @@ class Scene {
   float scale_ = 1, near_ = 0.1f;
   Matrix view_;
   std::vector<Image> images_;           // the first is plain white
+  std::vector<Shine> shines_;
   std::vector<Corner> seen_;
 };
 

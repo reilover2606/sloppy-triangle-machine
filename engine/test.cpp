@@ -27,7 +27,11 @@ static double stacks(std::mt19937& rng, std::vector<uint8_t>& memory, int most, 
     Scene scene(memory.data(), 0, memory.size(), W, H, 4096);
     struct Sheet { float z, opacity, color[3]; };
     std::vector<Sheet> sheets{{F(5, 20), 1, {F(0, 1), F(0, 1), F(0, 1)}}};
-    for (int n = int(rng() % unsigned(most + 1)); n > 0; n--) sheets.push_back({F(2, 24), F(.02f, .98f), {F(0, 1), F(0, 1), F(0, 1)}});
+    for (int n = int(rng() % unsigned(most + 1)); n > 0; n--) {
+      float z;                                                   // not so close to another that the machine can't tell which is in front
+      do z = F(2, 24); while (std::any_of(sheets.begin(), sheets.end(), [&](const Sheet& s) { return std::abs(s.z - z) < .02f * z; }));
+      sheets.push_back({z, F(.02f, .98f), {F(0, 1), F(0, 1), F(0, 1)}});
+    }
     std::shuffle(sheets.begin(), sheets.end(), rng);
     scene.begin(Camera());
     for (auto& s : sheets) {
@@ -134,6 +138,52 @@ static bool shadows(std::mt19937& rng, std::vector<uint8_t>& memory, int wobble,
   return true;
 }
 
+// A ball of metal, seen from all around, next to what rays from the eye see in it. How far off it is on average, and how much
+// of it is badly wrong, in percent.
+static void ball(std::mt19937& rng, std::vector<uint8_t>& memory, float roughness, double& average, double& bad) {
+  auto F = [&](float a, float b) { return a + (b - a) * float(rng() % 100001) / 100000; };
+  const int W = 200, H = 152;
+  Mesh mesh;
+  const int N = 32;
+  for (int j = 0; j <= N; j++) for (int i = 0; i <= 2 * N; i++) {
+    Vertex v; const float a = float(i) / float(N) * 3.14159265f, b = float(j) / float(N) * 3.14159265f;
+    v.normal[0] = std::sin(b) * std::sin(a); v.normal[1] = std::cos(b); v.normal[2] = std::sin(b) * std::cos(a); std::copy(v.normal, v.normal + 3, v.position);
+    mesh.vertices.push_back(v);
+    const uint32_t at = uint32_t(j * (2 * N + 1) + i);
+    if (i < 2 * N && j < N) for (uint32_t k : {at, at + 2 * N + 1, at + 2 * N + 2, at, at + 2 * N + 2, at + 1}) mesh.indices.push_back(k);
+  }
+  double off = 0; int counted = 0, wrong = 0;
+  for (int round = 0; round < 30; round++) {
+    Scene scene(memory.data(), 0, memory.size(), W, H, 8192);
+    for (float& v : scene.light.direction) v = F(-1, 1);
+    Material metal; metal.shine = scene.add_shine(roughness, true); metal.color[1] = .5f;
+    float eye[3] = {F(-1, 1), F(-1, 1), F(-1, 1)}; const float middle[3] = {0, 0, 0};
+    normalize(eye); for (float& v : eye) v *= 3.2f;
+    const Camera camera = look_at(eye, middle, .7f, .1f);
+    scene.begin(camera); scene.draw(mesh, metal, identity());
+    Golden g(W, H, 2); g.memory = memory.data();
+    Config config; config.textures = 1;
+    for (uint32_t t = 0; t < scene.count(); t++) g.draw(triangle_at(&memory[t * 64]), config);
+    const auto picture = g.finish();
+    const float pixel = std::tan(camera.field_of_view / 2) / (H / 2);
+    for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+      const float in[3] = {(x + .5f - W / 2) * pixel, -(y + .5f - H / 2) * pixel, -1}; float d[3];
+      for (int k = 0; k < 3; k++) d[k] = camera.view[k * 4] * in[0] + camera.view[k * 4 + 1] * in[1] + camera.view[k * 4 + 2] * in[2];
+      normalize(d);
+      const float b = dot(eye, d), under = b * b - dot(eye, eye) + 1;
+      if (under < .06f) continue;                                // the very rim, where everything is squeezed together
+      float n[3], r[3], want[3];
+      for (int k = 0; k < 3; k++) n[k] = eye[k] + d[k] * (-b - std::sqrt(under));
+      for (int k = 0; k < 3; k++) r[k] = d[k] - 2 * dot(d, n) * n[k];
+      reflected(r, roughness, Surroundings(), scene.light, want);
+      const Pixel& p = picture[y * W + x];
+      const double e = std::abs(p.r - std::min(255.f, 255 * std::min(255.f / 128, want[0]))) + std::abs(p.g - std::min(255.f, 127.5f * std::min(255.f / 128, want[1])));
+      off += e / 2; counted++; wrong += e > 80;
+    }
+  }
+  average = off / counted; bad = 100. * wrong / counted;
+}
+
 int main() {
   std::mt19937 rng(7);
   auto F = [&](float a, float b) { return a + (b - a) * float(rng() % 100001) / 100000; };
@@ -209,6 +259,12 @@ int main() {
   int in_shadow = 0;
   if (!shadows(rng, memory, 0, in_shadow) || !shadows(rng, memory, 15, in_shadow)) return 1;
   printf("shadows: 550 as rays say, none twice as dark, %d shadowed pixels\n", in_shadow);
+  for (float roughness : {.08f, .3f, .5f, .8f}) {
+    double average, bad;
+    ball(rng, memory, roughness, average, bad);
+    printf("a metal ball with roughness %.2f: %.1f of 255 off on average, %.1f%% of it by more than 40\n", roughness, average, bad);
+    if (average > 6 || bad > 4) { printf("FAILED: it doesn't look like what rays see\n"); return 1; }
+  }
   // With soft edges on, the seams of the wall's own triangles need layers too: so only one pane is sure to be right.
   for (bool soft : {false, true}) {
     const int sure = soft ? 1 : 2;

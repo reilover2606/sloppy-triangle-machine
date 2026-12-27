@@ -19,6 +19,7 @@ struct Viewer {
   float turn = 35, tilt = 15, zoom = 1, spin = 0, crease = 35, at = 0;      // spin: degrees a frame
   sloppy::Model model;
   float middle[3], distance = 1;
+  bool shiny = true;
   bool on_ground = false;               // stands on something, and has a shadow
   sloppy::Ground ground;
   sloppy::Mesh floor;
@@ -27,7 +28,7 @@ struct Viewer {
   static void usage(const char* program) {
     printf("usage: %s MODEL.glb OUTDIR [plain|outlines|pen|comic|chalk|blueprint] [frames N] [spin DEGREES] [turn DEGREES] [tilt DEGREES]\n"
            "       [zoom N] [animation N] [at SECONDS] [crease DEGREES] [budget PIXELS] [wobble N] [flatten N] [grain N] [fade N]\n"
-           "       [ink RRGGBB] [paper RRGGBB] [backdrop RRGGBB] [ground RRGGBB] [mhz N]\n"
+           "       [ink RRGGBB] [paper RRGGBB] [backdrop RRGGBB] [ground RRGGBB] [shine 0|1] [mhz N]\n"
            "Pictures go to OUTDIR as view_000.ppm and so on, 30 a second. spin turns the model that far each frame.\n"
            "ground: a square of that color to stand on, with a shadow.\n", program);
     exit(2);
@@ -48,6 +49,7 @@ struct Viewer {
       else if (a == "budget") { look.budget = std::min(7.9f, std::max(0.f, n)); look.coarse_colors = n > 0; }
       else if (a == "wobble") look.wobble = upto(15); else if (a == "flatten") look.flatten = upto(3); else if (a == "grain") look.grain = upto(7); else if (a == "fade") look.fade = upto(7);
       else if (a == "ink") { look.ink = true; look.ink_color = color; } else if (a == "paper") look.paper_color = color; else if (a == "backdrop") look.backdrop = color;
+      else if (a == "shine") shiny = n != 0;
       else if (a == "ground") { on_ground = true; for (int k = 0; k < 3; k++) floor_color.color[k] = float(color >> (16 - 8 * k) & 255) / 255; }
       else if (a == "mhz") mhz = std::max(50, int(n)); else usage(argv[0]);
     }
@@ -79,6 +81,7 @@ struct Viewer {
     if (frame) model.pose(animation, seconds(frame));
     scene.begin(sloppy::look_at(eye, middle, .8f, distance * .05f));
     scene.backdrop(look.backdrop);
+    scene.shiny = shiny;
     if (on_ground) {
       scene.sway = sloppy::sway_of(look);
       scene.draw(floor, floor_color, sloppy::identity());

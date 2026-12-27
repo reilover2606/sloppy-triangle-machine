@@ -9,7 +9,7 @@
 
 // x, y in 1/16 pixel; u, v in 1/16 texel. texture: 0 for the frame's, or as in texture_unit.
 struct Tri { int x[3], y[3], z[3]; uint8_t c[3][3]; int u[3] = {}, v[3] = {}; uint32_t texture = 0; bool perspective = false, holes = false, fine = false, glow = false; bool shadow = false; int opacity = 0, surface = 0;      // opacity: of glass, in 1/256, or 0 for solid; shadow: glass that a pixel has only once; surface: a number from 0 to 15, for outlines
-             uint32_t light = 0; int lu = 0, lv = 0; };      // light: 0 for none, or as in light_unit
+             uint32_t light = 0; int lu = 0, lv = 0; };      // light: 0 for none, or as in texture_unit; with shine (bit 4) lu and lv have 10 bits for each corner
 struct Config {
   int budget = 0; bool lod = false, coarse = false, soft = false, coarse_light = false; int shade_clocks = 1, textures = 0;
   bool smooth = false; int flatten = 0, bands = 0;       // blend textures; how many sizes smaller; lowest bits of light to drop
@@ -159,10 +159,12 @@ class Golden {
       int light[3] = {128, 128, 128};
       if (t.light) {
         auto place = [&](int c, int off) { return int32_t(uint32_t((c << 4 >> (t.light & 15)) + off) << 11) >> 11; };      // 21 bits
+        auto shine = [&](int c) { return int((int64_t(c & 1023) * wa + int64_t(c >> 10 & 1023) * wb + int64_t(c >> 20 & 1023) * wc) >> 8) >> (t.light & 15); };
+        const bool own = t.light & 16;
         const bool chosen = lamp.light >= 0;
-        between(lamp, chosen, t.light & ~63u, 0, place(u, t.lu), place(v, t.lv), light);
+        between(lamp, chosen, t.light & ~63u, 0, own ? shine(t.lu) : place(u, t.lu), own ? shine(t.lv) : place(v, t.lv), light);
         if (!chosen) { lamp.light = 0; n.lights++; }
-        if (cfg.bands) {                          // the brightest of the three moves to the middle of its step, the others along with it
+        if (cfg.bands && !(t.light & 32)) {                          // the brightest of the three moves to the middle of its step, the others along with it
           const int top = std::max({light[0], light[1], light[2]}), by = (top >> cfg.bands << cfg.bands | 1 << (cfg.bands - 1)) - top;
           for (int& l : light) l = std::min(255, std::max(0, l + by));
         }
@@ -207,7 +209,7 @@ class Golden {
       if (kept >> 24 & 1) continue;
       Layer it{z, cov, {uint8_t(kept), uint8_t(kept >> 8), uint8_t(kept >> 16)}, uint8_t(t.surface)};
       it.glass = t.opacity != 0; it.shadow = it.glass && t.shadow;
-      if (t.light && !(kept >> 25)) for (int i = 0; i < 3; i++) it.c[i] = uint8_t(std::min(255, it.c[i] * light[i] >> 7));
+      if (t.light && !(kept >> 25)) for (int i = 0; i < 3; i++) it.c[i] = uint8_t(std::min(255, t.light & 32 ? it.c[i] + light[i] : it.c[i] * light[i] >> 7));
       if (cov >= 255 && !it.glass) { s = it; n.solid++; continue; }
       n.layers++;
       auto& l = layers[y * W + x];

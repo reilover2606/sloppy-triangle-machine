@@ -21,7 +21,7 @@
 namespace sloppy {
 
 struct Model::Inside {
-  struct Part { Mesh rest, now; Material material; std::vector<std::array<uint32_t, 4>> joints; std::vector<std::array<float, 4>> weights; };
+  struct Part { size_t of; Mesh rest, now; Material material; std::vector<std::array<uint32_t, 4>> joints; std::vector<std::array<float, 4>> weights; };
   struct Placed { size_t node, part; const cgltf_skin* skin; };
   struct Local { float move[3], turn[4], size[3]; bool fixed; Matrix matrix; };
   cgltf_data* file = nullptr;
@@ -167,6 +167,37 @@ std::string Model::load(const std::string& name, Scene& scene, float crease) {
     return o;
   };
 
+  // How metal and how rough, from 0 to 1. It can differ all over an image, but a triangle is all one or the other here.
+  std::map<const cgltf_image*, std::tuple<int, int, std::vector<uint8_t>>> kinds;
+  std::map<std::pair<int, bool>, int> shines;
+  auto kind_of = [&](const cgltf_material* m, const Mesh& mesh, size_t t) {
+    if (!m || !m->has_pbr_metallic_roughness || m->unlit) return std::make_pair(1.f, 0.f);
+    const cgltf_pbr_metallic_roughness& p = m->pbr_metallic_roughness;
+    float metal = p.metallic_factor, rough = p.roughness_factor;
+    const cgltf_image* image = p.metallic_roughness_texture.texture ? p.metallic_roughness_texture.texture->image : nullptr;
+    if (image) {
+      if (!kinds.count(image)) {
+        int w = 0, h = 0;
+        uint8_t* q = pixels(image, w, h);
+        kinds[image] = std::make_tuple(w, h, q ? std::vector<uint8_t>(q, q + size_t(w) * h * 4) : std::vector<uint8_t>());
+        stbi_image_free(q);
+      }
+      const auto& [w, h, q] = kinds[image];
+      if (!q.empty()) {
+        float sum_m = 0, sum_r = 0; int seen = 0;
+        const Vertex *a = &mesh.vertices[mesh.indices[t * 3]], *b = &mesh.vertices[mesh.indices[t * 3 + 1]], *c = &mesh.vertices[mesh.indices[t * 3 + 2]];
+        for (int i = 0; i < 12; i++) for (int j = 0; i + j < 12; j++) {      // spread out over it, for a fine grille or rust
+          const float pb = (float(i) + 1.f / 3) / 12, pc = (float(j) + 1.f / 3) / 12, pa = 1 - pb - pc;
+          const float u = pa * a->uv[0] + pb * b->uv[0] + pc * c->uv[0], v = pa * a->uv[1] + pb * b->uv[1] + pc * c->uv[1];
+          const int x = std::min(w - 1, int((u - std::floor(u)) * float(w))), y = std::min(h - 1, int((v - std::floor(v)) * float(h)));
+          const uint8_t* at = &q[(size_t(y) * size_t(w) + size_t(x)) * 4];
+          sum_r += at[1]; sum_m += at[2]; seen++;
+        }
+        metal *= sum_m / float(255 * seen); rough *= sum_r / float(255 * seen);
+      }
+    }
+    return std::make_pair(rough, metal);
+  };
   std::map<const cgltf_mesh*, std::pair<size_t, size_t>> parts_of;
   for (size_t i = 0; i < f->meshes_count; i++) {
     const size_t first = in.parts.size();
@@ -236,8 +267,40 @@ std::string Model::load(const std::string& name, Scene& scene, float crease) {
         part.rest = flat; part.joints = joints; part.weights = weights;
       }
       number_surfaces(part.rest, crease);
-      part.now = part.rest;
-      in.parts.push_back(std::move(part));
+      // a part for each kind of shine. of stays the same, so that outlines don't go in between
+      std::map<std::pair<int, bool>, std::vector<size_t>> split;
+      std::vector<std::pair<float, float>> kind(part.rest.indices.size() / 3);
+      // what's a bit of both, such as a grille with holes, is all decided together, or it would look patchy
+      float both = 0; int many = 0;
+      auto mixed = [](float metal) { return metal > .2f && metal < .8f; };
+      for (size_t t = 0; t < kind.size(); t++) { kind[t] = kind_of(p.material, part.rest, t); if (mixed(kind[t].second)) { both += kind[t].second; many++; } }
+      for (size_t t = 0; t < kind.size(); t++) {
+        const float rough = kind[t].first, metal = mixed(kind[t].second) ? both / float(many) : kind[t].second;
+        split[{rough < .2f ? 0 : rough < .4f ? 1 : rough < .65f ? 2 : 3, metal > .5f}].push_back(t);
+      }
+      const size_t of = in.parts.size();
+      for (auto& s : split) {
+        Inside::Part piece;
+        piece.of = of; piece.material = part.material;
+        if (s.first.first < 3 || s.first.second) {
+          if (!shines.count(s.first)) { static const float rough[4] = {.08f, .3f, .5f, .8f}; shines[s.first] = scene.add_shine(rough[s.first.first], s.first.second); }
+          piece.material.shine = shines[s.first];
+        }
+        std::vector<uint32_t> moved(part.rest.vertices.size(), ~0u);
+        for (size_t t : s.second) {
+          for (size_t k = t * 3; k < t * 3 + 3; k++) {
+            const uint32_t old = part.rest.indices[k];
+            if (moved[old] == ~0u) {
+              moved[old] = uint32_t(piece.rest.vertices.size()); piece.rest.vertices.push_back(part.rest.vertices[old]);
+              if (!part.joints.empty()) { piece.joints.push_back(part.joints[old]); piece.weights.push_back(part.weights[old]); }
+            }
+            piece.rest.indices.push_back(moved[old]);
+          }
+          piece.rest.surfaces.push_back(part.rest.surfaces[t]);
+        }
+        piece.now = piece.rest;
+        in.parts.push_back(std::move(piece));
+      }
     }
     parts_of[&f->meshes[i]] = {first, in.parts.size()};
   }
@@ -323,7 +386,7 @@ void Model::draw(Scene& scene, const Matrix& model, int shift) const {
   for (auto& p : in_->placed) {
     const Inside::Part& part = in_->parts[p.part];
     const bool skinned = p.skin && !part.joints.empty();
-    scene.draw(part.now, part.material, skinned ? model : model * in_->world[p.node], shift + int(p.part * 4 + p.node));
+    scene.draw(part.now, part.material, skinned ? model : model * in_->world[p.node], shift + int(part.of * 4 + p.node));
   }
 }
 

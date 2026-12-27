@@ -46,7 +46,7 @@ module pixel_pipe #(
   input  [3:0]           level,         // without perspective
   input  signed [11:0]   lod,           // with: see triangle_setup
   input  [48:0]          tex,           // which texture, how, and how much glass hides: see texture_unit
-  input  [67:0]          light,         // light map: see light_unit
+  input  [91:0]          light,         // light map or shine: see light_unit, and bytes 52 to 63 in texture_unit
   // textures: see texture_unit. Only used if TEXTURE is 1.
   input  [31:0]          tex_base,
   input  [1:0]           tex_count_log,
@@ -410,7 +410,8 @@ module pixel_pipe #(
   wire [2:0]      n_shrink;
   wire [3:0]      n_slot;
   wire [2:0]      q_tile;
-  wire            q_any;                     // there is a light map
+  wire            q_any, q_add;              // there is a light map, and it's added
+  wire [35:0]     shine18, n_shine;          // places on what's reflected
   wire            q_valid, q_quiet, q_pop;
   wire            q_opaque, q_fresh, q_hole, q_glow;
   wire [23:0]     q_light;
@@ -422,10 +423,10 @@ module pixel_pipe #(
   wire [K*50-1:0] q_layers;
   // up to 20 more pixels can arrive after hold goes high, and textured ones wait
   // here for 16 clocks
-  sync_fifo #(.DW(4+10+24+PW), .LOG(6), .ROOM(21)) queue (
+  sync_fifo #(.DW(36+4+10+24+PW), .LOG(6), .ROOM(21)) queue (
     .clk(clk), .reset(reset), .push(visible18), .pop(n_take),
-    .din({slot18, new18, alone18, l_alone18, l_block18, shrink18, rgb18, data18}),
-    .head({n_slot, n_new, n_alone, n_l_alone, n_l_block, n_shrink, n_rgb, n_data}),
+    .din({shine18, slot18, new18, alone18, l_alone18, l_block18, shrink18, rgb18, data18}),
+    .head({n_shine, n_slot, n_new, n_alone, n_l_alone, n_l_block, n_shrink, n_rgb, n_data}),
     .empty(n_empty), .quiet(n_quiet), .nearly_full(hold));
 
   // The place on the texture has a queue of its own, in step with that one. It comes
@@ -439,6 +440,16 @@ module pixel_pipe #(
       tri_field #(.DW(192)) f_uv  (.clk(clk), .we(tri_we), .waddr(tri_slot), .d({v_tex, u}),       .raddr(who[12][3:0]), .now(), .q(uv13));
       tri_field #(.DW(5))   f_how (.clk(clk), .we(tri_we), .waddr(tri_slot), .d({tex[32], level}), .raddr(who[16][3:0]), .now(), .q(how17));
       tri_field #(.DW(12))  f_lod (.clk(clk), .we(tri_we), .waddr(tri_slot), .d(lod),              .raddr(who[19][3:0]), .now(), .q(lod20));
+      // where it is on what's reflected: straight from the corners, as nobody will see the difference
+      wire [59:0] shine13;
+      wire [7:0]  finer_s, finer_t;
+      wire [17:0] s16, t16;
+      tri_field #(.DW(60)) f_shine (.clk(clk), .we(tri_we), .waddr(tri_slot), .d(light[91:32]),    .raddr(who[12][3:0]), .now(), .q(shine13));
+      mix3 #(.N(10)) mix_s (.clk(clk), .a(shine13[9:0]), .b(shine13[19:10]), .c(shine13[29:20]),
+                            .wa(wa12), .wb(wb12), .wc(wc12), .value({s16, finer_s}));
+      mix3 #(.N(10)) mix_t (.clk(clk), .a(shine13[39:30]), .b(shine13[49:40]), .c(shine13[59:50]),
+                            .wa(wa12), .wb(wb12), .wc(wc12), .value({t16, finer_t}));
+      delay #(.DW(36), .N(2)) hold_shine (.clk(clk), .d({t16, s16}), .q(shine18));
       wire [31:0] u_low16, u_high16, v_low16, v_high16;
       mix3 #(.N(16)) mix_ul (.clk(clk), .a(uv13[15:0]), .b(uv13[47:32]), .c(uv13[79:64]),
                              .wa(wa12), .wb(wb12), .wc(wc12), .value(u_low16));
@@ -482,6 +493,7 @@ module pixel_pipe #(
       assign n_level = shrunk > n_look[37:34] ? n_look[37:34] : shrunk;
     end else begin : g_no_uv
       assign n_uv = 36'd0;
+      assign shine18 = 36'd0;
       assign n_level = 4'd0;
       assign uv_empty = 1'b0;
     end
@@ -496,7 +508,7 @@ module pixel_pipe #(
       reg  [105:0] look;
       always @(posedge clk) begin
         look_we <= tri_we; look_slot <= tri_slot;
-        look <= {light, 4'd8 - tex[3:0], tex[35], tex[33], tex[3:0],
+        look <= {light[79:62], light[49:0], 4'd8 - tex[3:0], tex[35], tex[33], tex[3:0],
                  tex[31:0] == 0 ? {tex_count_log, tex_base[31:6]} : {2'd0, tex[31:6]}};
       end
       tri_field #(.DW(106)) f_look (.clk(clk), .we(look_we), .waddr(look_slot), .d(look), .raddr(n_slot), .now(n_look), .q());
@@ -525,12 +537,13 @@ module pixel_pipe #(
   reg  [3:0]    m_l_block;
   reg  [23:0]   m_rgb;
   reg  [31:0]   m_uv;
+  reg  [35:0]   m_shine;
   reg  [3:0]    m_level;
   reg  [PW-1:0] m_data;
   assign        n_take = !n_empty && !uv_empty && (!m_valid || m_ready);
   always @(posedge clk) begin
     if (!m_valid || m_ready) begin
-      m_fresh <= n_fresh; m_rgb <= n_rgb; m_uv <= n_uv[31:0]; m_data <= n_data;
+      m_fresh <= n_fresh; m_rgb <= n_rgb; m_uv <= n_uv[31:0]; m_shine <= n_shine; m_data <= n_data;
       m_level <= n_level; m_l_fresh <= n_l_fresh; m_l_block <= n_l_block; m_look <= n_look;
     end
     if (reset) m_valid <= 1'b0; else if (!m_valid || m_ready) m_valid <= !n_empty && !uv_empty;
@@ -545,7 +558,7 @@ module pixel_pipe #(
       light_unit lights (
         .clk(clk), .reset(reset), .in_light(m_look[105:38]),
         .in_valid(m_valid && x_ready), .in_ready(l_ready), .in_fresh(m_l_fresh), .in_block(m_l_block),
-        .in_u(m_uv[15:0]), .in_v(m_uv[31:16]), .out_valid(l_valid), .out_ready(q_pop), .out_light(q_light), .ev_miss(l_miss),
+        .in_u(m_uv[15:0]), .in_v(m_uv[31:16]), .in_shine(m_shine), .out_valid(l_valid), .out_ready(q_pop), .out_light(q_light), .ev_miss(l_miss),
         .ask_valid(l_ask), .ask_ready(l_ask_ready), .ask_addr(l_addr), .rvalid(l_rvalid), .rdata(tex_rdata));
       ask_share share (
         .clk(clk), .reset(reset), .a_ask(l_ask), .b_ask(x_ask), .a_ready(l_ask_ready), .b_ready(x_ask_ready),
@@ -554,14 +567,14 @@ module pixel_pipe #(
       reg [1:0] misses;
       always @(posedge clk) misses <= {1'b0, x_miss} + {1'b0, l_miss};
       assign ev_miss = misses;
-      texture_unit #(.PW(PW+1)) texture (
+      texture_unit #(.PW(PW+2)) texture (
         .clk(clk), .reset(reset), .in_start(m_look[25:0]), .in_count_log(m_look[27:26]), .in_smaller(m_look[31:28]),
         .in_see_through(m_look[32]), .in_glows(m_look[33]),
         .in_level(m_level), .smooth(smooth), .in_block(m_data[PW-5 -: 4]),
         .in_valid(m_valid && l_ready), .in_ready(x_ready), .in_fresh(m_fresh), .in_u(m_uv[15:0]), .in_v(m_uv[31:16]),
-        .in_rgb(m_rgb), .in_data({m_look[69:38] != 0, m_data}),
+        .in_rgb(m_rgb), .in_data({m_look[43], m_look[69:38] != 0, m_data}),
         .out_valid(x_valid), .out_ready(q_pop), .out_fresh(q_fresh), .out_hole(q_hole), .out_glow(q_glow), .out_rgb(q_rgb),
-        .out_data({q_any, q_tile, q_opaque, q_block, q_addr, q_z, q_solid_z, q_cov, q_layers}),
+        .out_data({q_add, q_any, q_tile, q_opaque, q_block, q_addr, q_z, q_solid_z, q_cov, q_layers}),
         .quiet(q_quiet), .ev_miss(x_miss),
         .ask_valid(x_ask), .ask_ready(x_ask_ready), .ask_addr(x_addr),
         .rvalid(x_rvalid), .rdata(tex_rdata));
@@ -574,6 +587,7 @@ module pixel_pipe #(
       assign q_glow  = 1'b0;
       assign q_light = 24'd0;
       assign q_any   = 1'b0;
+      assign q_add   = 1'b0;
       assign {q_tile, q_opaque, q_block, q_addr, q_z, q_solid_z, q_cov, q_layers} = m_data;
       assign q_quiet = 1'b1;
       assign ev_miss = 2'd0;
@@ -591,7 +605,7 @@ module pixel_pipe #(
   wire        fresh = q_valid && q_fresh;
   assign      q_pop = q_valid && (reuse || !slow);
 
-  reg            s_valid, s_opaque, s_hole, s_glow, s_any;
+  reg            s_valid, s_opaque, s_hole, s_glow, s_any, s_add;
   reg [2:0]      s_tile;
   assign         leave = s_valid;
   assign         leave_tile = s_tile;
@@ -606,7 +620,7 @@ module pixel_pipe #(
   reg [K*50-1:0] s_layers;
   always @(posedge clk) begin
     s_valid <= !reset && q_pop;
-    s_opaque <= q_opaque; s_tile <= q_tile; s_any <= q_any; s_addr <= q_addr; s_z <= q_z; s_solid_z <= q_solid_z; s_cov <= q_cov;
+    s_opaque <= q_opaque; s_tile <= q_tile; s_any <= q_any; s_add <= q_add; s_addr <= q_addr; s_z <= q_z; s_solid_z <= q_solid_z; s_cov <= q_cov;
     {s_glow, s_hole, s_rgb} <= reuse && !(smooth && TEXTURE != 0) ? kept[q_block] : {q_glow, q_hole, q_rgb}; s_layers <= q_layers; s_light <= q_light;
     s_surface <= in_surface[q_tile];
     ev_color <= q_pop && fresh;
@@ -617,7 +631,7 @@ module pixel_pipe #(
   end
 
   // --------------------------------------------------------------------- light
-  // The color times the light, kept within 255. With bands, the brightest of the light's
+  // The color times the light, or with gloss the color plus the light, kept within 255. With bands, the brightest of the light's
   // three colors is first moved to the middle of its step, and the others along with it.
   localparam LW = 1+AW+16+16+10+K*50;         // what goes along
   wire            t_valid4, t_opaque4;
@@ -630,7 +644,7 @@ module pixel_pipe #(
   generate
     if (TEXTURE != 0) begin : g_light
       reg  [5:1]  on;
-      reg         glowA, glowB;
+      reg         glowA, glowB, addA, addB, add1;
       reg  [23:0] rgbA, rgbB, lightA, lightB, rgb1, light1, rgb3;
       reg  [7:0]  topA;
       reg  signed [8:0] byB;
@@ -646,13 +660,14 @@ module pixel_pipe #(
       always @(posedge clk) begin
         on <= reset ? 5'd0 : {on[4:1], s_valid && !s_hole};
         topA <= higher(higher(s_light[7:0], s_light[15:8]), s_light[23:16]);
-        rgbA <= s_rgb; lightA <= s_light; glowA <= s_glow || !s_any;
-        byB <= bands == 3'd0 ? 9'sd0 : $signed({1'b0, middle}) - $signed({1'b0, topA});
-        rgbB <= rgbA; lightB <= lightA; glowB <= glowA;
-        for (j = 0; j < 3; j = j + 1) light1[j*8 +: 8] <= glowB ? 8'd128 : move(lightB[j*8 +: 8], byB);
+        rgbA <= s_rgb; lightA <= s_light; glowA <= s_glow || !s_any; addA <= s_add && s_any;
+        byB <= bands == 3'd0 || addA ? 9'sd0 : $signed({1'b0, middle}) - $signed({1'b0, topA});
+        rgbB <= rgbA; lightB <= lightA; glowB <= glowA; addB <= addA; add1 <= addB;
+        for (j = 0; j < 3; j = j + 1) light1[j*8 +: 8] <= glowB ? {!addB, 7'd0} : move(lightB[j*8 +: 8], byB);
         rgb1 <= rgbB;
         for (j = 0; j < 3; j = j + 1) begin
-          lit2[j*16 +: 16] <= {8'd0, rgb1[j*8 +: 8]} * {8'd0, light1[j*8 +: 8]};
+          lit2[j*16 +: 16] <= add1 ? {{1'b0, rgb1[j*8 +: 8]} + {1'b0, light1[j*8 +: 8]}, 7'd0}
+                                   : {8'd0, rgb1[j*8 +: 8]} * {8'd0, light1[j*8 +: 8]};
           rgb3[j*8 +: 8]   <= lit2[j*16+15] ? 8'd255 : lit2[j*16+7 +: 8];
         end
       end

@@ -9,6 +9,10 @@
 //               |             ^
 //               four lookups, through a small cache
 //
+// It also does shine: a picture of what's around, which shiny things reflect. That is stored the same way, but
+// every pixel has a place on it of its own, instead of one that comes from the texture's. The
+// "spacing" is then how many times smaller than 1024x1024 the picture is.
+//
 // The cache looks ahead as texture_unit's does: something new is put in place only when
 // the lookup that asked for it gets to the front.
 module light_unit #(parameter LINES_LOG = 6) (        // blocks in the cache: 64 is 4 KB
@@ -19,6 +23,7 @@ module light_unit #(parameter LINES_LOG = 6) (        // blocks in the cache: 64
   input              in_fresh,       // first of its block
   input      [3:0]   in_block,
   input      [15:0]  in_u, in_v,     // texels, 4 fraction bits
+  input      [35:0]  in_shine,       // {down, across} the picture, 10 bits each and 8 fraction bits
   output             out_valid,
   input              out_ready,
   output     [23:0]  out_light,
@@ -30,7 +35,8 @@ module light_unit #(parameter LINES_LOG = 6) (        // blocks in the cache: 64
   input              rvalid,
   input      [127:0] rdata
 );
-  // the light map's address, spacing (its low bits), and where u and v are 0
+  // the light map's address, whether it's shine (bit 4), spacing (the low bits), and where u and v are 0
+  wire         shine = in_light[4];
   wire [25:0]  c_start;
   reg  [25:0]  start1;
   wire         p_valid, p_miss, p_hold, c_empty, hold_l, hold_q;
@@ -42,8 +48,8 @@ module light_unit #(parameter LINES_LOG = 6) (        // blocks in the cache: 64
   wire         look = !c_empty && !hold_l && !hold_miss && !clearing;
   cell_pick pick (
     .clk(clk), .reset(reset),
-    .in_on(in_light[31:0] != 0), .in_tag(in_light[31:6]), .in_off_u({3'd0, in_light[49:32]}), .in_off_v({3'd0, in_light[67:50]}),
-    .in_valid(in_valid), .in_ready(in_ready), .in_fresh(in_fresh), .in_block(in_block), .in_level(in_light[3:0]), .in_u(in_u), .in_v(in_v),
+    .in_on(in_light[31:0] != 0), .in_tag(in_light[31:6]), .in_off_u(shine ? 21'd0 : {3'd0, in_light[49:32]}), .in_off_v(shine ? 21'd0 : {3'd0, in_light[67:50]}),
+    .in_valid(in_valid), .in_ready(in_ready), .in_fresh(in_fresh), .in_block(in_block), .in_level(in_light[3:0]), .in_u(shine ? {2'd0, in_shine[17:0]} : {in_u, 4'd0}), .in_v(shine ? {2'd0, in_shine[35:18]} : {in_v, 4'd0}),
     .out_valid(p_valid), .out_miss(p_miss), .out_place(p_place), .out_fu(p_fu), .out_fv(p_fv), .out_hold(p_hold),
     .want_empty(c_empty), .want({unused_level, c_cell}), .want_tag(c_start), .want_pop(look && corner == 2'd3));
 
