@@ -139,7 +139,7 @@ every pixel
   dp3 r0.w, r0, (.3 .5 .2)
   mad.half r1.w, r1.w, .75, .55       ; how light it should look
   mad r1.w, r0.w, .45, r1.w
-  frc r4.xy, pos                      ; or it would get past 32
+  frc r4.xyz, pos                     ; or it would get past 32
   dp3 r2.x, r4, (8 8 0)               ; stripes one way, 5 or 6 pixels apart
   dp3 r2.y, r4, (8 -8 0)              ; and the other
   frc r2.xy, r2

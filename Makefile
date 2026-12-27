@@ -179,7 +179,16 @@ build/glb/bench: $(RTL) $(SYSTEM) sim/glb.cpp $(ENGINE) build/glb/scene.o build/
 	cp build/glb-circuit/bench $@
 build/glb/test-recipes: sim/recipe.cpp sim/recipe.h sim/as_recipes.h sim/golden.h sim/settings.h engine/recipe.h engine/recipes.h software/sloppy.h
 	mkdir -p build/glb && $(CXX) $(ENGINE_FLAGS) $< -o $@
-.PHONY: view glb test-engine test-recipes
+# the circuit for recipes by itself, with 1 << COOKS_LOG cooks
+COOKS_LOG ?= 3
+KITCHEN := build/kitchen-$(COOKS_LOG)
+$(KITCHEN)/bench: $(RTL) sim/kitchen.cpp sim/kitchen_top.v sim/memory.h sim/as_recipes.h sim/recipe.h sim/golden.h $(ENGINE) build/glb/scene.o build/glb/glb.o
+	mkdir -p $(KITCHEN)
+	verilator --cc --exe --build -j 0 -O3 --x-assign unique --x-initial unique $(LINT) --top-module kitchen_top -GCOOKS_LOG=$(COOKS_LOG) $(KITCHEN_SIZES) \
+	  -CFLAGS "-O2 -std=c++17 -I$(CURDIR)/build/glb" --Mdir $(KITCHEN) -o bench $(RTL) sim/kitchen_top.v $(CURDIR)/sim/kitchen.cpp $(CURDIR)/build/glb/scene.o $(CURDIR)/build/glb/glb.o
+test-kitchen: $(KITCHEN)/bench
+	$< random 100 $(SEED)
+.PHONY: view glb test-engine test-recipes test-kitchen
 view: build/glb/preview $(MODEL)
 	mkdir -p build/pictures-view
 	$< $(MODEL) build/pictures-view $(LOOK) $(RUN)

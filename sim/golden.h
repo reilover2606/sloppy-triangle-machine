@@ -101,6 +101,9 @@ class Golden {
  public:
   struct Layer { int z, cov; uint16_t c[3]; uint8_t surface = 0; bool line = false, glass = false, shadow = false; uint8_t sun = 0; };
   int W, H; size_t K; Counts n; const Textures* art;
+  // what recipes were asked for, and what came out: {there's nothing, the sun's share of the light, blue, green, red}. For sim/kitchen.cpp
+  struct Job { int x, y, z, u, v, wa, wb, pa, pb, smaller, block_size, size, block, tile; bool wide, glow; uint64_t want; };
+  std::vector<Job>* jobs = nullptr;
   const uint8_t* memory = nullptr;          // where triangles with their own texture find it
   Golden(int w, int h, size_t k, const Textures* a = nullptr) : W(w), H(h), K(k), art(a), solid(w * h), layers(w * h) {}
 
@@ -217,17 +220,20 @@ class Golden {
         for (int i = 0; i < 16; i++) { int64_t sum = 0; for (int q = 0; q < 3; q++) sum += recipe->in[q][i] * part[q]; in.in[i / 4].v[i % 4] = int(sum * 513 >> 22); }
         Registers alone_here, &mine = rate ? kept_by[size_t(&tile - &shared[0]) * 16 + size_t(block(rate))] : alone_here;
         if (!mine.done) {
-          in.halvings = smaller + size_for(rate); mine.r[8].v[3] = in.color.v[3]; mine.done = true; n.colors++;
-          Shader::run(recipe->block, *recipe, memory, in, mine, n.steps, n.lookups);
+          in.halvings = smaller + size_for(rate); mine.done = true; n.colors++;
+          Shader::run(recipe->block, *recipe, memory, in, mine, mine, n.steps, n.lookups);
         }
         n.cooked++;
-        Registers now = mine;
+        Registers now; now.gone = mine.gone;
         in.halvings = smaller + size_for(0);
-        if (!now.gone) Shader::run(recipe->pixel, *recipe, memory, in, now, n.steps, n.lookups);
-        if (now.gone) continue;
+        if (!now.gone) Shader::run(recipe->pixel, *recipe, memory, in, mine, now, n.steps, n.lookups);
+        if (!(recipe->needs >> 16)) now.r[8].v[3] = in.color.v[3];
         kept = 0;
         for (int i = 0; i < 3; i++) kept |= int64_t(std::min(top, std::max(0, (now.r[8].v[i] * (255 * one) + 2048) >> 12))) << (10 * i);
         recipe_sun = std::min(63, std::max(0, now.r[8].v[3] >> 6));
+        if (jobs) jobs->push_back({x, y, z, u, v, int(wa), int(wb), int(part[0]), int(part[1]), smaller, smaller + size_for(rate), in.halvings, rate ? block(rate) : -1, int(&tile - &shared[0]), cfg.wide, t.glow,
+                                   now.gone ? 1ull << 36 : uint64_t(recipe_sun) << 30 | uint64_t(kept)});
+        if (now.gone) continue;
       }
       int light[3] = {128, 128, 128};
       if (t.light && !recipe) {

@@ -1,5 +1,5 @@
 // Recipes: small programs that work out a pixel's color, in place of the machine's fixed texture, light, shine and bumps.
-// This turns one from text into what the machine reads. It's on its way: so far only the answer key runs them, not the circuit.
+// This turns one from text into what the machine reads. rtl/kitchen.v runs them.
 //
 //   every block                       ; what's here runs once for each block of pixels that share a color
 //     dp3.sat r1.w, normal, sunward
@@ -22,7 +22,7 @@
 // Sources: r0 to r7; color, the corners' colors blended, 1 for 128 of 255, and in w how much of the light is the sun's; uv; pos, the pixel's
 // place on the screen in 64 pixels, and its depth from 0 to 1 in z; in0 to in3, whatever the corners bring along, from -1 to 1;
 // c0 to c7, the material's. define NAME c3 gives something a better name. The result goes into out: a color, 1 is white, and in w how much the sun's shadow
-// takes away, which is color.w unless you change it.
+// takes away, which is color.w unless you change it. A register, and out.xyz, must be written before it's read.
 #pragma once
 #include <algorithm>
 #include <cmath>
@@ -36,23 +36,112 @@
 
 namespace sloppy {
 
-// 64 bits a step: kind 5, image 2, scale 2, sat 1, target 4, which of it 4, then three sources of 14: what 5, picks 8, minus 1; and offset 1
+// 64 bits a step: kind 4, whether it's the last one 1, image 2, scale 2, sat 1, target 4, which of it 4, then three sources of 14: what 5, picks 8, minus 1;
+// offset 1; and for each source whether it's a register as the block left it. The writer works that out, and the machine then only has to look in the right place.
+// what 8 is color, but out if it's the block's.
+// A step also says whether the next one can start without waiting for it, in bit 46 for a texture and bit 60 for others: see hurry_recipe.
 enum class Step { mov, add, mul, mad, dp3, min, max, ge, mix, frc, rcp, rsq, log, exp, tex, kill };
 
 struct Recipe {
   std::vector<uint64_t> block, pixel;
   int32_t numbers[32] = {};            // written in the program itself
   uint32_t taken = 0;                  // which of those
-  // in memory: {steps for a block | for a pixel << 16}, 12 bytes of nothing, the numbers, the steps. A multiple of 64
+  uint32_t block_needs = 0, pixel_needs = 0;      // which inputs each part reads: bit 0 color, 1 uv, 2 pos, 4 to 7 in0 to in3. A texture at uv needs none
+  bool own_sun = false;                // it writes out.w
+  // in memory: {steps for a block | for a pixel << 16}, {what a block needs | a pixel << 8 | own_sun << 16}, 8 bytes of nothing, the numbers, the steps. A multiple of 64
   std::vector<uint8_t> bytes() const {
     std::vector<uint8_t> b((144 + 8 * (block.size() + pixel.size()) + 63) / 64 * 64);
     const uint32_t head = uint32_t(block.size() | pixel.size() << 16);
-    memcpy(&b[0], &head, 4); memcpy(&b[16], numbers, sizeof numbers);
+    const uint32_t needs = block_needs | pixel_needs << 8 | uint32_t(own_sun) << 16;
+    memcpy(&b[0], &head, 4); memcpy(&b[4], &needs, 4); memcpy(&b[16], numbers, sizeof numbers);
     if (!block.empty()) memcpy(&b[144], block.data(), 8 * block.size());
     if (!pixel.empty()) memcpy(&b[144 + 8 * block.size()], pixel.data(), 8 * pixel.size());
     return b;
   }
 };
+
+// Which parts of a pixel's or block's own registers a step reads: {register, mask} for each source, or -1
+inline void what_it_reads(uint64_t s, int reg[3], uint32_t part[3]) {
+  const Step kind = Step(s & 15);
+  const int many = kind == Step::mad || kind == Step::mix ? 3 : kind == Step::mov || (kind >= Step::frc && kind <= Step::exp) ? 1 : kind == Step::tex ? 1 + int(s >> 60 & 1) : 2;
+  for (int k = 0; k < 3; k++) {
+    const int what = int(s >> (18 + 14 * k) & 31);
+    reg[k] = -1; part[k] = 0;
+    if (k >= many || what > 7) continue;
+    const uint32_t wants = kind == Step::dp3 ? 7u : kind == Step::tex ? (k ? 3u : 7u) : kind == Step::kill || (kind >= Step::rcp && kind <= Step::exp) ? 1u : uint32_t(s >> 14 & 15);
+    reg[k] = what;
+    for (int c = 0; c < 4; c++) if (wants >> c & 1) part[k] |= 1u << (s >> (23 + 14 * k + 2 * c) & 3);
+  }
+}
+// Marks steps the next one needn't wait for. A result takes 14 clocks, and one that isn't waited for lets its thread go on after 5, so the
+// next two steps mustn't need it. Textures are asked for together if they have different images and none needs another; the last of them waits for all.
+inline void hurry_recipe(std::vector<uint64_t>& steps) {
+  auto apart = [&](size_t i, size_t j) {                      // j can start before i is done
+    const uint64_t a = steps[i], b = steps[j];
+    int reg[3]; uint32_t part[3];
+    what_it_reads(b, reg, part);
+    for (int k = 0; k < 3; k++) if (reg[k] == int(a >> 10 & 15) && !(b >> (61 + k) & 1) && part[k] & uint32_t(a >> 14 & 15)) return false;
+    return Step(b & 15) == Step::kill || (a >> 10 & 15) != (b >> 10 & 15) || !(a >> 14 & b >> 14 & 15);
+  };
+  const size_t n = steps.size();
+  std::vector<bool> goes(n, false);
+  for (size_t i = n; i-- > 0;) {
+    const Step kind = Step(steps[i] & 15);
+    if (i + 1 >= n || kind == Step::kill || !apart(i, i + 1)) continue;
+    if (kind == Step::tex) {
+      bool fine = Step(steps[i + 1] & 15) == Step::tex;
+      for (size_t j = i + 1; fine && j < n && Step(steps[j] & 15) == Step::tex; j++) { fine = apart(i, j) && (steps[i] >> 5 & 3) != (steps[j] >> 5 & 3); if (!goes[j]) break; }
+      goes[i] = fine;
+    } else goes[i] = !goes[i + 1] || (i + 2 < n && apart(i, i + 2));
+  }
+  for (size_t i = 0; i < n; i++) if (goes[i]) steps[i] |= 1ull << (Step(steps[i] & 15) == Step::tex ? 46 : 60);
+}
+// Which registers a step reads as the block left them, what inputs there are to bring, and which step is the last. Returns what's wrong.
+inline std::string finish_recipe(Recipe& out, const std::vector<int>& block_lines, const std::vector<int>& pixel_lines) {
+  uint32_t from_block[9] = {}, own[9] = {};
+  auto target = [](uint64_t s) { return int(s >> 10 & 15); };
+  auto mask = [](uint64_t s) { return uint32_t(s >> 14 & 15); };
+  const uint64_t same = uint64_t(0 | 1 << 2 | 2 << 4 | 3 << 6) << 5;          // .xyzw
+  for (int part = 0; part < 2; part++) {
+    std::vector<uint64_t>& steps = part ? out.pixel : out.block;
+    std::vector<uint64_t> done;
+    uint32_t* const mine = part ? own : from_block;
+    for (size_t i = 0; i < steps.size(); i++) {
+      uint64_t s = steps[i];
+      const Step kind = Step(s & 15);
+      const int many = kind == Step::mad || kind == Step::mix ? 3 : kind == Step::mov || (kind >= Step::frc && kind <= Step::exp) ? 1 : kind == Step::tex ? 1 + int(s >> 60 & 1) : 2;
+      int read_reg[3]; uint32_t read_part[3];
+      what_it_reads(s, read_reg, read_part);
+      for (int k = 0; k < many; k++) {
+        const int what = int(s >> (18 + 14 * k) & 31);
+        if (kind == Step::tex && k == 0 && what == 9) continue;
+        if (what >= 8 && what < 16) (part ? out.pixel_needs : out.block_needs) |= 1u << (what - 8);
+        if (what > 7) continue;
+        const uint32_t reads = read_part[k];
+        const uint32_t there = mine[what] | (part ? from_block[what] : 0);
+        if (reads & ~there) return "line " + std::to_string((part ? pixel_lines : block_lines)[i]) + ": r" + std::to_string(what) + "." + "xyzw"[__builtin_ctz(reads & ~there)] + " has nothing in it yet";
+        if (!part || !(reads & ~mine[what])) continue;
+        if (reads & mine[what]) {                             // some of it from the block, and some not: get the rest of the block's too
+          const uint32_t rest = from_block[what] & ~mine[what];
+          done.push_back(uint64_t(what) << 10 | uint64_t(rest) << 14 | (uint64_t(what) | same) << 18 | 1ull << 61);
+          mine[what] |= rest;
+        } else s |= 1ull << (61 + k);
+      }
+      if (kind != Step::kill) mine[target(s)] |= mask(s);
+      done.push_back(s);
+    }
+    if (part) {
+      if (const uint32_t rest = from_block[8] & ~own[8]) { done.push_back(8ull << 10 | uint64_t(rest) << 14 | (8ull | same) << 18 | 1ull << 61); own[8] |= rest; }
+      if ((own[8] & 7) != 7) return "nothing is written to out." + std::string(own[8] & 1 ? own[8] & 2 ? "z" : "y" : "x");
+      out.own_sun = own[8] >> 3;
+    }
+    if (!done.empty() && Step(done.back() & 15) == Step::tex) done.push_back(0);       // a mov that writes nothing: a texture can't be the last step
+    if (!done.empty()) done.back() |= 16;
+    hurry_recipe(done);
+    steps = done;
+  }
+  return "";
+}
 
 // Returns what's wrong with it, or nothing.
 inline std::string write_recipe(const std::string& text, Recipe& out) {
@@ -64,6 +153,7 @@ inline std::string write_recipe(const std::string& text, Recipe& out) {
   std::istringstream lines(text);
   std::string line; int at = 0; bool every_pixel = true;
   out = Recipe();
+  std::vector<int> block_lines, pixel_lines;
   while (std::getline(lines, line)) {
     at++;
     auto wrong = [&](const std::string& what) { return "line " + std::to_string(at) + ": " + what; };
@@ -126,11 +216,11 @@ inline std::string write_recipe(const std::string& text, Recipe& out) {
         int k = 0;
         while (k < 32 && out.taken >> k & 7) k += 4;
         if (k == 32) return wrong("more than 8 different (x y z)");
-        for (int i = 0; i < 3; i++) out.numbers[k + i] = int32_t(std::lround(n[i] * 4096));
+        for (int i = 0; i < 3; i++) out.numbers[k + i] = std::min(131071, std::max(-131071, int32_t(std::lround(n[i] * 4096))));
         out.taken |= 7u << k; what = uint64_t(24 + k / 4);
       } else if (!*end) {                                     // a number: the same one is kept once
         if (!(std::fabs(number) < 32)) return wrong(from + " is too large");
-        const int32_t v = int32_t(std::lround(number * 4096)); int k = 0;
+        const int32_t v = std::min(131071, std::max(-131071, int32_t(std::lround(number * 4096)))); int k = 0;
         while (k < 32 && !(out.taken >> k & 1 && out.numbers[k] == v)) k++;
         if (k == 32) {                                        // the fourth of a (x y z) first, then the last ones
           for (int i = 3; i < 32; i += 4) if (k == 32 && !(out.taken >> i & 1) && out.taken >> (i - 3) & 1) k = i;
@@ -151,10 +241,10 @@ inline std::string write_recipe(const std::string& text, Recipe& out) {
       if (kind == Step::tex && s == 2) { if ((step >> 18 & 31) != 9) return wrong("only uv can have an offset"); step |= 1ull << 60; }
     }
     step |= (image & 3) << 5;
-    (every_pixel ? out.pixel : out.block).push_back(step);
+    (every_pixel ? out.pixel : out.block).push_back(step); (every_pixel ? pixel_lines : block_lines).push_back(at);
   }
-  if (out.block.size() + out.pixel.size() > 256) return "more than 256 steps";
-  return "";
+  const std::string wrong = finish_recipe(out, block_lines, pixel_lines);
+  return wrong.empty() && out.block.size() + out.pixel.size() > 256 ? "more than 256 steps" : wrong;
 }
 
 }  // namespace sloppy

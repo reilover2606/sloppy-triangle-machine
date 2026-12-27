@@ -26,9 +26,9 @@ static Registers run(const std::string& text, const ShaderInputs& in, uint32_t& 
   memcpy(&memory[PROGRAM], b.data(), b.size());
   put(MATERIAL, PROGRAM); put(EXTRAS + 60, MATERIAL);
   const Shaded s(memory.data(), EXTRAS);
-  Registers reg;
-  Shader::run(s.block, s, memory.data(), in, reg, steps, looked);
-  Shader::run(s.pixel, s, memory.data(), in, reg, steps, looked);
+  Registers block, reg;
+  Shader::run(s.block, s, memory.data(), in, block, block, steps, looked);
+  Shader::run(s.pixel, s, memory.data(), in, block, reg, steps, looked);
   return reg;
 }
 
@@ -37,7 +37,8 @@ static void mistakes() {
     {"foo r0, r1", "there's no foo"}, {"mov r8, r1", "nothing can be written"}, {"mov c0, r1", "nothing can be written"}, {"mov r0, r9", "there's no r9"}, {"mov r0.q, r1", "there's no .q"},
     {"mov r0, r1.xyq", "there's no .xyq"}, {"mov r0, r1.xyzwx", "there's no .xyzwx"}, {"add r0, r1", "takes 2 sources"}, {"mov r0, r1, r2", "takes 1 source"}, {"mov.x3 r0, r1", "there's no .x3"}, {"mov r0, 32", "too large"},
     {"mov r0, nan", "too large"}, {"mov r0, (1 2)", "three numbers"}, {"mov r0, (1 2 3", "missing"}, {"tex r0, uv", "takes a place"}, {"tex r0, uv, image4", "which image"}, {"tex r0, r1, image0, r2", "only uv"}, {"every pixel\nmov r0, r1\nevery block", "comes first"},
-    {"every other", "every block, or"}, {"define a", "define NAME"}, {"mov", "a target"}};
+    {"every other", "every block, or"}, {"define a", "define NAME"}, {"mov", "a target"},
+    {"mov r0.xy, 1\nadd out, r0, 1", "line 2: r0.z has nothing"}, {"mov out.xy, 1", "nothing is written to out.z"}, {"tex r0, r1, image0", "r1.x has"}, {"every block\nmov r1.x, 1\nevery pixel\nmov r1.y, 1\nmov out, r1.xyz", "line 5: r1.z"}};
   for (auto& b : bad) {
     Recipe r;
     const std::string said = write_recipe(b[0], r);
@@ -51,7 +52,7 @@ static void mistakes() {
   for (int i = 0; i < 9; i++) many += "mov r0, (1 2 " + std::to_string(i) + ")\n";
   check(write_recipe(many, r).find("line 9: more than 8") == 0, "9 times (x y z)");
   many = "";
-  for (int i = 0; i < 257; i++) many += "mov r0, r1\n";
+  for (int i = 0; i < 257; i++) many += "mov out, 1\n";
   check(write_recipe(many, r) == "more than 256 steps", "257 steps");
   for (const char* t : {EVERYTHING, EVERYTHING_SLOPPIER, HATCHED}) check(write_recipe(t, r).empty(), write_recipe(t, r));
 }
@@ -93,6 +94,7 @@ static void arithmetic(int rounds) {
         for (int i = 0; i < 4; i++) s[k][i] = (minus ? -1 : 1) * value[from][turn[i]];
       }
     }
+    if (!to_out || (mask & 7) != 7) { text += "\nmov out."; for (unsigned i = 0; i < 3; i++) if (!to_out || !(mask >> i & 1)) text += "xyz"[i]; text += ", 0"; }
     uint32_t steps = 0, looked = 0;
     const Registers got = run(text, in, steps, looked);
     for (int i = 0; i < 4; i++) {
