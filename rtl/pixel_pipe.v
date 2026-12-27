@@ -11,9 +11,14 @@
 // With coarser shading, the first visible pixel of each 2x2, 4x4 or 8x8 block
 // calculates a color and the rest of the block reuses it. How far away the first
 // visible pixel of a tile is limits how large its blocks may be.
+//
+// Two of these can work side by side, on tiles that alternate like a chessboard's
+// squares. Each then has its own half of the memory, with every other tile left out.
 module pixel_pipe #(
   parameter EW = 36, parameter DW = 21, parameter AW = 17,
-  parameter WIDTH = 360, parameter K = 2,
+  parameter STRIDE = 360,               // from one row to the next in memory
+  parameter PIPES = 1,                  // with 2, each works on every other tile
+  parameter K = 2,
   parameter TEXTURE = 0,
   parameter MEM = 4                     // clocks from mem_raddr to solid_q and layers_q
 ) (
@@ -209,7 +214,7 @@ module pixel_pipe #(
   reg  [31:0]   line1, addr2;
   wire [AW-1:0] addr16;
   always @(posedge clk) begin
-    line1 <= {22'd0, p_y, p_row} * WIDTH; x1 <= {p_x, p_col};
+    line1 <= {22'd0, p_y, p_row} * STRIDE; x1 <= PIPES == 2 ? {1'b0, p_x[6:1], p_col} : {p_x, p_col};
     addr2 <= line1 + {22'd0, x1};
   end
   delay #(.DW(AW), .N(14-MEM)) hold_raddr (.clk(clk), .d(addr2[AW-1:0]), .q(mem_raddr));

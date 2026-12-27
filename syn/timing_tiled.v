@@ -1,5 +1,5 @@
 // The same as timing_top, for the machine with outside memory at 1008x672.
-module timing_tiled #(parameter TEXTURE = 0) (input clk, reset, din, output reg dout);
+module timing_tiled #(parameter TEXTURE = 0, parameter PIPES = 1) (input clk, reset, din, output reg dout);
   localparam IN = 446, OUT = 572;
   reg  [IN-1:0]  in;
   reg  [OUT-1:0] held;
@@ -33,7 +33,7 @@ module timing_tiled #(parameter TEXTURE = 0) (input clk, reset, din, output reg 
   wire [127:0] wdata;
   assign out = {level, draw_ready, ready, done, no_room, arvalid, rready, awvalid, wvalid, wlast, bready,
                 araddr, awaddr, arlen, awlen, wdata, c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10};
-  tiled_machine #(.WIDTH(1008), .HEIGHT(672), .TEXTURE(TEXTURE)) machine (
+  tiled_machine #(.WIDTH(1008), .HEIGHT(672), .TEXTURE(TEXTURE), .PIPES(PIPES)) machine (
     .clk(clk), .reset(rst), .budget(budget), .use_lod(use_lod), .use_coarse(use_coarse), .use_soft(use_soft), .use_coarse_light(use_coarse_light), .style(style),
     .shade_clocks(shade_clocks), .obj_err0(err0), .obj_err1(err1), .obj_err2(err2), .obj_focal_scale(scale),
     .obj_distance(dist), .obj_level(level), .sort_base(sort_base), .picture_base(picture_base),

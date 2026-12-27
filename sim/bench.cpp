@@ -75,7 +75,7 @@ static void check(const std::vector<Pixel>& a, const Golden& g, const Config& c,
   static const char* what[7] = {"triangles", "tiles", "depth tests", "colors", "solid writes", "layers", "merged layers"};
   for (int i = 0; i < 7; i++) if (hw[i] != sw[i])
     die(name + ": " + what[i] + " is " + std::to_string(hw[i]) + ", answer key says " + std::to_string(sw[i]));
-  if (m->n_clocks < uint64_t(g.n.colors) * c.shade_clocks) die(name + ": colors took too few clocks");
+  if (m->n_clocks * uint64_t(PIPES) < uint64_t(g.n.colors) * c.shade_clocks) die(name + ": colors took too few clocks");
 }
 
 static int run_random(int frames, unsigned seed) {

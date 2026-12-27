@@ -66,6 +66,9 @@ make lint
 make timing  # clock speed on a Lattice ECP5; needs Yosys and nextpnr, and is slow
 ```
 
+Everything is built with two pixels per clock; `PIPES=1` builds the smaller version with one. Run
+`make clean` before switching.
+
 `make test FRAMES=5000 SEED=7` runs longer. `make scene LAYERS=4` changes how many
 see-through layers each pixel keeps (2 unless you say otherwise).
 
@@ -97,7 +100,7 @@ At 100 MHz, with 4 textures, 1-clock colors and memory like a Kria's, `make scre
 | Exact | 65,280 | 65.2 ms | 15 |
 | Both savings, 4 px | 38,400 | 32.0 ms | 31 |
 
-At 150 MHz, which Vivado says a Kria allows, `make screen MHZ=150` gives 49.4 ms (20 a second) and
+(Times here are for one pixel per clock.) At 150 MHz, `make screen MHZ=150` gives 49.4 ms (20 a second) and
 22.5 ms (44 a second). That is less than 1.5 times as fast, because memory answers no sooner.
 
 ## Vivado and the KV260
@@ -155,10 +158,10 @@ stored on the board.
 
 | Setting | Triangles | One frame | Frames a second |
 | --- | --- | --- | --- |
-| Exact | 65,280 | 49.4 ms | 20 |
-| Fewer triangles, 4 px | 38,400 | 44.1 ms | 23 |
-| Coarser colors, 4 px | 65,280 | 27.4 ms | 37 |
-| Both, 4 px | 38,400 | 22.5 ms | 44 |
+| Exact | 65,280 | 52.9 ms | 19 |
+| Fewer triangles, 4 px | 38,400 | 47.3 ms | 21 |
+| Coarser colors, 4 px | 65,280 | 27.7 ms | 36 |
+| Both, 4 px | 38,400 | 22.6 ms | 44 |
 
 Step 3 works in Vitis 2025.2. **Step 4 has not been tried, because it needs a board.** The display setup
 has only been run against a pretend monitor.
@@ -286,7 +289,7 @@ This needed three additions to the machine, chosen for each triangle in bytes th
 `texture_unit.v`): a texture of its own, correction for distance, and see-through texels.
 
 At 150 MHz, with memory like a Kria's, six frames of each recorded game, every pixel checked. (These
-times are from before the additions for Quake, which make a frame 0.5% to 2% slower.)
+times are from before the additions for Quake, and for one pixel per clock.)
 
 | | Exact | Coarser colors, 4 px |
 | --- | --- | --- |
@@ -298,7 +301,7 @@ times are from before the additions for Quake, which make a frame 0.5% to 2% slo
   game and the listing of triangles run on the PC here, and take time on a board's processor too.
 - **Being sloppy hardly helps.** It skips four colors out of five, but a Doom color takes a single
   clock. What's left is visiting every pixel, one per clock. It would take costlier colors,
-  or more pixels per clock, for the savings to show.
+  or more pixels per clock, for the savings to show. [Two per clock](#two-pixels-per-clock) came later.
 - **It looks like Doom.** `DOOM_RUN='frames 6 skip 150 every 300 quick compare'` also lets Doom draw the same moments
   its own way. In 48 of them most differ by 2% to 5%, mainly from having more pixels.
 - **Not the same:** when you're hurt or pick something up, Doom blends the whole screen towards red or
@@ -322,7 +325,8 @@ now does too (`light_unit.v`), so each can be as sloppy as it likes:
   are no visible squares.
 - **Glowing texels**, for signs and flames that light doesn't change.
 
-A walk through the fourth level at 150 MHz, 1008x672, with memory like a Kria's: six moments, every pixel checked.
+A walk through the fourth level at 150 MHz, 1008x672, with memory like a Kria's: six moments, every pixel checked,
+one pixel per clock.
 
 | | Average | Worst | Colors | Looks at light | Blocks read from memory |
 | --- | --- | --- | --- | --- | --- |
@@ -376,6 +380,30 @@ Three moments of the same walk, one pixel per clock, every pixel checked:
 **Here sloppiness does save time**: smooth textures cost 29% when exact, and next to nothing when blocks share.
 An exact pixel often needs four new texels, one per clock. A block needs them once.
 
+## Two pixels per clock
+
+In Doom and Quake the time went into visiting pixels, one per clock. So now two pixel pipes work side by
+side. The 8x8 tiles of the picture alternate between them like the squares of a chessboard, so they never
+touch the same pixel, and the picture stays exactly the same.
+
+| 1008x672 at 150 MHz, average | One pipe | Two pipes |
+| --- | --- | --- |
+| Quake, square texels, exact | 19.7 ms | 13.3 ms |
+| Quake, smooth textures, exact | 25.4 ms | 16.5 ms |
+| Quake, sloppier with distance | 21.3 ms | 14.2 ms |
+| Quake, painted, light in steps | 19.9 ms | 13.3 ms |
+| 65,280 tiny triangles, exact | 49.4 ms | 52.9 ms |
+| 38,400 tiny triangles, coarser colors, 4 px | 22.5 ms | 22.6 ms |
+
+- **Why not twice as fast?** Each 64x64 square is read out one pixel per clock when it's done, and nothing is
+  drawn meanwhile. That alone takes 4.8 ms a frame.
+- **Tiny triangles gain nothing.** Most lie in a single tile, so one pipe waits, and the next triangle only starts
+  when both are done. With four exact textures it's even slower: each pipe has a texture cache of its own, so
+  some blocks are read from memory twice (about 1.5 times as many in Quake).
+- **Smooth textures are where sloppiness pays**: exact ones take 24% longer than painted ones.
+- **It makes the machine bigger by about half**: on a Lattice ECP5, 187 multipliers instead of 113, 59,000
+  registers instead of 42,000, and 120 memory blocks instead of 86. **How fast its clock can be isn't known yet.**
+
 ## In Vortex
 
 [`vortex/`](vortex/README.md) adds coarser shading to the Vortex open-source GPU, in both its Verilog
@@ -393,8 +421,7 @@ and its C++ simulator, and measures it with a real shader program.
 - **On its own, `sloppy_machine` fits only small pictures.** 720x480 needs 47 million bits, twice what
   the Kria chip has. `tiled_machine` needs 17 of the chip's 144 memory blocks at 1008x672, at the cost
   of about 20% more clocks.
-- **Textures are simple.** They are square, uncompressed, and read one texel at a time without
-  smoothing. Before the additions for Doom and Quake, the whole system with textures needed about
+- **Textures are simple.** They are square, uncompressed, and smoothed within one size, not between sizes. Before the additions for Doom and Quake, the whole system with textures needed about
   31,000 LUTs, 79 multipliers and 29 of the 144 memory blocks, by Yosys's estimate.
 - **Connected in simulation only.** The board design builds in Vivado, but has not run on a
   board, and there is no Linux driver yet. The video has no HDMI encoder: it is plain colors and sync signals, which a board's

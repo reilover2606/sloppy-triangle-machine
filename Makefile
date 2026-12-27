@@ -14,6 +14,9 @@
 RTL    := $(wildcard rtl/*.v)
 SIM    := sim/bench.cpp sim/scene.h sim/golden.h sim/textures.h
 LAYERS ?= 2
+# pixels per clock, 1 or 2
+PIPES  ?= 2
+KIND   := $(LAYERS)$(if $(filter 1,$(PIPES)),-one)
 FRAMES ?= 600
 SEED   ?= 1
 # make timing: with textures or not, and the random start for placing
@@ -23,33 +26,33 @@ TOP    ?= timing_tiled
 # every multiply and shift keeps only the bits it needs, so unused ones are expected
 LINT   := -Wall -Wno-UNUSEDSIGNAL -Wno-PINCONNECTEMPTY
 BUILD   = verilator --cc --exe --build -j 0 -O3 --x-assign unique --x-initial unique $(LINT) --top-module sloppy_machine \
-	-GWIDTH=$(1) -GHEIGHT=$(2) -GK=$(LAYERS) -CFLAGS "-O2 -std=c++17 -DWIDTH=$(1) -DHEIGHT=$(2) -DLAYERS=$(LAYERS)" \
+	-GWIDTH=$(1) -GHEIGHT=$(2) -GK=$(LAYERS) -GPIPES=$(PIPES) -CFLAGS "-O2 -std=c++17 -DWIDTH=$(1) -DHEIGHT=$(2) -DLAYERS=$(LAYERS) -DPIPES=$(PIPES)" \
 	--Mdir $(3) -o bench $(RTL) $(CURDIR)/sim/bench.cpp
 
 BUILD_TILED = verilator --cc --exe --build -j 0 -O3 --x-assign unique --x-initial unique $(LINT) --top-module tiled_machine \
-	-GWIDTH=$(1) -GHEIGHT=$(2) -GK=$(LAYERS) -GCHUNKS=$(3) -GTEXTURE=$(5) \
-	-CFLAGS "-O2 -std=c++17 -DWIDTH=$(1) -DHEIGHT=$(2) -DLAYERS=$(LAYERS) -DCHUNKS=$(3) -DTEXTURE=$(5)" \
+	-GWIDTH=$(1) -GHEIGHT=$(2) -GK=$(LAYERS) -GPIPES=$(PIPES) -GCHUNKS=$(3) -GTEXTURE=$(5) \
+	-CFLAGS "-O2 -std=c++17 -DWIDTH=$(1) -DHEIGHT=$(2) -DLAYERS=$(LAYERS) -DPIPES=$(PIPES) -DCHUNKS=$(3) -DTEXTURE=$(5)" \
 	--Mdir $(4) -o bench $(RTL) $(CURDIR)/sim/tiled.cpp
 TILED  := sim/tiled.cpp sim/memory.h sim/scene.h sim/golden.h sim/textures.h
 
 .PHONY: all test tiled textures texture-scale scene scale memory lint timing clean
 all: test tiled textures system scene
-build/small-$(LAYERS)/bench: $(RTL) $(SIM)
+build/small-$(KIND)/bench: $(RTL) $(SIM)
 	mkdir -p $(dir $@) && $(call BUILD,64,48,$(dir $@))
-build/full-$(LAYERS)/bench: $(RTL) $(SIM)
+build/full-$(KIND)/bench: $(RTL) $(SIM)
 	mkdir -p $(dir $@) && $(call BUILD,360,240,$(dir $@))
-build/tiled-$(LAYERS)/bench: $(RTL) $(TILED)
+build/tiled-$(KIND)/bench: $(RTL) $(TILED)
 	mkdir -p $(dir $@) && $(call BUILD_TILED,200,136,4096,$(dir $@),0)
-tiled: build/tiled-$(LAYERS)/bench
+tiled: build/tiled-$(KIND)/bench
 	$< random $(FRAMES) $(SEED)
-build/textures-$(LAYERS)/bench: $(RTL) $(TILED)
+build/textures-$(KIND)/bench: $(RTL) $(TILED)
 	mkdir -p $(dir $@) && $(call BUILD_TILED,200,136,4096,$(dir $@),1)
-textures: build/textures-$(LAYERS)/bench
+textures: build/textures-$(KIND)/bench
 	$< random $(FRAMES) $(SEED)
 # whole system: size, textures, chunks, then the screen's timing across and down
 BUILD_SYSTEM = verilator --cc --exe --build -j 0 -O3 --x-assign unique --x-initial unique $(LINT) --top-module sloppy_system \
-	-GWIDTH=$(1) -GHEIGHT=$(2) -GTEXTURE=$(3) -GCHUNKS=$(4) -GK=$(LAYERS) \
-	$(foreach t,$(5),-G$(t)) -CFLAGS "-O2 -std=c++17 -DWIDTH=$(1) -DHEIGHT=$(2) -DTEXTURE=$(3) -DCHUNKS=$(4) -DLAYERS=$(LAYERS) \
+	-GWIDTH=$(1) -GHEIGHT=$(2) -GTEXTURE=$(3) -GCHUNKS=$(4) -GK=$(LAYERS) -GPIPES=$(PIPES) \
+	$(foreach t,$(5),-G$(t)) -CFLAGS "-O2 -std=c++17 -DWIDTH=$(1) -DHEIGHT=$(2) -DTEXTURE=$(3) -DCHUNKS=$(4) -DLAYERS=$(LAYERS) -DPIPES=$(PIPES) \
 	$(foreach t,$(5),-D$(t))" --Mdir $(6) -o bench $(RTL) $(CURDIR)/sim/system.cpp
 SMALL_SCREEN := H_SHOW=256 H_FRONT=8 H_SYNC=8 H_BACK=16 V_SHOW=160 V_FRONT=2 V_SYNC=3 V_BACK=7
 REAL_SCREEN  := H_SHOW=1280 H_FRONT=110 H_SYNC=40 H_BACK=220 V_SHOW=720 V_FRONT=5 V_SYNC=5 V_BACK=20
@@ -148,9 +151,9 @@ quake: build/quake/bench | $(QUAKE_DATA)
 	$< $(QUAKE_DATA) build/pictures-quake $(QUAKE_RUN) -- playdemo demo1
 build/scene.bin: sim/scene.js
 	mkdir -p build && node sim/scene.js $@
-test: build/small-$(LAYERS)/bench
+test: build/small-$(KIND)/bench
 	$< random $(FRAMES) $(SEED)
-scene: build/full-$(LAYERS)/bench build/scene.bin
+scene: build/full-$(KIND)/bench build/scene.bin
 	mkdir -p build/pictures && $< scene build/scene.bin build/pictures
 # each case is size, crowd, levels: see sim/scene.js. The third size is 2.8, not 3,
 # because the machine draws at most 1024 pixels across.
@@ -196,6 +199,7 @@ $(MEMORY:%=texture-%): texture-%: build/texture-1/bench build/texture-2/bench bu
 lint:
 	verilator --lint-only $(LINT) --top-module sloppy_system -GTEXTURE=0 $(RTL)
 	verilator --lint-only $(LINT) --top-module sloppy_system $(RTL)
+	verilator --lint-only $(LINT) --top-module sloppy_system -GPIPES=1 $(RTL)
 timing:
 	mkdir -p build
 	yosys -q -p "read_verilog $(RTL) syn/$(TOP).v; chparam -set TEXTURE $(TEXTURE) $(TOP); synth_ecp5 -abc9 -top $(TOP) -json build/$(TOP)-$(TEXTURE).json"

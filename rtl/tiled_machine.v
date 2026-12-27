@@ -22,6 +22,7 @@ module tiled_machine #(
   parameter HEIGHT = 240,
   parameter K      = 2,      // see-through layers kept per pixel
   parameter TEXTURE = 0,     // 1 to multiply colors by textures
+  parameter PIPES  = 1,      // pixels per clock, 1 or 2
   parameter CHUNKS = 65536   // memory for sorted triangles, in chunks of 16, at most 2^18
 ) (
   input              clk, reset,
@@ -180,7 +181,7 @@ module tiled_machine #(
   wire [8:0]  m_back;
   wire [31:0] m_tiles, m_ztests, m_colors, m_solid, m_layers, m_merged, m_misses;
   assign q_take = q_tri ? m_tri_ready : m_ready;
-  sloppy_machine #(.WIDTH(64), .HEIGHT(64), .K(K), .TEXTURE(TEXTURE)) machine (
+  sloppy_machine #(.WIDTH(64), .HEIGHT(64), .K(K), .TEXTURE(TEXTURE), .PIPES(PIPES)) machine (
     .clk(clk), .reset(reset), .budget(budget), .use_lod(use_lod), .use_coarse(use_coarse), .use_soft(use_soft), .use_coarse_light(use_coarse_light), .style(style),
     .shade_clocks(shade_clocks), .obj_err0(obj_err0), .obj_err1(obj_err1), .obj_err2(obj_err2),
     .obj_focal_scale(obj_focal_scale), .obj_distance(obj_distance), .obj_level(obj_level),

@@ -4,17 +4,20 @@
 // out_rgb is the machine's own light. out_back is how much of the background
 // shows through, from 0 to 256.
 module scan_out #(
-  parameter AW = 17, parameter DEPTH = 86400, parameter K = 2,
+  parameter WIDTH = 360, parameter HEIGHT = 240, parameter K = 2,
+  parameter PIPES = 1, parameter STRIDE = 360,       // see sloppy_machine
+  parameter AW = 17, parameter BAW = 17,
   parameter MEM = 4                 // clocks from raddr to solid_q and layers_q
 ) (
   input                clk, reset, start,
   input                hold,       // pause; pixels already on their way still come out
   output reg           busy,
-  output reg [AW-1:0]  raddr,
-  input  [39:0]        solid_q,
-  input  [K*48-1:0]    layers_q,
+  output [BAW-1:0]     raddr,      // the same for every memory
+  input  [PIPES*40-1:0]   solid_q,
+  input  [PIPES*K*48-1:0] layers_q,
   output reg           we,
-  output reg [AW-1:0]  waddr,
+  output reg [PIPES-1:0] bank,
+  output reg [BAW-1:0] waddr,
   output               out_valid,
   output [AW-1:0]      out_addr,
   output [23:0]        out_rgb,
@@ -23,27 +26,41 @@ module scan_out #(
 );
   // clocks: memory, compare, 2 per layer, add, multiply, add
   localparam WAIT = MEM + 1 + 2*K + 3;
-  localparam [31:0] LAST = DEPTH - 1;
+  localparam [31:0] LAST = WIDTH*HEIGHT - 1, STEP = STRIDE, X_LAST = WIDTH - 1;
+  reg  [AW-1:0]  at;                // the pixel, counted along the rows
+  reg  [9:0]     x;
+  reg  [3:0]     y;                 // just the low bits
+  reg  [BAW-1:0] row;               // where its row starts
+  wire [9:0]     x_here = PIPES == 2 ? {1'b0, x[9:4], x[2:0]} : x;
+  wire           which = PIPES == 2 && (x[3] ^ y[3]);
+  assign raddr = row + {{(BAW > 10 ? BAW-10 : 1){1'b0}}, x_here};
   reg            reading;
   reg [WAIT:1]   v, is_last;
   wire           read = reading && !hold;
   always @(posedge clk) begin
     v     <= reset ? {WAIT{1'b0}} : {v[WAIT-1:1], read};
-    is_last <= {is_last[WAIT-1:1], raddr == LAST[AW-1:0]};
+    is_last <= {is_last[WAIT-1:1], at == LAST[AW-1:0]};
     we    <= !reset && read;       // a pixel is cleared the clock after it's read
-    waddr <= raddr;
+    waddr <= raddr; bank <= {{(PIPES-1){1'b0}}, 1'b1} << which;
     if (reset) begin
-      busy <= 1'b0; reading <= 1'b0; raddr <= 0;
+      busy <= 1'b0; reading <= 1'b0; at <= 0; x <= 10'd0; y <= 4'd0; row <= 0;
     end else if (start) begin
-      busy <= 1'b1; reading <= 1'b1; raddr <= 0;
+      busy <= 1'b1; reading <= 1'b1; at <= 0; x <= 10'd0; y <= 4'd0; row <= 0;
     end else begin
       if (read) begin
-        raddr <= raddr + 1'b1;
-        if (raddr == LAST[AW-1:0]) reading <= 1'b0;
+        at <= at + 1'b1;
+        x <= x == X_LAST[9:0] ? 10'd0 : x + 10'd1;
+        if (x == X_LAST[9:0]) begin y <= y + 4'd1; row <= row + STEP[BAW-1:0]; end
+        if (at == LAST[AW-1:0]) reading <= 1'b0;
       end
       if (done) busy <= 1'b0;
     end
   end
+
+  wire            from;             // which memory the pixel came from
+  delay #(.DW(1), .N(MEM)) hold_which (.clk(clk), .d(which), .q(from));
+  wire [39:0]     solid_here = solid_q[from*40 +: 40];
+  wire [K*48-1:0] layers_here = layers_q[from*K*48 +: K*48];
 
   // Hidden layers can't be shown, and neither can empty places.
   reg [K-1:0]    shown;
@@ -52,10 +69,10 @@ module scan_out #(
   integer i;
   always @(posedge clk) begin
     for (i = 0; i < K; i = i + 1) begin
-      shown[i] <= layers_q[i*48+24 +: 8] != 0 && layers_q[i*48+32 +: 16] > solid_q[39:24];
-      list[i*32 +: 32] <= layers_q[i*48 +: 32];
+      shown[i] <= layers_here[i*48+24 +: 8] != 0 && layers_here[i*48+32 +: 16] > solid_here[39:24];
+      list[i*32 +: 32] <= layers_here[i*48 +: 32];
     end
-    solid <= {solid_q[39:24] != 0, solid_q[23:0]};
+    solid <= {solid_here[39:24] != 0, solid_here[23:0]};
   end
 
   // one step per layer, nearest first; farther layers wait for their turn
@@ -98,6 +115,6 @@ module scan_out #(
   assign out_rgb   = {sum3[34+8 +: 8], sum3[17+8 +: 8], sum3[8 +: 8]};
   assign out_back  = back3;
   assign out_valid = v[WAIT];
-  delay #(.DW(AW), .N(WAIT)) hold_addr (.clk(clk), .d(raddr), .q(out_addr));
+  delay #(.DW(AW), .N(WAIT)) hold_addr (.clk(clk), .d(at), .q(out_addr));
   assign done = out_valid && is_last[WAIT];
 endmodule

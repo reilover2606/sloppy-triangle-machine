@@ -69,7 +69,7 @@ static std::vector<Pixel> check(const std::vector<Pixel>& a, const Golden& g, co
   static const char* what[7] = {"triangles", "tiles", "depth tests", "colors", "solid writes", "layers", "merged layers"};
   for (int i = 0; i < 7; i++) if (hw[i] != sw[i])
     die(name + ": " + what[i] + " is " + std::to_string(hw[i]) + ", answer key says " + std::to_string(sw[i]));
-  if (m->n_clocks < uint64_t(g.n.colors) * c.shade_clocks) die(name + ": colors took too few clocks");
+  if (m->n_clocks * uint64_t(PIPES) < uint64_t(g.n.colors) * c.shade_clocks) die(name + ": colors took too few clocks");
   if (m->n_misses > uint64_t(g.n.colors) * c.textures + 4 * uint64_t(g.n.lights)) die(name + ": more textures were read than asked for");
   return b;
 }
