@@ -107,10 +107,9 @@ At 100 MHz, with 4 textures, 1-clock colors and memory like a Kria's, `make scre
 
 ## Vivado and the KV260
 
-`timing.tcl` works in Vivado 2025.2. Aiming for 150 MHz, with textures, at 1008x672, it found 166 MHz for
-the machine and 199 MHz for the screen side, by itself on a K26. That was the version before Doom, with one pipe; the current
-one hasn't been through Vivado yet. `build.tcl` works too: the whole KV260
-design builds, and every signal arrives in time at 150 MHz. **It has not run on a board yet.**
+`timing.tcl` works in Vivado 2025.2. Aiming for 150 MHz, with textures and two pipes, at 1008x672, it found
+**172.8 MHz for the machine** and 162 MHz for the screen side, by itself on a K26. With an earlier version, before
+Doom, `build.tcl` built the whole KV260 design too, with every signal in time at 150 MHz. **It has not run on a board yet.**
 
 You need Vivado's free Standard edition, with *Zynq UltraScale+ MPSoCs* ticked in the installer (and
 *Kria SOMs*, if it is listed). Open a terminal in this folder. On Linux, first run
@@ -486,11 +485,11 @@ It got smaller although it does more, because the 64 pixel testers no longer eac
 set steps for all of them, and a tester keeps three signs. That took out 6,000 registers, and two signals that had to
 reach 6,300 places in one clock. Triangle setup lost a similar one, with 2,400 places. The memory went into the shared store.
 
-**How fast its clock can be isn't known yet.** All times above assume 150 MHz. The slowest step of plain logic went from
-3.5 to 2.3 ns, and estimates after placing rose from 52 to as much as 79 MHz, before the styles and the store. (The version of
-the Doom days had an estimate of 78, and ended at 109.) But the open tools don't manage to connect all the
-wires on that chip any more, so there is no final number. Two pipes don't even fit. A Kria's chip is
-larger and faster: `vivado/timing.tcl` answers it for that one.
+**On a Kria's chip it runs at up to 172.8 MHz** with two pipes, styles and store, says Vivado's `timing.tcl` when it aims for
+150. So the 150 MHz that all times above assume is within reach. Vivado stops trying at its goal, so the limit may be higher.
+That is the machine by itself; the design for the whole board still has to be built with this version.
+
+The ECP5 is too small for it: two pipes don't fit, and with one the open tools don't manage to connect all the wires.
 
 ## In Vortex
 
