@@ -1,11 +1,11 @@
 // Quake on the whole system: Quake's game code and quake/card.c make the triangles, and
 // the circuit draws them through software/sloppy.h, as in system.cpp.
-//   quake DIRECTORY OUTDIR [frames N] [skip N] [every N] [mhz N] [budget N] [soft] [colors] [light] [sharp] [quick] [movie N] [-- commands for Quake]
+//   quake DIRECTORY OUTDIR [frames N] [skip N] [every N] [mhz N] [budget N] [soft] [colors] [light] [sharp] [smooth] [flatten N] [bands N] [far N N N] [ink] [from N] [thick N] [pen RRGGBB] [paper N] [fade N] [sheet RRGGBB] [wobble N] [quick] [movie N] [-- commands for Quake]
 // DIRECTORY is the one that has id1 in it. Counting from when the level starts, 30
 // frames a second, and after the first `skip`, the circuit draws one frame in `every`,
 // `frames` in all, each checked against the answer key and saved. quick: the answer key
 // draws them alone. Commands after an @60 wait until the 60th frame. budget: how sloppy, in 1/16 pixel; colors and light: be sloppy with
-// those; sharp: but not with the colors of monsters and things. movie N: it also saves every Nth frame in between.
+// those; the ones from smooth on are styles, see sloppy.h: pen is the ink's color, sheet the paper's; sharp: but not with the colors of monsters and things. movie N: it also saves every Nth frame in between.
 #define main system_main
 #include "system.cpp"
 #undef main
@@ -87,11 +87,12 @@ extern "C" void card_frame(int n) {
 }
 
 int main(int argc, char** argv) {
-  if (argc < 3) { printf("usage: quake DIRECTORY OUTDIR [frames N] [skip N] [every N] [mhz N] [budget N] [soft] [colors] [light] [sharp] [quick] [movie N] [-- commands for Quake]\n"); return 2; }
+  if (argc < 3) { printf("usage: quake DIRECTORY OUTDIR [frames N] [skip N] [every N] [mhz N] [budget N] [soft] [colors] [light] [sharp] [smooth] [flatten N] [bands N] [far N N N] [ink] [from N] [thick N] [pen RRGGBB] [paper N] [fade N] [sheet RRGGBB] [wobble N] [quick] [movie N] [-- commands for Quake]\n"); return 2; }
   out_dir = argv[2]; config.textures = 1; config.budget = 64;
   int i = 3;
   for (; i < argc && std::string(argv[i]) != "--"; i++) {
     const std::string a = argv[i]; auto number = [&] { return i + 1 < argc ? std::max(0, atoi(argv[++i])) : 0; };
+    auto color = [&] { return i + 1 < argc ? int(strtol(argv[++i], nullptr, 16) & 0xffffff) : 0; };
     if (a == "frames") want = std::max(1, number()); else if (a == "skip") skip = number(); else if (a == "every") every = std::max(1, number());
     else if (a == "mhz") mhz = std::max(50, number()); else if (a == "movie") movie = number(); else if (a == "quick") quick = true;
     else if (a == "budget") config.budget = std::min(127, number()); else if (a == "soft") config.soft = true;
@@ -101,7 +102,7 @@ int main(int argc, char** argv) {
     else if (a == "bands") config.bands = std::min(7, number());
     else if (a == "far") for (int& f : config.far) f = std::min(65535, number());
     else if (a == "ink") config.ink = true; else if (a == "from") config.ink_from = number(); else if (a == "thick") config.ink_thick = number();
-    else if (a == "pen") config.ink_color = int(strtol(argv[++i], nullptr, 16)); else if (a == "sheet") config.paper_color = int(strtol(argv[++i], nullptr, 16)); else if (a == "fade") config.fade = std::min(7, number());
+    else if (a == "pen") config.ink_color = color(); else if (a == "sheet") config.paper_color = color(); else if (a == "fade") config.fade = std::min(7, number());
     else if (a == "wobble") config.wobble = std::min(15, number()); else if (a == "paper") config.paper = std::min(7, number());
     else die("don't know what " + a + " means");
   }

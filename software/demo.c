@@ -1,10 +1,10 @@
 #include "demo.h"
 
 const demo_setting demo_settings[DEMO_SETTINGS] = {
-  {"exact",                   0,  0,                                              0xfc5ea634, 37.2},
-  {"fewer triangles, 4 px",  64,  SLOPPY_FEWER_TRIANGLES,                         0xc1575bb4, 33.4},
-  {"coarser colors, 4 px",   64,  SLOPPY_COARSER_COLORS,                          0xe46abadd, 16.4},
-  {"both, 4 px",             64,  SLOPPY_FEWER_TRIANGLES | SLOPPY_COARSER_COLORS, 0x8c33f67f, 12.0},
+  {"exact",                   0,  0,                                              0xfc5ea634, 30.1},
+  {"fewer triangles, 4 px",  64,  SLOPPY_FEWER_TRIANGLES,                         0xc1575bb4, 25.9},
+  {"coarser colors, 4 px",   64,  SLOPPY_COARSER_COLORS,                          0xe46abadd, 15.6},
+  {"both, 4 px",             64,  SLOPPY_FEWER_TRIANGLES | SLOPPY_COARSER_COLORS, 0x8c33f67f, 11.1},
 };
 
 /* Waits for the status bits in mask to become want, but not forever: a machine

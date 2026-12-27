@@ -31,6 +31,7 @@ processor -> control (AXI4-Lite registers, interrupt) -> tiled_machine <-> memor
 | `tiled_machine.v` | The machine with outside memory, behind one 128-bit AXI4 port |
 | `list_reader.v`, `sorter.v`, `square_reader.v`, `pixel_writer.v` | Its stages |
 | `texture_unit.v` | Reads textures through a 32 KB cache, multiplies them into the colors |
+| `texture_store.v` | 128 KB more, shared by both pipes' textures and light |
 | `light_unit.v` | Works out the light on each pixel from a light map, apart from the texture |
 | `cell_pick.v`, `cell_blend.v` | Find the four texels around a pixel and blend them, for light and smooth textures |
 | `perspective_divide.v`, `log_steps.v` | Correct a texture for distance, and pick its size, pixel by pixel |
@@ -38,14 +39,15 @@ processor -> control (AXI4-Lite registers, interrupt) -> tiled_machine <-> memor
 | `record_reader.v`, `burst_writer.v` | The reading and writing halves of the memory port |
 | `sloppy_machine.v` | The whole machine: settings, memory, frame control, counters |
 | `lod_select.v` | Triangle budget: picks an object's simplest version within the budget, without dividing |
-| `triangle_front.v`, `triangle_setup.v` | Bounding box and back-face removal, then edge values and dividers |
+| `wobble.v`, `triangle_front.v`, `triangle_setup.v` | Swaying corners, bounding box and back-face removal, then edge values and dividers |
 | `serial_recip.v`, `serial_sqrt.v` | One-bit-per-clock divider and square root |
-| `tile_walker.v`, `tester_grid.v`, `pixel_tester.v` | 64 pixel testers that step through a triangle 8x8 pixels at a time |
+| `tile_walker.v`, `tester_grid.v`, `pixel_tester.v` | 64 pixel testers, and the tiles of 8x8 pixels they visit |
 | `pixel_pipe.v`, `tri_field.v` | Depth test, color, coarser shading, soft edges, for several triangles at once |
 | `edge_share.v`, `edge_ramp.v`, `mix3.v` | The pixel pipe's arithmetic, in short steps |
 | `layer_insert.v` | Keeps a pixel's see-through layers sorted, and merges two when there are too many |
 | `scan_out.v`, `pixel_blend.v`, `blend_layer.v` | Blend the layers and send the picture out, a pixel per clock for each pipe |
-| `sync_fifo.v`, `pixel_ram.v`, `delay.v` | Queue, memory and delay line |
+| `ink_lines.v`, `ink_test.v`, `paper.v` | Outlines, and the paper's color and grain, on the way out |
+| `sync_fifo.v`, `pixel_ram.v`, `delay.v`, `pixel_ring.v`, `clock_ring.v` | Queue, memory and delay lines |
 
 ## Run it
 
@@ -106,7 +108,8 @@ At 100 MHz, with 4 textures, 1-clock colors and memory like a Kria's, `make scre
 ## Vivado and the KV260
 
 `timing.tcl` works in Vivado 2025.2. Aiming for 150 MHz, with textures, at 1008x672, it found 166 MHz for
-the machine and 199 MHz for the screen side, by itself on a K26. `build.tcl` works too: the whole KV260
+the machine and 199 MHz for the screen side, by itself on a K26. That was the version before Doom, with one pipe; the current
+one hasn't been through Vivado yet. `build.tcl` works too: the whole KV260
 design builds, and every signal arrives in time at 150 MHz. **It has not run on a board yet.**
 
 You need Vivado's free Standard edition, with *Zynq UltraScale+ MPSoCs* ticked in the installer (and
@@ -158,10 +161,10 @@ stored on the board.
 
 | Setting | Triangles | One frame | Frames a second |
 | --- | --- | --- | --- |
-| Exact | 65,280 | 37.2 ms | 27 |
-| Fewer triangles, 4 px | 38,400 | 33.4 ms | 30 |
-| Coarser colors, 4 px | 65,280 | 16.4 ms | 61 |
-| Both, 4 px | 38,400 | 12.0 ms | 83 |
+| Exact | 65,280 | 30.1 ms | 33 |
+| Fewer triangles, 4 px | 38,400 | 25.9 ms | 39 |
+| Coarser colors, 4 px | 65,280 | 15.6 ms | 64 |
+| Both, 4 px | 38,400 | 11.1 ms | 90 |
 
 Step 3 works in Vitis 2025.2. **Step 4 has not been tried, because it needs a board.** The display setup
 has only been run against a pretend monitor.
@@ -377,6 +380,23 @@ Three moments of the same walk, one pixel per clock, every pixel checked:
 | Painted, light in steps | `smooth colors light flatten 1 bands 6 sharp` | 19.9 ms | 21.1 ms |
 | Watercolor, soft edges | `smooth colors light flatten 1 soft sharp` | 22.9 ms | 24.5 ms |
 
+**Ink, wobble and paper** (`sloppy_ink`, `sloppy_wobble`, `sloppy_paper`) came later, and cost no drawing time:
+
+- **Ink** draws outlines where something stands in front of something farther away, and where the surface's
+  number changes. That number is up to the program: 4 bits in each triangle (`SLOPPY_SURFACE`). For Quake it says
+  which way a wall faces, so rooms get lines in their corners. Lines can be any color, and thicker nearby.
+- **Wobble** moves every corner along a smooth wave, by up to about 3 pixels. Corners in the same place move together, so
+  triangles stay joined. Changing the phase a few times a second looks like every frame was drawn by hand. Where a corner
+  touches the middle of another triangle's edge, a strong wobble does show dots of background. In Quake, 6 or less looks fine.
+- **Paper** fades everything but the ink towards a color, and presses a grain into the picture that stays in place.
+
+| Look | Options for `build/quake/bench` |
+| --- | --- |
+| Outlines | `smooth ink` |
+| Pen on paper | `smooth ink colors light flatten 2 bands 6 thick 900 fade 6 paper 3 pen 302010 wobble 5` |
+| Chalk | `smooth ink pen e8e0d0 thick 900 colors light flatten 2 bands 6` |
+| Blueprint | `smooth ink pen f0f0f0 fade 5 sheet 183060 thick 900 paper 2 flatten 3 colors light` |
+
 **Here sloppiness does save time**: smooth textures cost 29% when exact, and next to nothing when blocks share.
 An exact pixel often needs four new texels, one per clock. A block needs them once.
 
@@ -411,7 +431,7 @@ before the next came in. With tiny triangles that second part was about 80%.
 - **The next square is drawn while the last one goes out**, so there are two memories for a square.
 - **Two pixels per clock go out too.**
 
-| 1008x672 at 150 MHz, two pipes, average | Before | After | Frames a second |
+| 1008x672 at 150 MHz, two pipes, average | Before | After | Frames a second then |
 | --- | --- | --- | --- |
 | Quake, square texels, exact | 13.3 ms | 5.6 ms | 177 |
 | Quake, smooth textures, exact | 16.5 ms | 9.8 ms | 102 |
@@ -427,7 +447,50 @@ This is drawing time only. The games themselves run on the PC here.
   the waiting hid most of that.
 - **What it costs**, on a Lattice ECP5: 168 memory blocks instead of 120, mostly the second memory for each
   square, 68,000 registers instead of 59,000, and 196 multipliers instead of 187.
-- **How fast its clock can be isn't known yet.** All times here assume 150 MHz.
+
+## Textures without the queue
+
+Counting again showed two different holdups. The rocks, with four textures each, waited for memory: both pipes read the
+same blocks, and forgot them too soon. Smooth textures waited for the cache, which gave one texel per clock.
+
+- **A shared store.** Everything that reads textures or light now shares 128 KB behind the small caches. Replaying
+  the recorded lookups through different designs in software showed that half of that helps the rocks hardly at all.
+- **Up to four texels at once.** The four around a pixel are mostly in the same 4x4 block, so one lookup is
+  enough, instead of four. On average it takes about one and a half.
+
+| 1008x672 at 150 MHz, average | Before | After | Frames a second |
+| --- | --- | --- | --- |
+| Quake, square texels, exact | 5.6 ms | 5.3 ms | 189 |
+| Quake, smooth textures, exact | 9.8 ms | 6.6 ms | 152 |
+| Quake, sloppier with distance | 7.2 ms | 6.2 ms | 161 |
+| Quake, painted, light in steps | 6.0 ms | 6.0 ms | 167 |
+| 65,280 tiny triangles, exact | 37.2 ms | 30.1 ms | 33 |
+| 38,400 tiny triangles, coarser colors, 4 px | 12.0 ms | 11.1 ms | 90 |
+| Blocks a smooth Quake frame reads from memory | 41,000 to 57,000 | 5,700 to 8,900 | |
+
+**Being exact got cheaper than being sloppy did.** Smooth exact Quake now takes only 10% longer than the painted look. What
+sloppiness still saves is memory traffic, about three quarters of it, which counts when memory is slow or shared.
+
+## How big, and how fast
+
+As Yosys counts it for a Lattice ECP5, the whole machine with textures at 1008x672:
+
+| | Registers | Logic cells (LUT4) | Multipliers | Memory blocks (18 Kbit) |
+| --- | --- | --- | --- | --- |
+| One pipe, before the slimming | 46,600 | 18,700 | 113 | 126 |
+| One pipe, now | 43,100 | 15,100 | 126 | 199 |
+| Two pipes, before the slimming | 68,000 | 26,100 | 196 | 168 |
+| Two pipes, now | 66,500 | 23,400 | 216 | 243 |
+
+It got smaller although it does more, because the 64 pixel testers no longer each step three 33-bit numbers. One
+set steps for all of them, and a tester keeps three signs. That took out 6,000 registers, and two signals that had to
+reach 6,300 places in one clock. Triangle setup lost a similar one, with 2,400 places. The memory went into the shared store.
+
+**How fast its clock can be isn't known yet.** All times above assume 150 MHz. The slowest step of plain logic went from
+3.5 to 2.3 ns, and estimates after placing rose from 52 to as much as 79 MHz, before the styles and the store. (The version of
+the Doom days had an estimate of 78, and ended at 109.) But the open tools don't manage to connect all the
+wires on that chip any more, so there is no final number. Two pipes don't even fit. A Kria's chip is
+larger and faster: `vivado/timing.tcl` answers it for that one.
 
 ## In Vortex
 

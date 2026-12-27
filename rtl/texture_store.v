@@ -76,7 +76,7 @@ module texture_store #(parameter LOG = 11) (          // blocks: 11 is 128 KB, a
   assign       r_pop = move && l_miss;
   assign       block_done = move && beat == 2'd3;
   assign       l_pop = block_done;
-`ifdef ULTRARAM
+`ifndef YOSYS                             // which doesn't know this for other chips
   (* ram_style = "ultra" *)              // AMD chips' largest memory blocks
 `endif
   reg  [127:0] blocks [0:(4<<LOG)-1];
