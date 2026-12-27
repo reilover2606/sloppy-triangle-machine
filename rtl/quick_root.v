@@ -7,20 +7,19 @@ module quick_root (
 );
   reg  [32:0] mem [0:511];         // {the root with 20 bits after the point, how much more the next one is}
   reg  [63:0] here, next, want;
-  integer     i, b;
-  function [63:0] whole_root(input [63:0] v);
-    begin
-      whole_root = 64'd0;
-      for (b = 21; b >= 0; b = b - 1)
-        if ((whole_root + (64'd1 << b)) * (whole_root + (64'd1 << b)) <= v) whole_root = whole_root + (64'd1 << b);
+  integer     i;
+  // Each root is so close to the last one that averaging it with want / it, twice, is right to the last bit or one off.
+  initial begin
+    here = 64'd1048576;
+    for (i = 0; i < 512; i = i + 1) begin
+      want = (64'd257 + {56'd0, i[7:0]}) << (32 + i / 256);
+      next = (here + want / here) / 64'd2;
+      next = (next + want / next) / 64'd2;
+      if (next * next > want) next = next - 64'd1;
+      next = next - here;
+      mem[i] = {here[20:0], next[11:0]};
+      here = here + next;
     end
-  endfunction
-  initial for (i = 0; i < 512; i = i + 1) begin
-    want = (64'd256 + {55'd0, i[7:0], 1'b0} / 64'd2) << (32 + i / 256);
-    here = whole_root(want);
-    want = (64'd257 + {55'd0, i[7:0], 1'b0} / 64'd2) << (32 + i / 256);
-    next = whole_root(want) - here;
-    mem[i] = {here[20:0], next[11:0]};
   end
   wire [5:0]  top1;
   wire [19:0] rest2;
