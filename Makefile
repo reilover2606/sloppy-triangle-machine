@@ -157,7 +157,7 @@ MODEL ?= build/models/Fox.glb
 LOOK  ?= outlines
 RUN   ?=
 MODELS := https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models
-ENGINE := $(addprefix engine/,scene.h scene.cpp looks.h grade.h glb.h glb.cpp viewer.h) software/sloppy.h
+ENGINE := $(addprefix engine/,scene.h scene.cpp looks.h grade.h recipe.h recipes.h squeeze.h glb.h glb.cpp viewer.h) software/sloppy.h
 ENGINE_FLAGS := -O2 -std=c++17 -Wall -Wextra
 build/models/%.glb:
 	mkdir -p build/models && curl -fsSL -o $@ $(MODELS)/$*/glTF-Binary/$*.glb
@@ -165,11 +165,11 @@ build/glb/cgltf.h:
 	mkdir -p build/glb && curl -fsSL -o $@ https://raw.githubusercontent.com/jkuhlmann/cgltf/v1.15/cgltf.h
 build/glb/stb_image.h:
 	mkdir -p build/glb && curl -fsSL -o $@ https://raw.githubusercontent.com/nothings/stb/21866938dc8288aec83f31bb02e655a0d3847cd7/stb_image.h
-build/glb/scene.o: engine/scene.cpp engine/scene.h software/sloppy.h
+build/glb/scene.o: engine/scene.cpp engine/scene.h engine/recipe.h engine/squeeze.h software/sloppy.h
 	mkdir -p build/glb && $(CXX) $(ENGINE_FLAGS) -c $< -o $@
 build/glb/glb.o: engine/glb.cpp engine/glb.h engine/scene.h software/sloppy.h | build/glb/cgltf.h build/glb/stb_image.h
 	$(CXX) $(ENGINE_FLAGS) -isystem build/glb -c $< -o $@
-build/glb/preview: engine/preview.cpp $(ENGINE) sim/golden.h sim/settings.h build/glb/scene.o build/glb/glb.o
+build/glb/preview: engine/preview.cpp $(ENGINE) sim/golden.h sim/recipe.h sim/as_recipes.h sim/settings.h build/glb/scene.o build/glb/glb.o
 	$(CXX) $(ENGINE_FLAGS) $< build/glb/scene.o build/glb/glb.o -o $@
 build/glb/test: engine/test.cpp $(ENGINE) sim/golden.h sim/settings.h build/glb/scene.o
 	$(CXX) $(ENGINE_FLAGS) $< build/glb/scene.o -o $@
@@ -177,7 +177,9 @@ build/glb/bench: $(RTL) $(SYSTEM) sim/glb.cpp $(ENGINE) build/glb/scene.o build/
 	mkdir -p build/glb-circuit
 	$(subst /sim/system.cpp,/sim/glb.cpp $(CURDIR)/build/glb/scene.o $(CURDIR)/build/glb/glb.o -MAKEFLAGS "-W $(CURDIR)/sim/glb.cpp",$(call BUILD_SYSTEM,1008,672,1,65536,$(REAL_SCREEN),build/glb-circuit))
 	cp build/glb-circuit/bench $@
-.PHONY: view glb test-engine
+build/glb/test-recipes: sim/recipe.cpp sim/recipe.h sim/as_recipes.h sim/golden.h sim/settings.h engine/recipe.h engine/recipes.h software/sloppy.h
+	mkdir -p build/glb && $(CXX) $(ENGINE_FLAGS) $< -o $@
+.PHONY: view glb test-engine test-recipes
 view: build/glb/preview $(MODEL)
 	mkdir -p build/pictures-view
 	$< $(MODEL) build/pictures-view $(LOOK) $(RUN)
@@ -185,6 +187,8 @@ glb: build/glb/bench $(MODEL)
 	mkdir -p build/pictures-glb
 	$< $(MODEL) build/pictures-glb $(LOOK) $(RUN)
 test-engine: build/glb/test
+	$<
+test-recipes: build/glb/test-recipes
 	$<
 build/scene.bin: sim/scene.js
 	mkdir -p build && node sim/scene.js $@

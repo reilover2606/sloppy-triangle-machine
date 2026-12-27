@@ -15,6 +15,7 @@
 #pragma once
 #include <array>
 #include <cstdint>
+#include <string>
 #include <vector>
 #include "../software/sloppy.h"
 
@@ -45,6 +46,10 @@ struct Material {
   bool unlit = false;                   // the light doesn't change it
   bool fine = false;                    // always sharp, however sloppy the rest is
   bool ink = true;                      // outlines around it
+  // A program of your own works out its color, in place of the light, shine and bumps above: see Scene::add_recipe. Only the answer key has these so far.
+  int recipe = -1;
+  int images[3] = {-1, -1, -1};         // its image1 to image3. -1 is all white, but bumps in the middle for image1
+  float numbers[5][4] = {};             // its c3 to c7
 };
 struct Camera {
   Matrix view = identity();             // from the world to the camera
@@ -104,6 +109,15 @@ class Scene {
   // or without one (-1) on just a color. Returns their number, or -1 if memory is full.
   int add_bumps(const uint8_t* rgba, int width, int height, int image = -1, float strength = 1, const uint8_t* shades = nullptr);
 
+  // A program as recipe.h describes them. Returns its number, or -1 with what's wrong. From the engine it gets, all in the world's directions:
+  //   in0 the normal, in1 and in2 which way right and up on the image go, in3 towards the eye, all of length 1 at the corners;
+  //   c0 towards the sun, c1 the sun's light, c2 the light from everywhere; and color is the mesh's and the material's
+  int add_recipe(const std::string& text, std::string* problem = nullptr);
+  // An image for it: what's in each direction, as in add_shine, but with every roughness. For something reflected in direction r it's at
+  // r.xz / length(r + (0, 1, 0)), and size 6 is the roughest. A half is as bright as white.
+  int add_surroundings(const Surroundings& around = Surroundings());
+  int image_of_bumps(int bumps);                      // the image that add_bumps made: x to the right, y up, .502 for not at all; z times 2 is the light in the cracks
+
   void begin(const Camera& camera);
   void begin(const Camera& camera, uint32_t list);    // with a list of your own, to fill one while another is drawn
   // Draws first in a frame: a color, 0xrrggbb, behind everything. Without it, it's the screen's background.
@@ -152,7 +166,7 @@ class Scene {
   struct Bumps { Image image; int plain; };           // plain: an image of the same size that changes nothing, for just a color
   // seen from the camera; z is how far ahead. s, t: the place on what's reflected, 0 to 1, or how much lighter it
   // gets by leaning right and up
-  struct Corner { float x, y, z, u, v, rgb[3], s = 0, t = 0, sun = 0; };       // sun: how much of its light is the sun's, 0 to 1
+  struct Corner { float x, y, z, u, v, rgb[3], s = 0, t = 0, sun = 0, more[16] = {}; };       // sun: how much of its light is the sun's, 0 to 1. more: for a recipe
   static const int MOST = 40;                         // corners a triangle can have after all the cutting
   int cut_to_view(Corner* shape, int n) const;
   // how: SLOPPY_ bits of its own. lift: how much nearer than it is, in the machine's depth
@@ -172,6 +186,8 @@ class Scene {
   Map map_ = {};
   std::vector<Image> images_;           // the first is plain white
   std::vector<Shine> shines_;
+  std::vector<uint32_t> recipes_;       // where they are
+  uint32_t extras_ = 0, materials_ = 0, material_ = 0;        // for recipes: 64 bytes for each triangle, 192 for each time something is drawn
   std::vector<Bumps> bumps_;
   std::vector<std::array<float, 6>> grain_;     // for each corner, which way right and up are on its image
   std::vector<Corner> seen_;

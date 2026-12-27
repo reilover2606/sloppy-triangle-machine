@@ -87,7 +87,7 @@ Model::~Model() = default;
 
 static float shown(float linear) { return std::pow(std::max(0.f, linear), 1 / 2.2f); }      // glTF's numbers are amounts of light
 
-std::string Model::load(const std::string& name, Scene& scene, float crease) {
+std::string Model::load(const std::string& name, Scene& scene, float crease, int recipe, int around) {
   in_.reset(new Inside); left_out.clear();
   Inside& in = *in_;
   std::set<std::string> missing;
@@ -249,6 +249,26 @@ std::string Model::load(const std::string& name, Scene& scene, float crease) {
     }
     return bumpy < 6;
   };
+  // for a recipe: all of a material is one, and its image says how rough and metal it is where
+  std::map<const cgltf_image*, int> rough_images;
+  auto with_recipe = [&](const cgltf_material* m, Material o, const Lean* lean) {
+    o.recipe = recipe; o.images[2] = around;
+    if (lean) o.images[0] = scene.image_of_bumps(lean->number);
+    o.numbers[0][0] = 1; o.numbers[0][2] = 1;
+    if (!m || !m->has_pbr_metallic_roughness) return o;
+    const cgltf_pbr_metallic_roughness& p = m->pbr_metallic_roughness;
+    o.numbers[0][0] = p.roughness_factor; o.numbers[0][1] = p.metallic_factor;
+    const cgltf_image* image = p.metallic_roughness_texture.texture ? p.metallic_roughness_texture.texture->image : nullptr;
+    if (!image) return o;
+    if (!rough_images.count(image)) {
+      int w = 0, h = 0;
+      uint8_t* q = pixels(image, w, h);
+      rough_images[image] = q ? scene.add_image(q, w, h, nullptr, 0) : -1;
+      stbi_image_free(q);
+    }
+    o.images[1] = rough_images[image];
+    return o;
+  };
   std::map<const cgltf_mesh*, std::pair<size_t, size_t>> parts_of;
   for (size_t i = 0; i < f->meshes_count; i++) {
     const size_t first = in.parts.size();
@@ -319,6 +339,12 @@ std::string Model::load(const std::string& name, Scene& scene, float crease) {
         part.rest = flat; part.joints = joints; part.weights = weights;
       }
       number_surfaces(part.rest, crease);
+      if (recipe >= 0 && !part.material.unlit && part.material.opacity >= 1) {
+        part.material = with_recipe(p.material, part.material, lean);
+        part.of = in.parts.size(); part.now = part.rest;
+        in.parts.push_back(std::move(part));
+        continue;
+      }
       // a part for each kind of shine. of stays the same, so that outlines don't go in between
       std::map<std::tuple<int, bool, bool>, std::vector<size_t>> split;
       std::vector<std::pair<float, float>> kind(part.rest.indices.size() / 3);

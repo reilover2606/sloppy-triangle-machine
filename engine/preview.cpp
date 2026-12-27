@@ -9,12 +9,15 @@ static std::map<uint32_t, uint32_t> registers;
 #include "viewer.h"
 #include "../sim/golden.h"
 #include "../sim/settings.h"
+#include "../sim/as_recipes.h"
 
 int main(int argc, char** argv) {
   Viewer view(argc, argv);
   const int W = 1008, H = 672;
-  std::vector<uint8_t> memory((256u + 64u) << 20);
-  sloppy::Scene scene(memory.data(), 0, memory.size(), W, H, 1 << 20);
+  std::vector<uint8_t> memory((256u + 64u + 64u + 96u) << 20);
+  const size_t room = memory.size() - (96u << 20);
+  AsRecipes recipes(memory.data(), uint32_t(room));
+  sloppy::Scene scene(memory.data(), 0, room, W, H, 1 << 20);
   view.load(scene);
   const uint32_t map = view.shadows >= 0 ? scene.set_aside(1024 * 4 * 704) : 0;
   const uint32_t graded = view.stage && view.table == 17 ? scene.set_aside(SLOPPY_TABLE_BYTES) : 0;
@@ -44,7 +47,9 @@ int main(int argc, char** argv) {
     Config config = settings_in([](uint32_t r) { return registers[r]; });
     if (view.stage && !graded) config.grade = &grade;
     Golden g(W, H, 2); g.memory = memory.data();
+    if (view.as_recipes) recipes.rewrite(scene.list_address(), scene.count(), view.stage >= 2);
     for (uint32_t t = 0; t < scene.count(); t++) g.draw(triangle_at(&memory[scene.list_address() + t * 64]), config);
+    if (g.n.steps) printf("frame %d: %u pixels, %u colors, %.1f steps and %.1f lookups a pixel, %.1f million steps\n", i, g.n.cooked, g.n.colors, double(g.n.steps) / g.n.cooked, double(g.n.lookups) / g.n.cooked, g.n.steps * 1e-6);
     view.save(g.finish(), W, H, i);
   }
   printf("%d pictures in %s\n", view.frames, view.out.c_str());

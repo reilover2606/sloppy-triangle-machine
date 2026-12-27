@@ -1,5 +1,6 @@
 #include "scene.h"
 #include "squeeze.h"
+#include "recipe.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -264,10 +265,47 @@ int Scene::add_bumps(const uint8_t* rgba, int width, int height, int image, floa
   return int(bumps_.size()) - 1;
 }
 
+// --------------------------------------------------------------------------- recipes
+static const uint32_t MATERIALS = 4096;
+int Scene::add_recipe(const std::string& text, std::string* problem) {
+  Recipe r;
+  std::string wrong = write_recipe(text, r);
+  if (wrong.empty()) {
+    const std::vector<uint8_t> b = r.bytes();
+    if (!extras_) { extras_ = set_aside(most_ * 64); materials_ = extras_ ? set_aside(MATERIALS * 192) : 0; }
+    const uint32_t to = materials_ ? set_aside(uint32_t(b.size())) : 0;
+    if (to) { memcpy(at(to), b.data(), b.size()); recipes_.push_back(to); return int(recipes_.size()) - 1; }
+    wrong = "there isn't enough memory";
+  }
+  if (problem) *problem = wrong;
+  return -1;
+}
+int Scene::add_surroundings(const Surroundings& around) {
+  const int smaller = 2;
+  if (free_ + uint64_t(sloppy_texture_bytes(smaller)) > end_) return -1;
+  const float brighter = std::pow(light.exposure, 1 / 2.2f);
+  for (uint32_t level = 0; level < 7; level++) {
+    const uint32_t side = 256u >> level;
+    for (uint32_t y = 0; y < side; y++) for (uint32_t x = 0; x < side; x++) {
+      const float a = (float(x) + .5f) / float(side) * 2 - 1, b = (float(y) + .5f) / float(side) * 2 - 1, far = std::min(1.f, a * a + b * b), k = 2 * std::sqrt(1 - far);
+      const float d[3] = {a * k, 1 - 2 * far, b * k};
+      float c[3];
+      reflected(d, float(level) / 6, around, light, c);
+      uint32_t t = 0xff000000u;
+      for (int q = 0; q < 3; q++) t |= uint32_t(std::min(255.f, c[q] * brighter * 127.5f + .5f)) << (16 - 8 * q);
+      memcpy(at(free_) + sloppy_texel(smaller, level, x, y), &t, 4);
+    }
+  }
+  images_.push_back({free_, smaller, false, false});
+  free_ += (sloppy_texture_bytes(smaller) + 4095) & ~4095u;
+  return int(images_.size()) - 2;
+}
+int Scene::image_of_bumps(int bumps) { images_.push_back(bumps_[size_t(bumps)].image); return int(images_.size()) - 2; }
+
 // --------------------------------------------------------------------------- drawing
 void Scene::begin(const Camera& camera) { begin(camera, start_); }
 void Scene::begin(const Camera& camera, uint32_t list) {
-  list_ = list; count_ = dropped_ = 0;
+  list_ = list; count_ = dropped_ = 0; material_ = 0;
   view_ = camera.view; near_ = camera.near_distance;
   scale_ = float(height_) / 2 / std::tan(camera.field_of_view / 2);
 }
@@ -327,8 +365,9 @@ int Scene::cut_to_view(Corner* shape, int n) const {
 void Scene::draw(const Mesh& mesh, const Material& material, const Matrix& model, int shift) {
   if (material.opacity <= 0) return;
   const Matrix m = view_ * model;
-  const bool bumps = bumpy && material.bumps >= 0 && !material.unlit;
-  const Image& image = images_[bumps && material.image < 0 ? size_t(bumps_[size_t(material.bumps)].plain) : size_t(material.image + 1)];
+  const bool shaded = material.recipe >= 0 && size_t(material.recipe) < recipes_.size() && material_ < MATERIALS;
+  const bool bumps = !shaded && bumpy && material.bumps >= 0 && !material.unlit;
+  const Image& image = shaded && material.image < 0 ? bright_ : images_[bumps && material.image < 0 ? size_t(bumps_[size_t(material.bumps)].plain) : size_t(material.image + 1)];
   // Normals turn with the inverse of the matrix. These are its rows, but for the size,
   // whose sign matters when the matrix mirrors things.
   float side[3][3];
@@ -336,10 +375,10 @@ void Scene::draw(const Mesh& mesh, const Material& material, const Matrix& model
   const bool mirrored = dot(&model[0], side[0]) < 0;
   float to_light[3] = {-light.direction[0], -light.direction[1], -light.direction[2]};
   normalize(to_light);
-  const bool shines = shiny && material.shine >= 0 && !material.unlit, metal = shines && shines_[size_t(material.shine)].metal;
+  const bool shines = !shaded && shiny && material.shine >= 0 && !material.unlit, metal = shines && shines_[size_t(material.shine)].metal;
   float eye[3];
   for (int k = 0; k < 3; k++) eye[k] = -dot(&view_[k * 4], &view_[12]);
-  if (bumps) {                                  // which way right and up on the image go, around each corner
+  if (bumps || shaded) {                        // which way right and up on the image go, around each corner
     grain_.assign(mesh.vertices.size(), {});
     for (size_t t = 0; t + 2 < mesh.indices.size(); t += 3) {
       const Vertex *a = &mesh.vertices[mesh.indices[t]], *b = &mesh.vertices[mesh.indices[t + 1]], *c = &mesh.vertices[mesh.indices[t + 2]];
@@ -379,8 +418,17 @@ void Scene::draw(const Mesh& mesh, const Material& material, const Matrix& model
   // 128 leaves an image as it is, and everything else is a color up to 255
   float full = material.image >= 0 ? 128 : 255;
   // unless that's not enough: then a white image takes over
-  const bool own_white = wide && material.image < 0 && !bumps && !material.unlit;
-  if (own_white) full = 128;
+  const bool own_white = !shaded && wide && material.image < 0 && !bumps && !material.unlit;
+  if (own_white || shaded) full = 128;
+  if (shaded) {                                 // where the program is, its images and its numbers
+    uint32_t b[48] = {recipes_[size_t(material.recipe)], name(image)};
+    for (int k = 0; k < 3; k++) b[2 + k] = name(material.images[k] >= 0 ? images_[size_t(material.images[k] + 1)] : k ? bright_ : images_[0]);
+    float c[8][4] = {{to_light[0], to_light[1], to_light[2], 0}};
+    for (int k = 0; k < 3; k++) { c[1][k] = brighter * light.sun[k]; c[2][k] = brighter * light.everywhere[k]; }
+    std::copy(material.numbers[0], material.numbers[0] + 20, c[3]);
+    for (int k = 0; k < 32; k++) b[8 + k] = uint32_t(int32_t(std::lround(std::min(31.9f, std::max(-31.9f, c[k / 4][k % 4])) * 4096)));
+    memcpy(at(materials_) + 192 * size_t(material_++), b, 192);
+  }
 
   seen_.resize(mesh.vertices.size() * (material.both_sides ? 2 : 1));
   for (size_t i = 0; i < mesh.vertices.size(); i++) {
@@ -437,8 +485,23 @@ void Scene::draw(const Mesh& mesh, const Material& material, const Matrix& model
       c.sun = material.unlit || lit <= 0 ? 0 : light.shadow >= 0 ? light.shadow * std::min(1.f, 3 * lit) : metal ? .5f * std::min(1.f, 3 * lit) : sun3 / std::max(1e-6f, sun3 + around3);
       if (light.added_right) c.sun = for_squares(c.sun);
       for (int k = 0; k < 3; k++) {
-        const float l = bumps ? all[k] : material.unlit ? 1 : metal ? brighter : together(k, 1, lit, 0);
+        const float l = shaded ? 1 : bumps ? all[k] : material.unlit ? 1 : metal ? brighter : together(k, 1, lit, 0);
         c.rgb[k] = std::min(255.f, full * v.color[k] * material.color[k] * l);
+      }
+      if (shaded) {
+        float toward_eye[3];
+        for (int k = 0; k < 3; k++) toward_eye[k] = eye[k] - (model[k] * p[0] + model[4 + k] * p[1] + model[8 + k] * p[2] + model[12 + k]);
+        normalize(toward_eye);
+        for (int k = 0; k < 3; k++) { c.more[k] = back ? -n[k] : n[k]; c.more[12 + k] = toward_eye[k]; }
+        for (int way = 0; way < 2; way++) {
+          const float* g = &grain_[i][size_t(way * 3)];
+          float w[3];
+          for (int k = 0; k < 3; k++) w[k] = model[k] * g[0] + model[4 + k] * g[1] + model[8 + k] * g[2];
+          const float out = dot(w, n);
+          for (int k = 0; k < 3; k++) w[k] -= out * n[k];
+          if (dot(w, w) > 0) normalize(w);
+          for (int k = 0; k < 3; k++) c.more[4 + 4 * way + k] = w[k];
+        }
       }
       seen_[back * mesh.vertices.size() + i] = c;
     }
@@ -562,9 +625,10 @@ void Scene::put(const Corner* shape, int n, const Image& image, const Material& 
   // Straight down is all along the rim, so a triangle that looks there could cut across the sky. What's far enough
   // below the horizon looks the same all around, so those corners go to the side where the others are.
   float s[MOST], t_[MOST];
-  const Image* bumps = bumpy && material.bumps >= 0 && !material.unlit && !(how >> 16 & 1) ? &bumps_[size_t(material.bumps)].image : nullptr;
+  const bool shaded = material.recipe >= 0 && material_ && !(how >> 16 & 1);
+  const Image* bumps = !shaded && bumpy && material.bumps >= 0 && !material.unlit && !(how >> 16 & 1) ? &bumps_[size_t(material.bumps)].image : nullptr;
   if (bumps) look.light = sloppy_bumps(name(*bumps, less));
-  const Shine* shine = !bumps && shiny && material.shine >= 0 && !material.unlit && !(how >> 16 & 1) ? &shines_[size_t(material.shine)] : nullptr;
+  const Shine* shine = !shaded && !bumps && shiny && material.shine >= 0 && !material.unlit && !(how >> 16 & 1) ? &shines_[size_t(material.shine)] : nullptr;
   if (shine) {
     float side_s = 0, side_t = 0;
     auto deep = [&](int k) { return std::hypot(shape[k].s - .5f, shape[k].t - .5f); };
@@ -598,6 +662,18 @@ void Scene::put(const Corner* shape, int n, const Image& image, const Material& 
     }
     auto sunlit = [&](int q) { return uint32_t(std::min(31.f, std::max(0.f, shape[q].sun * 32 + .5f))); };
     look.how = (look.how & 0x1ffffu) | SLOPPY_SUNLIT(sunlit(0), sunlit(k + 1), sunlit(k));
+    if (shaded) {                                                    // 48 numbers of 10 bits, and the material
+      uint8_t* to = at(extras_) + 64 * size_t(count_);
+      uint32_t bits[17] = {};
+      const int q[3] = {0, k + 1, k};
+      for (int i = 0; i < 48; i++) {
+        const uint64_t v = uint64_t(std::lround(std::min(1.f, std::max(-1.f, shape[q[i / 16]].more[i % 16])) * 511) & 1023) << (i * 10 % 32);
+        bits[i * 10 / 32] |= uint32_t(v); bits[i * 10 / 32 + 1] |= uint32_t(v >> 32);
+      }
+      bits[15] = materials_ + 192 * (material_ - 1);
+      memcpy(to, bits, 64);
+      look.light = (extras_ + 64 * count_) | 15u; look.light_u = look.light_v = 0;
+    }
     const sloppy_corner t[3] = {c[0], c[k + 1], c[k]};               // the machine wants them clockwise
     sloppy_put_look(at(list_) + 64 * size_t(count_++), 64, t, &look);
   }

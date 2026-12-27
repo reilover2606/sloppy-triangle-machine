@@ -884,6 +884,63 @@ So the pixel pipes have no single holdup, and even all of that saves only 4 ms. 
 Without shadows, only models with many triangles gain. Sorting now makes a request to memory for each triangle. The simulated memory
 takes those without a break, but a real port may allow fewer at a time, and then it would gain less.
 
+## Recipes
+
+This branch, `shaders`, tries out what the machine could do if a small program worked out each pixel's color, in place of the fixed texture, light, shine and bumps.
+`main` stays with the fixed ones. **So far this is only a model in software**: the answer key (`sim/recipe.h`) runs the programs, one whole number at a
+time as a circuit would, but there's no circuit for them yet, and `make glb` doesn't have them.
+
+A recipe is text, and [`engine/recipe.h`](engine/recipe.h) has all of the language: 16 kinds of steps, 8 registers of four numbers, up to four images. It can have two parts:
+
+```
+define normal in0
+define sunward c0
+every block                         ; once for each block of pixels that share a color
+  dp3.sat r1.w, normal, sunward
+  mad r1.xyz, c1, r1.w, c2          ; the sun's light, and what comes from everywhere
+every pixel                         ; and this for each pixel
+  tex r0, uv, image0
+  mul r0.xyz, r0, color
+  mul out.xyz, r0, r1
+```
+
+`every block` is where the error budget comes in: the blocks are the ones that coarser colors already use, so a larger budget means that part runs less often.
+
+```bash
+make view MODEL=build/models/ToyCar.glb LOOK=plain RUN="recipe everything zoom 3 color 1"
+```
+
+`recipe` takes `everything`, `sloppier`, `hatched` or a file with your own. In a program it's `Scene::add_recipe`, and `Material.recipe` says who gets it, with three more images and
+20 numbers for each material. Numbers only go from -32 to 32, so something like a pattern across the screen has to take what's after the point first. From the engine a recipe also gets the normal, both directions of the image and the direction to the eye, all blended between the corners.
+
+**Do they look like the fixed ones?** `as-recipes 1` turns everything the circuit does by itself into recipes. On eight models with smooth textures, at most
+0.02% of a picture's pixels change by more than 8 of 255. There's one real difference: the circuit cuts colors off at white before the light comes, and recipes don't. Looks with
+flat colors, such as comic, don't have their bands yet.
+
+| The machine's own | Steps |
+| --- | --- |
+| Texture and corner colors | 2 |
+| with metal shine | 4 |
+| with gloss | 4, or 8 when light is added right |
+| with bumps | 6 |
+| holes, glow | 1 and 3 more |
+
+**What's new:** `everything` has bumps, reflections that are sharp or blurred, and how rough and metal it is, all from pixel to pixel. The circuit can have only bumps or
+reflections, and metal only for a whole triangle. `sloppier` is the same, but works out light and reflections once for each block. `hatched` is a pen drawing that hatches where it's dark.
+
+| 1008x672, budget of 4 pixels | `everything` | `sloppier` | Pixels that differ by more than 8 of 255 | `hatched`, without blocks |
+| --- | --- | --- | --- | --- |
+| Toy car | 23.3 million steps | 8.4 | 1.6% | 14.7 |
+| Damaged helmet | 8.2 | 2.5 | 9.7% | 5.2 |
+| Corset | 7.0 | 2.0 | 1.8% | 4.4 |
+| Water bottle | 7.6 | 2.0 | 4.8% | 4.8 |
+
+`everything` takes 35 steps for each pixel, and `sloppier` 9 to 13. Sixteen processors at 150 MHz would do 2.4 billion steps a second, so the toy car would take about 10 ms or 3.5 ms. That's an estimate: it takes
+one step per clock for granted, and textures that are always there. `everything` reads four textures for each pixel where the machine now
+reads one or two, so that's the first thing a circuit would have to solve. The helmet shows what sharing costs: fine bumps in something that reflects get blocky.
+
+`make test-recipes` checks the text's mistakes, 140,000 random steps against floating point, blocks, and 240 triangles as the circuit does them and as recipes.
+
 ## How big, and how fast
 
 As Yosys counts it for a Lattice ECP5, the whole machine with textures at 1008x672:

@@ -14,6 +14,7 @@ int main(int argc, char** argv) {
   clk_half = 500000 / view.mhz;
   power_on(room, {"", (view.mhz * 250 + 999) / 1000, (view.mhz * 50 + 999) / 1000, view.slower}, nullptr);
   sloppy::Scene scene(ram->at(LISTS), LISTS, room, WIDTH, HEIGHT, MOST);
+  if (!view.recipe.empty() || view.as_recipes) { printf("FAILED: the circuit has no recipes yet, only the preview does\n"); return 1; }
   view.load(scene);
   sloppy_textures(dev, ART, 1);
   ram->from = LISTS + MOST * 64; ram->to = scene.set_aside(16);            // the textures

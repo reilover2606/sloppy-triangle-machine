@@ -7,8 +7,10 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <memory>
 #include <vector>
 #include "textures.h"
+#include "recipe.h"
 
 // x, y in 1/16 pixel; u, v in 1/16 texel. texture: 0 for the frame's, or as in texture_unit.
 struct Tri { int x[3], y[3], z[3]; uint8_t c[3][3]; int u[3] = {}, v[3] = {}; uint32_t texture = 0; bool perspective = false, holes = false, fine = false, glow = false; bool shadow = false; int opacity = 0, surface = 0;      // opacity: of glass, in 1/256, or 0 for solid; shadow: glass that a pixel has only once; surface: a number from 0 to 15, for outlines
@@ -32,7 +34,7 @@ struct Config {
 };
 struct Pixel { uint8_t r, g, b; uint16_t back; bool operator==(const Pixel& o) const {
   return r == o.r && g == o.g && b == o.b && back == o.back; } };
-struct Counts { uint32_t triangles = 0, tiles = 0, ztests = 0, colors = 0, solid = 0, layers = 0, merged = 0, lights = 0; };
+struct Counts { uint32_t triangles = 0, tiles = 0, ztests = 0, colors = 0, solid = 0, layers = 0, merged = 0, lights = 0; uint32_t steps = 0, lookups = 0, cooked = 0; };      // of recipes, and pixels made by them
 
 inline int64_t isqrt(int64_t v) {
   int64_t r = 0;
@@ -143,6 +145,10 @@ class Golden {
     struct Tile { int coarse = -1; Shared color[16], light[16]; };
     const int across = x1 / 8 - x0 / 8 + 1;
     std::vector<Tile> shared(across * (y1 / 8 - y0 / 8 + 1));
+    // or a recipe in place of all that: see engine/recipe.h
+    std::unique_ptr<Shaded> recipe;
+    if ((t.light & 31) == 15) recipe.reset(new Shaded(memory, t.light & ~63u));
+    std::vector<Registers> kept_by(recipe && most_color ? shared.size() * 16 : 0);
     for (int y = y0; y <= y1; y++) for (int x = x0; x <= x1; x++) {
       const int64_t e0 = edge(0, 1, x * 16 + 8, y * 16 + 8), e1 = edge(1, 2, x * 16 + 8, y * 16 + 8),
                     e2 = edge(2, 0, x * 16 + 8, y * 16 + 8);
@@ -165,6 +171,7 @@ class Golden {
       Shared& own = rate ? tile.color[block(rate)] : alone;
       Shared& lamp = light_rate ? tile.light[block(light_rate)] : alone_light;
       int64_t kept = own.color;
+      int recipe_sun = 0;
       int u = mix(t.u[0], t.u[1], t.u[2]), v = mix(t.v[0], t.v[1], t.v[2]);
       uint64_t zs = 0;
       if (t.perspective) {                        // u*z over z, both blended
@@ -186,7 +193,7 @@ class Golden {
         }
         return s[(fv >= 128) * 2 + (fu >= 128)];
       };
-      auto size_here = [&] {
+      auto size_for = [&](int rate) {
         int shrink = even_shrink;
         if (t.perspective) {
           const int here = steps + 3 * 16 * 8 - 3 * golden_log(zs);
@@ -194,8 +201,36 @@ class Golden {
         }
         return std::min(8 - smaller, shrink + rate + std::min(flatten, tile.coarse));
       };
+      auto size_here = [&] { return size_for(rate); };
+      if (recipe) {
+        ShaderInputs in;
+        in.u = u; in.v = v; in.smaller = smaller; in.glow = t.glow;
+        const int side = 1024 >> smaller;
+        in.uv = {{Shader::keep(int64_t(u) * 256 / side), Shader::keep(int64_t(v) * 256 / side), 0, 0}};
+        for (int i = 0; i < 3; i++) in.color.v[i] = int((t.c[0][i] * wa + t.c[1][i] * wb + t.c[2][i] * wc) >> 11);
+        in.color.v[3] = int((t.sun[0] * wa + t.sun[1] * wb + t.sun[2] * wc) >> 9);
+        in.pos = {{x * 64 + 32, y * 64 + 32, z >> 4, 4096}};
+        int64_t part[3] = {wa, wb, wc};           // of each corner, right for the distance
+        if (t.perspective) {
+          part[0] = int64_t((uint64_t(wa) * t.z[0] << 16) / zs); part[1] = int64_t((uint64_t(wb) * t.z[1] << 16) / zs); part[2] = 65536 - part[0] - part[1];
+        }
+        for (int i = 0; i < 16; i++) { int64_t sum = 0; for (int q = 0; q < 3; q++) sum += recipe->in[q][i] * part[q]; in.in[i / 4].v[i % 4] = int(sum * 513 >> 22); }
+        Registers alone_here, &mine = rate ? kept_by[size_t(&tile - &shared[0]) * 16 + size_t(block(rate))] : alone_here;
+        if (!mine.done) {
+          in.halvings = smaller + size_for(rate); mine.r[8].v[3] = in.color.v[3]; mine.done = true; n.colors++;
+          Shader::run(recipe->block, *recipe, memory, in, mine, n.steps, n.lookups);
+        }
+        n.cooked++;
+        Registers now = mine;
+        in.halvings = smaller + size_for(0);
+        if (!now.gone) Shader::run(recipe->pixel, *recipe, memory, in, now, n.steps, n.lookups);
+        if (now.gone) continue;
+        kept = 0;
+        for (int i = 0; i < 3; i++) kept |= int64_t(std::min(top, std::max(0, (now.r[8].v[i] * (255 * one) + 2048) >> 12))) << (10 * i);
+        recipe_sun = std::min(63, std::max(0, now.r[8].v[3] >> 6));
+      }
       int light[3] = {128, 128, 128};
-      if (t.light) {
+      if (t.light && !recipe) {
         auto place = [&](int c, int off) { return int32_t(uint32_t((c << 4 >> (t.light & 15)) + off) << 11) >> 11; };      // 21 bits
         auto shine = [&](int c) { return int((int64_t(c & 1023) * wa + int64_t(c >> 10 & 1023) * wb + int64_t(c >> 20 & 1023) * wc) >> 8) >> (t.light & 15); };
         const bool own = t.light & 16, bumps = (t.light & 24) == 24;
@@ -214,7 +249,8 @@ class Golden {
           for (int& l : light) l = std::min(255, std::max(0, l + by));
         }
       }
-      if (cfg.smooth && count) {
+      if (recipe) {
+      } else if (cfg.smooth && count) {
         if (own.level < 0) { own.level = size_here(); n.colors++; }
         int wash[3];
         const uint32_t near = between(own, own.color >= 0, t.texture ? t.texture & ~63u : Textures::address, t.texture & 16, own.level + smaller,
@@ -246,12 +282,13 @@ class Golden {
       if (kept & HOLE) continue;
       Layer it{z, cov, {uint16_t(kept & 1023), uint16_t(kept >> 10 & 1023), uint16_t(kept >> 20 & 1023)}, uint8_t(t.surface)};
       it.glass = t.opacity != 0; it.shadow = it.glass && t.shadow;
-      if (t.light && !(kept & GLOW)) for (int i = 0; i < 3; i++) {
+      if (t.light && !recipe && !(kept & GLOW)) for (int i = 0; i < 3; i++) {
         const int c = it.c[i], l = light[i];
         const int m = l * one;                 // about the root of both squares together
         it.c[i] = uint16_t(std::min(top, !(t.light & 32) ? c * l >> 7 : cfg.squares ? std::max({c, m, c - c / 8 + m / 2, m - m / 8 + c / 2}) : c + m));
       }
-      if (!(kept & GLOW)) it.sun = uint8_t((t.sun[0] * wa + t.sun[1] * wb + t.sun[2] * wc) >> 15);
+      if (recipe) it.sun = uint8_t(recipe_sun);
+      else if (!(kept & GLOW)) it.sun = uint8_t((t.sun[0] * wa + t.sun[1] * wb + t.sun[2] * wc) >> 15);
       if (cov >= 255 && !it.glass) { s = it; n.solid++; continue; }
       if (cfg.sun.map) continue;                // only solid things throw shadows
       n.layers++;
