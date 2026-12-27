@@ -39,6 +39,20 @@ inline int64_t isqrt(int64_t v) {
   for (int64_t b = int64_t(1) << 31; b; b >>= 1) if ((r + b) * (r + b) <= v) r += b;
   return r;
 }
+// About 2^n / d and 16 times the square root of v, from tables: see quick_recip.v and quick_root.v
+inline int highest_bit(uint64_t v) { int top = 0; while (v >> top > 1) top++; return top; }
+inline int64_t golden_recip(uint64_t d, int n) {
+  const int top = highest_bit(d);
+  const int64_t rest = int64_t((unsigned __int128)d << 40 >> top >> 19) & 0x1fffff, i = 512 + (rest >> 12);
+  auto at = [](int64_t x) { return ((int64_t(1) << 31) / x + 1) / 2; };
+  return (at(i) - ((at(i) - at(i + 1)) * (rest & 4095) >> 12)) << (n - top) >> 21;
+}
+inline int64_t golden_root(uint64_t v) {
+  const int top = highest_bit(v);
+  const int64_t rest = int64_t((unsigned __int128)v << 40 >> top >> 20) & 0xfffff, i = 256 + (rest >> 12);
+  auto at = [&](int64_t x) { return isqrt(x << (32 + top % 2)); };
+  return (at(i) + ((at(i + 1) - at(i)) * (rest & 4095) >> 12)) * 2 >> (17 - top / 2);
+}
 inline int floordiv(int a, int b) { return a >= 0 ? a / b : -((-a + b - 1) / b); }
 inline int golden_level(const Config& c, const int err[3], int scale, int dist) {
   if (c.lod && c.budget) for (int l = 0; l < 3; l++) if (int64_t(err[l]) * scale <= int64_t(c.budget) * dist) return l;
@@ -48,7 +62,7 @@ inline int golden_level(const Config& c, const int err[3], int scale, int dist) 
 inline int golden_ramp(int64_t e, int64_t band) {
   int64_t m = e < 0 ? -e : e;
   if (2 * m >= band) return e < 0 ? 0 : 256;
-  int64_t d = int64_t((unsigned __int128)m * ((int64_t(1) << 32) / band) >> 24);
+  int64_t d = int64_t((unsigned __int128)m * golden_recip(uint64_t(band), 32) >> 24);
   return int(e < 0 ? 128 - d : 128 + d);
 }
 
@@ -113,9 +127,9 @@ class Golden {
     for (int k = 0; k < 3; k++) {
       const int64_t dx = t.x[(k + 1) % 3] - t.x[k], dy = t.y[(k + 1) % 3] - t.y[k];
       owns[k] = dy < 0 || (dy == 0 && dx < 0);
-      band[k] = std::max<int64_t>(1, isqrt((dx * dx + dy * dy) * 256) * cfg.budget / 16);
+      band[k] = std::max<int64_t>(1, golden_root(uint64_t(dx * dx + dy * dy)) * cfg.budget / 16);
     }
-    const int64_t recip = (int64_t(1) << 40) / area;
+    const int64_t recip = golden_recip(uint64_t(area), 40);
     auto share = [&](int64_t e) { return e <= 0 ? int64_t(0) : e >= area ? int64_t(65536)
                                        : int64_t((unsigned __int128)e * recip >> 24); };
     const int64_t flat = int64_t(t.u[1] - t.u[0]) * (t.v[2] - t.v[0]) - int64_t(t.v[1] - t.v[0]) * (t.u[2] - t.u[0]);
