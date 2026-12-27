@@ -20,6 +20,7 @@ template <class M> struct Memory {
   Speed speed;
   bool chaos = false;                 // say no at random, to test the handshakes
   uint64_t read_beats = 0, write_beats = 0;
+  uint32_t from = 0, to = 0; uint64_t beats_between = 0;            // how much is read there
   std::string problem;                // a broken rule
 
   Memory(size_t size, Speed s) : own(size), bytes(own), speed(s) {}
@@ -99,6 +100,7 @@ template <class M> struct Memory {
       for (uint32_t i = 0; i < b.beats; i++)
         returning.push_back({b.addr + 16 * i, start + uint64_t(i + 1) * speed.beat + speed.latency});
       read_beats += b.beats;
+      if (b.addr >= from && b.addr < to) beats_between += b.beats;
     }
   }
 };

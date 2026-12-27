@@ -173,12 +173,12 @@ class Golden {
         u = int(uz / zs); v = int(vz / zs);
       }
       // between four texels of one size of a texture, which a block shares
-      auto between = [&](Shared& q, bool chosen, uint32_t start, int size, int pu, int pv, int out[3]) {
+      auto between = [&](Shared& q, bool chosen, uint32_t start, bool squeezed, int size, int pu, int pv, int out[3]) {
         if (!chosen) { q.u = pu >> 8; q.v = pv >> 8; }
         auto past = [](int d) { return std::min(256, std::max(0, d)); };
         const int fu = past(pu - q.u * 256), fv = past(pv - q.v * 256), side = 1024 >> size;
         uint32_t s[4];
-        for (int k = 0; k < 4; k++) s[k] = texture_texel(memory, start, size, (q.u + k % 2) & (side - 1), (q.v + k / 2) & (side - 1));
+        for (int k = 0; k < 4; k++) s[k] = (squeezed ? squeezed_texel : texture_texel)(memory, start, size, (q.u + k % 2) & (side - 1), (q.v + k / 2) & (side - 1));
         for (int i = 0; i < 3; i++) {
           auto of = [&](int k) { return int(s[k] >> (16 - 8 * i) & 255); };
           out[i] = ((of(0) * (256 - fu) + of(1) * fu) * (256 - fv) + (of(2) * (256 - fu) + of(3) * fu) * fv) >> 16;
@@ -202,11 +202,11 @@ class Golden {
         if (bumps) {                                                 // the light depends on which way the texel leans
           if (!chosen) lamp.level = size_here();
           int lean[3];
-          between(lamp, chosen, t.light & ~63u, lamp.level + smaller, (u << 4 >> lamp.level) - 128, (v << 4 >> lamp.level) - 128, lean);
+          between(lamp, chosen, t.light & ~63u, t.light & 1, lamp.level + smaller, (u << 4 >> lamp.level) - 128, (v << 4 >> lamp.level) - 128, lean);
           auto by = [&](int c) { return mix(c & 1023, c >> 10 & 1023, c >> 20 & 1023) - 512; };
           const int lit = lean[2] + (((lean[0] - 128) * by(t.lu) + (lean[1] - 128) * by(t.lv)) >> 7);
           for (int& l : light) l = std::min(255, std::max(0, lit));
-        } else between(lamp, chosen, t.light & ~63u, 0, own ? shine(t.lu) : place(u, t.lu), own ? shine(t.lv) : place(v, t.lv), light);
+        } else between(lamp, chosen, t.light & ~63u, false, 0, own ? shine(t.lu) : place(u, t.lu), own ? shine(t.lv) : place(v, t.lv), light);
         if (!chosen) { lamp.light = 0; n.lights++; }
         if (cfg.bands && !(t.light & 32)) {                          // the brightest of the three moves to the middle of its step, the others along with it
           const int top = std::max({light[0], light[1], light[2]}), by = (top >> cfg.bands << cfg.bands | 1 << (cfg.bands - 1)) - top;
@@ -216,7 +216,7 @@ class Golden {
       if (cfg.smooth && count) {
         if (own.level < 0) { own.level = size_here(); n.colors++; }
         int wash[3];
-        const uint32_t near = between(own, own.color >= 0, t.texture ? t.texture & ~63u : Textures::address, own.level + smaller,
+        const uint32_t near = between(own, own.color >= 0, t.texture ? t.texture & ~63u : Textures::address, t.texture & 16, own.level + smaller,
                                       (u << 4 >> own.level) - 128, (v << 4 >> own.level) - 128, wash);
         own.color = 0;
         kept = t.holes && !(near >> 31) ? HOLE : t.glow && !(near >> 24 & 1) ? GLOW : 0;
@@ -377,7 +377,7 @@ class Golden {
     if (!line) return s;
     return Layer{nearest, 256, {uint8_t(style.ink_color >> 16), uint8_t(style.ink_color >> 8), uint8_t(style.ink_color)}, 0, true};
   }
-  uint32_t own_texel(uint32_t texture, int level, int x, int y) const { return texture_texel(memory, texture & ~63u, level, x, y); }
+  uint32_t own_texel(uint32_t texture, int level, int x, int y) const { return (texture & 16 ? squeezed_texel : texture_texel)(memory, texture & ~63u, level, x, y); }
   std::vector<Layer> solid;
   std::vector<std::vector<Layer>> layers;
 };

@@ -85,9 +85,13 @@ class Scene {
   // machine does, a multiple of 4096. A part of it holds the list, by default for 65536 triangles.
   Scene(void* memory, uint32_t address, size_t bytes, int width, int height, uint32_t most_triangles = 65536);
 
+  // Images and bumps of more than 128 texels take an eighth of the memory, and are read much faster, but their colors are a little off. See squeeze.h.
+  // It counts for what's added after setting it. Pictures of what things reflect are never squeezed.
+  bool squeeze = true;
+
   // rgba is 4 bytes a pixel, row by row from the top. Any size will do, but it's stored as a
   // square of at most 1024. glow, if given, has the same size: what shines by itself.
-  // Below the cutoff, alpha counts as see-through. Returns the image's number, or -1 if memory is full.
+  // Below the cutoff, alpha counts as see-through: use 0 if the material has no cutout. Returns the image's number, or -1 if memory is full.
   int add_image(const uint8_t* rgba, int width, int height, const uint8_t* glow = nullptr, int cutoff = 128);
 
   // A picture of what something reflects that is as rough as this, 0 for a mirror to 1. One will do for everything
@@ -143,7 +147,7 @@ class Scene {
   uint32_t depth_at(float distance) const;            // the machine's depth, for sloppy_ink and sloppy_distance
 
  private:
-  struct Image { uint32_t address; int smaller; bool glows; };
+  struct Image { uint32_t address; int smaller; bool glows, squeezed; };
   struct Shine { Image image; bool metal; float roughness; Surroundings around; };
   struct Bumps { Image image; int plain; };           // plain: an image of the same size that changes nothing, for just a color
   // seen from the camera; z is how far ahead. s, t: the place on what's reflected, 0 to 1, or how much lighter it
@@ -154,7 +158,9 @@ class Scene {
   // how: SLOPPY_ bits of its own. lift: how much nearer than it is, in the machine's depth
   void put(const Corner* c, int n, const Image& image, const Material& material, uint32_t how, float lift = 0);
   uint8_t* at(uint32_t address) { return memory_ + (address - start_); }
-  int store(const std::vector<uint32_t>& texels, int smaller, bool glows);
+  int store(const std::vector<uint32_t>& texels, int smaller, bool glows, bool squeezed = false);
+  static uint32_t name(const Image& image, int less = 0);       // for a triangle's look, with this many halvings
+
 
   uint8_t* memory_;
   uint32_t start_, end_, free_, list_, most_, count_ = 0, dropped_ = 0;

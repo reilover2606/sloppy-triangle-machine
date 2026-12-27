@@ -19,6 +19,7 @@
 // A triangle can name a texture of its own instead of the frame's. In its record:
 //   bytes 44 to 47: where the texture starts, a multiple of 64, plus how many times
 //                   smaller than 1024x1024 it is: 0 to 8 halvings
+//                   plus 16 if it's squeezed: its blocks are 8 bytes, in the same order. See unsqueeze
 //   byte 48:        1: correct for distance   2: see-through   4: always color every pixel
 //                   8: glows where a texel's fourth byte is even: drawn as it is
 //                   bits 4 to 7: the surface's number, for outlines, see ink_test
@@ -47,6 +48,7 @@ module texture_unit #(
   input              in_valid,
   output             in_ready,
   input      [25:0]  in_start,       // the texture, in blocks
+  input              in_squeezed,    // its blocks are 8 bytes
   input      [1:0]   in_count_log,   // 0, 1, 2: average 1, 2 or 4 textures
   input      [3:0]   in_smaller,     // halvings from 1024x1024, 0 to 8
   input              in_see_through, in_glows,
@@ -69,7 +71,7 @@ module texture_unit #(
   // memory: 64 bytes at a time, answers in order and never refused
   output             ask_valid,
   input              ask_ready,
-  output     [31:0]  ask_addr,
+  output     [31:0]  ask_addr,       // see texture_store
   input              rvalid,
   input      [127:0] rdata
 );
@@ -92,13 +94,14 @@ module texture_unit #(
   wire        look = smooth ? s_look : in_valid && in_fresh && !stall;
   assign in_ready = smooth ? s_ready && !hold_f : !stall && (!in_fresh || final_image);
   wire [25:0] s_start;
+  wire        s_squeezed;
   wire [3:0]  s_smaller;
-  cell_pick #(.TW(30)) pick (
+  cell_pick #(.TW(31)) pick (
     .clk(clk), .reset(reset), 
-    .in_on(1'b1), .in_tag({in_start, in_smaller}), .in_off_u(-21'd128), .in_off_v(-21'd128),
+    .in_on(1'b1), .in_tag({in_squeezed, in_start, in_smaller}), .in_off_u(-21'd128), .in_off_v(-21'd128),
     .in_valid(smooth && in_valid && !hold_f), .in_ready(s_ready), .in_fresh(in_fresh), .in_block(in_block), .in_level(in_level), .in_u({in_u, 4'd0}), .in_v({in_v, 4'd0}),
     .out_valid(s_valid), .out_miss(s_miss), .out_place(s_place), .out_fu(s_fu), .out_fv(s_fv), .out_hold(s_hold),
-    .want_empty(s_empty), .want(s_cell), .want_tag({s_start, s_smaller}), .want_pop(s_look && final_block));
+    .want_empty(s_empty), .want(s_cell), .want_tag({s_squeezed, s_start, s_smaller}), .want_pop(s_look && final_block));
 
   // 1: the texel in that size of the texture
   reg         v1, v2, v3, v4, v5;
@@ -107,22 +110,24 @@ module texture_unit #(
   wire [9:0]  inside_it = 10'h3ff >> level1;
   reg  [1:0]  image1, image2;
   reg  [25:0] start1;
+  reg         squeezed1, squeezed2;
   reg  [LINES_LOG-1:0] start2;
   reg  [2:0]  kind1, kind2, kind3, kind4, kind5;     // {the last one of its color, how many to average; smooth: corner}
   // 2: its block
   reg  [16:0] first1;                        // where this size starts, in blocks
   reg  [25:0] first2;
+  reg         last2;
   reg  [15:0] near2;
   reg  [3:0]  inner1;                        // smooth: where the cell's first texel is in its block
   reg  [3:0]  level2, inner2, inner3, inner4, inner5;
-  // 3: the block's address, and its place in the cache
-  reg  [25:0] line3;
+  // 3: the block's address, and its place in the cache. Its number: {which eighth of what's there, whether it's squeezed, address}
+  reg  [29:0] line3;
   reg  [LINES_LOG-1:0] place3, place4, place5;
   // 4: what is there now. 5: is it the same block?
-  reg  [25:0] line4, line5;
-  reg  [26:0] tag4;
+  reg  [29:0] line4, line5;
+  reg  [30:0] tag4;
   reg         miss5;
-  reg  [26:0] tags [0:(1<<LINES_LOG)-1];     // {valid, line}
+  reg  [30:0] tags [0:(1<<LINES_LOG)-1];     // {valid, line}
   reg  [LINES_LOG-1:0] clear_at;
   wire [LINES_LOG-1:0] near_place = near2[LINES_LOG-1:0];
   wire [LINES_LOG-1:0] mix_place  = {image2, {(LINES_LOG-2){1'b0}}} ^ {{(LINES_LOG-8){1'b0}}, level2, 4'd0}
@@ -138,16 +143,17 @@ module texture_unit #(
     tu <= smooth ? s_cell[9:0] + {9'd0, corner[0]} : in_u[13:4] >> in_level;
     tv <= smooth ? s_cell[19:10] + {9'd0, corner[1]} : in_v[13:4] >> in_level;
     image1 <= smooth ? 2'd0 : image; level1 <= smooth ? s_cell[23:20] + s_smaller : in_level + in_smaller;
-    start1 <= smooth ? s_start : in_start; start2 <= start1[LINES_LOG-1:0];
+    start1 <= smooth ? s_start : in_start; squeezed1 <= smooth ? s_squeezed : in_squeezed; squeezed2 <= squeezed1; start2 <= start1[LINES_LOG-1:0];
     kind1 <= smooth ? {final_block, corner} : {final_image, in_count_log};
     kind2 <= kind1; kind3 <= kind2; kind4 <= kind3; kind5 <= kind4;
     for (i = 0; i < 8; i = i + 1) begin near2[2*i] <= tu[i+2] && inside_it[i+2]; near2[2*i+1] <= tv[i+2] && inside_it[i+2]; end
-    first2 <= start1 + {7'd0, image1, first1};
+    // (the lowest bits of where a size starts are only used by the last one, which has just one block)
+    first2 <= start1 + (squeezed1 ? {12'd0, first1[16:3]} : {7'd0, image1, first1}); last2 <= first1[2];
     inner1 <= {s_cell[11:10], s_cell[1:0]}; inner2 <= smooth ? inner1 : {tv[1:0], tu[1:0]}; level2 <= level1; image2 <= image1;
-    line3 <= first2 + {10'd0, near2}; place3 <= near_place ^ mix_place; inner3 <= inner2;
+    line3 <= {squeezed2 ? {near2[2] | last2, near2[1:0]} : 3'd0, squeezed2, first2 + (squeezed2 ? {13'd0, near2[15:3]} : {10'd0, near2})}; place3 <= near_place ^ mix_place; inner3 <= inner2;
     line4 <= line3; place4 <= place3; inner4 <= inner3; tag4 <= tags[place3];
     line5 <= line4; place5 <= place4; inner5 <= inner4; miss5 <= tag4 != {1'b1, line4};
-    if (clearing) tags[clear_at] <= 27'd0;
+    if (clearing) tags[clear_at] <= 31'd0;
     else if (v3) tags[place3] <= {1'b1, line3};
     if (reset) begin
       image <= 2'd0; corner <= 2'd0; clearing <= 1'b1; clear_at <= 0;
@@ -162,15 +168,15 @@ module texture_unit #(
   // --------------------------------------------------------------- the memory
   localparam BLOG = 7;                       // room for 32 blocks of 4 beats
   wire         ask_empty, r_empty, r_pop;
-  wire [25:0]  ask_line;
+  wire [29:0]  ask_line;
   wire [127:0] r_data;
   wire         filled_block;
   reg  [5:0]   owed;                         // blocks asked for and not in the cache yet
-  sync_fifo #(.DW(26), .LOG(5)) asks (
+  sync_fifo #(.DW(30), .LOG(5)) asks (
     .clk(clk), .reset(reset), .push(v5 && miss5), .pop(ask_valid && ask_ready), .din(line5),
     .head(ask_line), .empty(ask_empty), .quiet(), .nearly_full());
   assign ask_valid = !ask_empty;
-  assign ask_addr  = {ask_line, 6'd0};
+  assign ask_addr  = {ask_line[25:0], ask_line[29:27], 2'd0, ask_line[26]};
   sync_fifo #(.DW(128), .LOG(BLOG)) answers (
     .clk(clk), .reset(reset), .push(rvalid), .pop(r_pop), .din(rdata),
     .head(r_data), .empty(r_empty), .quiet(), .nearly_full());

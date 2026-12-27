@@ -516,21 +516,21 @@ module pixel_pipe #(
     end
   endgenerate
 
-  // how its triangle is textured: {light map, smallest size, glows, see-through, halvings, count, start}
-  wire [105:0]    n_look;
+  // how its triangle is textured: {squeezed, light map, smallest size, glows, see-through, halvings, count, start}
+  wire [106:0]    n_look;
   generate
     if (TEXTURE != 0) begin : g_look
       reg         look_we;
       reg  [SL-1:0] look_slot;
-      reg  [105:0] look;
+      reg  [106:0] look;
       always @(posedge clk) begin
         look_we <= tri_we; look_slot <= tri_slot;
-        look <= {light[79:62], light[49:0], 4'd8 - tex[3:0], tex[35], tex[33], tex[3:0],
+        look <= {tex[4], light[79:62], light[49:0], 4'd8 - tex[3:0], tex[35], tex[33], tex[3:0],
                  tex[31:0] == 0 ? {tex_count_log, tex_base[31:6]} : {2'd0, tex[31:6]}};
       end
-      tri_field #(.SL(SL), .DW(106)) f_look (.clk(clk), .we(look_we), .waddr(look_slot), .d(look), .raddr(n_slot), .now(n_look), .q());
+      tri_field #(.SL(SL), .DW(107)) f_look (.clk(clk), .we(look_we), .waddr(look_slot), .d(look), .raddr(n_slot), .now(n_look), .q());
     end else begin : g_no_look
-      assign n_look = 106'd0;
+      assign n_look = 107'd0;
     end
   endgenerate
 
@@ -549,7 +549,7 @@ module pixel_pipe #(
 
   // that decision is kept in a register along with the pixel
   wire          m_ready;
-  reg  [105:0]  m_look;
+  reg  [106:0]  m_look;
   reg           m_valid, m_fresh, m_l_fresh;
   reg  [3:0]    m_l_block;
   reg  [23:0]   m_rgb;
@@ -585,7 +585,7 @@ module pixel_pipe #(
       always @(posedge clk) misses <= {1'b0, x_miss} + {1'b0, l_miss};
       assign ev_miss = misses;
       texture_unit #(.PW(PW+2)) texture (
-        .clk(clk), .reset(reset), .in_start(m_look[25:0]), .in_count_log(m_look[27:26]), .in_smaller(m_look[31:28]),
+        .clk(clk), .reset(reset), .in_start(m_look[25:0]), .in_squeezed(m_look[106]), .in_count_log(m_look[27:26]), .in_smaller(m_look[31:28]),
         .in_see_through(m_look[32]), .in_glows(m_look[33]),
         .in_level(m_level), .smooth(smooth), .in_block(m_data[PW-TL-2 -: 4]),
         .in_valid(m_valid && l_ready), .in_ready(x_ready), .in_fresh(m_fresh), .in_u(m_uv[15:0]), .in_v(m_uv[31:16]),
