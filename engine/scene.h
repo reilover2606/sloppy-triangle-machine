@@ -36,6 +36,7 @@ struct Mesh {
 struct Material {
   int image = -1;                       // from add_image, or -1 for just a color
   float color[3] = {1, 1, 1};           // times the image; 1 leaves it as it is
+  float opacity = 1;                    // below 1 it's glass: how much of what's behind it is hidden. No need to sort
   bool cutout = false;                  // nothing is drawn where the image is see-through
   bool both_sides = false;
   bool unlit = false;                   // the light doesn't change it

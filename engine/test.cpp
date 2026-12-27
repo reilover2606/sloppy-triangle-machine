@@ -1,6 +1,7 @@
 // Checks scene.cpp against rays. The eye is inside a box that's stretched, turned and
 // often mirrored, with a repeating image, so every pixel must be covered, by the right
 // side and the right part of the image. Half of the boxes are drawn from behind.
+#include <algorithm>
 #include <cmath>
 #include <map>
 #include <random>
@@ -12,6 +13,37 @@ static std::map<uint32_t, uint32_t> registers;
 #include "../sim/golden.h"
 #include "../sim/settings.h"
 using namespace sloppy;
+
+// Panes of glass and one solid wall, facing the eye, drawn in a random order, next to what
+// light does. Returns how far off the pixels are, at worst or on average.
+static double stacks(std::mt19937& rng, std::vector<uint8_t>& memory, int most, bool soft, bool worst) {
+  auto F = [&](float a, float b) { return a + (b - a) * float(rng() % 100001) / 100000; };
+  const int W = 64, H = 48;
+  double off = 0; int counted = 0;
+  for (int round = 0; round < 200; round++) {
+    Scene scene(memory.data(), 0, memory.size(), W, H, 4096);
+    struct Sheet { float z, opacity, color[3]; };
+    std::vector<Sheet> sheets{{F(5, 20), 1, {F(0, 1), F(0, 1), F(0, 1)}}};
+    for (int n = int(rng() % unsigned(most + 1)); n > 0; n--) sheets.push_back({F(2, 24), F(.02f, .98f), {F(0, 1), F(0, 1), F(0, 1)}});
+    std::shuffle(sheets.begin(), sheets.end(), rng);
+    scene.begin(Camera());
+    for (auto& s : sheets) {
+      Mesh m; Material a;
+      for (int k = 0; k < 4; k++) { Vertex v; v.position[0] = k == 1 || k == 2 ? 100.f : -100.f; v.position[1] = k >= 2 ? 100.f : -100.f; v.position[2] = -s.z; v.normal[2] = 1; m.vertices.push_back(v); }
+      m.indices = {0, 1, 2, 0, 2, 3}; a.unlit = true; a.opacity = s.opacity; std::copy(s.color, s.color + 3, a.color);
+      scene.draw(m, a, identity());
+    }
+    Golden g(W, H, 2); g.memory = memory.data();
+    Config config; config.budget = soft ? 64 : 0; config.soft = soft; config.textures = 1;
+    for (uint32_t t = 0; t < scene.count(); t++) g.draw(triangle_at(&memory[t * 64]), config);
+    const auto picture = g.finish();
+    std::sort(sheets.begin(), sheets.end(), [](const Sheet& a, const Sheet& b) { return a.z > b.z; });
+    float want[3] = {};
+    for (auto& s : sheets) for (int k = 0; k < 3; k++) want[k] += (s.color[k] * 255 - want[k]) * s.opacity;
+    for (auto& p : picture) { const uint8_t c[3] = {p.r, p.g, p.b}; for (int k = 0; k < 3; k++) { const double d = std::abs(c[k] - want[k]); off = worst ? std::max(off, d) : off + d; counted++; } }
+  }
+  return worst ? off : off / counted;
+}
 
 int main() {
   std::mt19937 rng(7);
@@ -84,6 +116,14 @@ int main() {
     const double average = counted > 2000 ? off / counted : 0;
     worst = std::max(worst, average);
     if (holes || average > 12) { printf("FAILED: box %d: %d pixels show through, colors are off by %.1f on average (both sides: %d)\n", round, holes, average, material.both_sides); return 1; }
+  }
+  // With soft edges on, the seams of the wall's own triangles need layers too: so only one pane is sure to be right.
+  for (bool soft : {false, true}) {
+    const int sure = soft ? 1 : 2;
+    const double off = stacks(rng, memory, sure, soft, true);
+    if (off > 4) { printf("FAILED: %d panes of glass are off by %.1f\n", sure, off); return 1; }
+    printf("glass%s: up to %d in a row, no color off by more than %.1f of 255. On average, up to two: %.2f, four: %.1f, six: %.1f\n", soft ? " with soft edges on" : "", sure, off,
+           stacks(rng, memory, 2, soft, false), stacks(rng, memory, 4, soft, false), stacks(rng, memory, 6, soft, false));
   }
   printf("PASSED: %d boxes from inside, nothing shows through, colors at most %.1f of 255 off on average\n", tried, worst);
 }

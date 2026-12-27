@@ -102,7 +102,7 @@ std::string Model::load(const std::string& name, Scene& scene, float crease) {
   if (cgltf_load_buffers(&options, f, name.c_str()) != cgltf_result_success || cgltf_validate(f) != cgltf_result_success) return name + " is damaged or incomplete";
 
   // images: a picture, what shines on it and where it's cut out are one image to the machine
-  std::map<std::tuple<const cgltf_image*, const cgltf_image*, int>, int> images;
+  std::map<std::tuple<const cgltf_image*, const cgltf_image*, int>, std::pair<int, float>> images;      // its number, and how solid it is on average
   std::string problem;
   auto pixels = [&](const cgltf_image* image, int& w, int& h) {
     int parts;
@@ -126,18 +126,21 @@ std::string Model::load(const std::string& name, Scene& scene, float crease) {
     else if (m->has_pbr_specular_glossiness) { view = &m->pbr_specular_glossiness.diffuse_texture; factor = m->pbr_specular_glossiness.diffuse_factor; }
     if (factor) for (int k = 0; k < 3; k++) o.color[k] = shown(factor[k]);
     o.cutout = m->alpha_mode != cgltf_alpha_mode_opaque; o.both_sides = m->double_sided; o.unlit = m->unlit;
-    if (m->alpha_mode == cgltf_alpha_mode_blend) missing.insert("glass and other half see-through things (they are solid or cut out)");
+    const bool blend = m->alpha_mode == cgltf_alpha_mode_blend;
+    if (blend && factor) o.opacity = factor[3];
+    if (m->has_transmission) o.opacity *= 1 - .8f * m->transmission.transmission_factor;      // real glass, without its reflections: mostly clear
     const cgltf_image* color = view && view->texture ? view->texture->image : nullptr;
     const float* e = m->emissive_factor;
     const float shine = std::max({e[0], e[1], e[2]});
     const cgltf_image* glow = shine > 0 && m->emissive_texture.texture ? m->emissive_texture.texture->image : nullptr;
     if (shine > .5f && !m->emissive_texture.texture && !color) { o.unlit = true; for (int k = 0; k < 3; k++) o.color[k] = shown(e[k]); }
     if (!color) { view = nullptr; return o; }
-    const int cutoff = m->alpha_mode == cgltf_alpha_mode_mask ? int(m->alpha_cutoff * 255) : o.cutout ? 128 : 0;
+    const int cutoff = m->alpha_mode == cgltf_alpha_mode_mask ? int(m->alpha_cutoff * 255) : blend ? 16 : 0;
     const auto key = std::make_tuple(color, glow, cutoff);
     auto known = images.find(key);
     if (known == images.end()) {
       int w = 0, h = 0, gw = 0, gh = 0, n = -1;
+      float solid = 1;
       uint8_t *p = pixels(color, w, h), *g = p && glow ? pixels(glow, gw, gh) : nullptr;
       if (p) {
         std::vector<uint8_t> same;
@@ -146,13 +149,20 @@ std::string Model::load(const std::string& name, Scene& scene, float crease) {
           for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) for (int k = 0; k < 3; k++)
             same[(size_t(y) * w + x) * 4 + k] = uint8_t(std::min(255.f, g[(size_t(y) * gh / h * gw + size_t(x) * gw / w) * 4 + k] * shown(std::min(1.f, e[k]))));
         }
+        if (blend) {                                  // one opacity for all of it, but for where there's nothing
+          double sum = 0, seen = 0;
+          int least = 255, most = 0;
+          for (size_t i = 3; i < size_t(w) * h * 4; i += 4) if (p[i] >= cutoff) { sum += p[i]; seen++; least = std::min(least, int(p[i])); most = std::max(most, int(p[i])); }
+          if (seen) solid = float(sum / seen / 255);
+          if (seen && most - least > 64) missing.insert("images that are clearer in some places than in others (they get one opacity)");
+        }
         n = scene.add_image(p, w, h, g ? same.data() : nullptr, cutoff);
         if (n < 0) problem = "there isn't enough memory for the images in " + name;
       }
       stbi_image_free(p); stbi_image_free(g);
-      known = images.insert({key, n}).first;
+      known = images.insert({key, {n, solid}}).first;
     }
-    o.image = known->second;
+    o.image = known->second.first; o.opacity *= known->second.second;
     if (o.image < 0) view = nullptr;
     return o;
   };

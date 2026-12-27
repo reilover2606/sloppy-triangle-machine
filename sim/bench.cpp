@@ -33,7 +33,7 @@ static void send(const Tri& t) {
     x |= uint64_t(uint16_t(t.x[i])) << (16 * i); y |= uint64_t(uint16_t(t.y[i])) << (16 * i);
     z |= uint64_t(uint16_t(t.z[i])) << (16 * i);
   }
-  m->tri_x = x; m->tri_y = y; m->tri_z = z; m->tri_tex = 0; for (int i = 0; i < 3; i++) m->tri_light[i] = 0;
+  m->tri_x = x; m->tri_y = y; m->tri_z = z; m->tri_tex = uint64_t(t.opacity) << 40; for (int i = 0; i < 3; i++) m->tri_light[i] = 0;
   uint32_t w[3] = {0, 0, 0};                    // {c, b, a}, each {r, g, b}
   for (int i = 0; i < 3; i++) for (int k = 0; k < 3; k++) {
     const int bit = 24 * i + 8 * (2 - k);
@@ -106,10 +106,11 @@ static int run_random(int frames, unsigned seed) {
     std::vector<Tri> list;
     const int style = f % 6;
     auto shade = [&](Tri& t) { for (int i = 0; i < 3; i++) { t.z[i] = style == 1 ? 1000 + R(0, 2) : R(1, 65535);
-                                                            for (int k = 0; k < 3; k++) t.c[i][k] = R(0, 255); } };
+                                                            for (int k = 0; k < 3; k++) t.c[i][k] = R(0, 255); }
+                                 t.opacity = R(0, 2) ? 0 : R(1, 255); };
     if (style == 5) {
-      // a jittered sheet of triangles: hard edges must cover every pixel exactly once
-      const int N = R(3, 9); std::vector<int> px, py;
+      // a jittered sheet of triangles: hard edges must cover every pixel exactly once. Glass has those even with soft edges on
+      const int N = R(3, 9), pane = R(0, 1) ? R(1, 255) : 0; std::vector<int> px, py;
       for (int j = 0; j <= N; j++) for (int i = 0; i <= N; i++) {
         const bool rim = i == 0 || j == 0 || i == N || j == N;
         const int sx = WIDTH * 16 / N, sy = HEIGHT * 16 / N;
@@ -119,9 +120,9 @@ static int run_random(int frames, unsigned seed) {
       }
       for (int j = 0; j < N; j++) for (int i = 0; i < N; i++) {
         const int a = j * (N + 1) + i, q[2][3] = {{a, a + 1, a + N + 2}, {a, a + N + 2, a + N + 1}};
-        for (auto& v : q) { Tri t; shade(t); for (int k = 0; k < 3; k++) { t.x[k] = px[v[k]]; t.y[k] = py[v[k]]; t.z[k] = 500; } list.push_back(t); }
+        for (auto& v : q) { Tri t; shade(t); t.opacity = pane; for (int k = 0; k < 3; k++) { t.x[k] = px[v[k]]; t.y[k] = py[v[k]]; t.z[k] = 500; } list.push_back(t); }
       }
-      c.soft = false; settle(c);
+      c.soft = c.soft && pane; settle(c);
     } else for (int i = R(0, 150); i > 0; i--) {
       Tri t; shade(t);
       const int cx = R(-100, WIDTH * 16 + 100), cy = R(-100, HEIGHT * 16 + 100);

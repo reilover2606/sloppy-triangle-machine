@@ -155,7 +155,7 @@ static void put(uint32_t a, const Tri& t) {
   if (t.holes) look.how |= SLOPPY_SEE_THROUGH;
   if (t.fine) look.how |= SLOPPY_FINE;
   if (t.glow) look.how |= SLOPPY_GLOW;
-  look.how |= SLOPPY_SURFACE(t.surface);
+  look.how |= SLOPPY_SURFACE(t.surface) | SLOPPY_GLASS(t.opacity);
   sloppy_put_look(ram->at(a), REC, c, &look);
 }
 static Tri get(uint32_t a) { return triangle_at(ram->at(a), TEXTURE); }      // and back, for triangles that software wrote
@@ -206,6 +206,7 @@ static int run_random(int frames, unsigned seed) {
     for (size_t i = 0; i < allowed.size() + (mixed != nullptr); i++) {
       const auto& whole = i < allowed.size() ? allowed[i] : *mixed; const uint32_t bg = i < allowed.size() ? bgs[i] : mixed_bg;
       size_t at = 0; while (at < whole.size() && screen.last[at] == whole[at]) at++;
+      if (at == whole.size()) { good++; unclear += whole[corner] == bg; return; }        // only mixed gets here
       while (at < screen.last.size() && screen.last[at] == bg) at++;
       if (at == screen.last.size()) { broken++; return; }
     }
@@ -271,7 +272,7 @@ static int run_random(int frames, unsigned seed) {
     const uint32_t bg = uint32_t(rng()) & 0xffffff;
     // The machine takes the color as a screen frame ends, but the picture only once the
     // last answers for the old one are in. If those are late, the new picture can get
-    // the old color for a frame. It is cut short then, or it wouldn't be so late.
+    // the old color for a frame. It's usually cut short then, but not if those answers were just a little late.
     const auto early = on_screen(g, bgs.back()); const uint32_t old_bg = bgs.back();
     allowed.push_back(on_screen(g, bg)); bgs.push_back(bg);
     mixed = &early; mixed_bg = old_bg;
@@ -282,7 +283,10 @@ static int run_random(int frames, unsigned seed) {
     while (!sloppy_showing(dev, PICTURES[back])) { tick(); if (clocks > limit) die(name + ": never shown"); }
     // let what was on screen finish; from then on it must be the new picture
     const uint64_t until = screen.frames + 1; while (screen.frames < until) tick();
-    allowed.erase(allowed.begin()); bgs.erase(bgs.begin()); mixed = nullptr;
+    allowed.erase(allowed.begin()); bgs.erase(bgs.begin());
+    // if it let go right after a frame ended, before that was counted here, the one with the old color is still to come
+    while (screen.frames < until + 1) tick();
+    mixed = nullptr;
     const uint64_t more = screen.frames + R(0, 2); while (screen.frames < more) tick();
     showing = PICTURES[back]; back ^= 1;
   }

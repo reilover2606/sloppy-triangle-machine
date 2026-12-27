@@ -269,7 +269,7 @@ savings at 4 px, against the exact picture:
 
 ### Two layers are enough
 
-Only soft edges use the see-through layers. When a pixel has one too many, the two closest in
+Soft edges and [glass](#glass) use the see-through layers. When a pixel has one too many, the two closest in
 depth merge: coverages add up, and the color comes from whichever covers more. Throwing away the
 farthest, as this machine used to, lets background show through.
 
@@ -442,7 +442,7 @@ These took this long on the circuit at 150 MHz (1008x672, two frames each):
 
 Most of that is the picture itself, not the model: an almost empty one takes 3.8 ms.
 
-What it can't show: glass and other half see-through things (they are solid or cut out), shine and
+What it can't show: images that are clearer in some places than in others (they get one opacity), reflections in glass, shine and
 bumps from metal, roughness and normal maps, shapes that morph, shadows, and compressed GLB files (Draco,
 meshopt, KTX2, WebP). Images are stored as squares of at most 1024. `make view` says what it left out of a file,
 except for shine and bumps.
@@ -453,6 +453,32 @@ nothing may show through and the images must be in the right place.
 The samples are from Khronos's [glTF-Sample-Assets](https://github.com/KhronosGroup/glTF-Sample-Assets), and aren't
 part of this repository. The milk truck and the walking man are by Cesium (CC BY 4.0), the fox is by PixelMannen (CC0), with
 animation by tomkranis and conversion by @AsoboStudio and @scurest (both CC BY 4.0); the lantern, boom box and avocado are Microsoft's (CC0).
+
+## Glass
+
+A triangle can be glass: `SLOPPY_GLASS(opacity)` in its `how`, or `material.opacity` in `engine/`, says how much of
+what's behind it is hidden. **Nothing has to be sorted.** Each pixel already kept two see-through layers in order of depth, for
+soft edges, and glass uses the same two. All looks, images and light work on it. GLB files that say `BLEND` or have
+transmission come out as glass.
+
+| | How it blends |
+|---|---|
+| Soft edges | They add up: two halves of a pixel make a whole one |
+| Glass | It multiplies: behind two panes that each hide half, a quarter is left |
+
+- **Up to two panes in front of something are right,** in any order: `make test-engine` finds no color more than 1.5 of 255 off.
+- **With more, the two that are closest together become one,** in the color of whichever hides more. Random stacks of up to four panes
+  in random colors are 2.4 of 255 off on average, and up to six 7.8. Panes of the same color hardly show it.
+- **Glass has hard edges,** even with soft edges on, or every seam between a pane's triangles would show as a line.
+- **With soft edges on, only one pane is sure to be right.** The seams of the solid triangles behind it need layers as well.
+- **Glass has no outlines,** but lines behind it show through.
+
+On the circuit at 150 MHz, with every pixel checked: a vase of flowers takes 8.1 ms (14,036 triangles, plain), a candle in a glass 7.7 ms
+from close by, and a broken window 4.6 ms. Solid scenes take as long as before. It needs about 1% more logic (23,600
+LUT4 and 67,300 registers for two pipes, as Yosys counts), 6 more multipliers and no more memory. The clock speed hasn't been measured
+again with it.
+
+The candle and the window are by Eric Chadwick for Wayfair (CC BY 4.0). The vase is by Eric Chadwick, with flowers by Rico Cilliers (CC0).
 
 ## Two pixels per clock
 

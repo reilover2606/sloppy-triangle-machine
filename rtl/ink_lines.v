@@ -17,17 +17,17 @@ module ink_lines #(parameter PIPES = 1, parameter K = 2) (
   input  [19:0]        in_line,        // address where the row starts
   input  [10:0]        in_column,      // of the first lane, in the square
   input  [PIPES*44-1:0]   in_solid,    // {surface number, depth, rgb}
-  input  [PIPES*K*48-1:0] in_layers,
+  input  [PIPES*K*49-1:0] in_layers,
   input  [PIPES*40-1:0]   in_above,    // {two above, one above}, each {surface number, depth}
   output               out_step, out_last,
   output [9:0]         out_x, out_y,
   output [19:0]        out_line,
   output [10:0]        out_column,
   output [PIPES*41-1:0]   out_solid,   // {is it ink, depth, rgb}
-  output [PIPES*K*48-1:0] out_layers
+  output [PIPES*K*49-1:0] out_layers
 );
   localparam TEST = 6;                 // clocks from a pixel leaving the ring to knowing about its line
-  localparam SW = PIPES*(44 + K*48);
+  localparam SW = PIPES*(44 + K*49);
   wire        on = ink[24];
   wire [15:0] from = ink[40:25], thick = ink[56:41];
   genvar g;
@@ -41,7 +41,7 @@ module ink_lines #(parameter PIPES = 1, parameter K = 2) (
   wire [19:0]        b_line;
   wire [10:0]        b_column;
   wire [PIPES*44-1:0] b_solid;
-  wire [PIPES*K*48-1:0] b_layers;
+  wire [PIPES*K*49-1:0] b_layers;
   generate
     if (PIPES == 2) begin : g_ring
       pixel_ring #(.DW(SW+57)) ring (.clk(clk), .push(in_step),
@@ -114,7 +114,7 @@ module ink_lines #(parameter PIPES = 1, parameter K = 2) (
   wire [9:0]          c_x, c_y;
   wire [19:0]         c_line;
   wire [10:0]         c_column;
-  wire [PIPES*K*48-1:0] c_layers;
+  wire [PIPES*K*49-1:0] c_layers;
   clock_ring #(.DW(PW), .N(TEST)) along (.clk(clk), .d({b_first, b_last, b_i, b_x, b_y, b_line, b_column, b_solid, b_layers}),
     .q({c_first, c_last, c_i, c_x, c_y, c_line, c_column, c_solid, c_layers}));
   generate
@@ -144,7 +144,7 @@ module ink_lines #(parameter PIPES = 1, parameter K = 2) (
   reg  [PIPES*16-1:0]  o1_top, o2_z;
   reg  [PIPES*44-1:0]  o1_solid;
   reg  [PIPES*24-1:0]  o2_rgb;
-  reg  [PIPES*K*48-1:0] o1_layers, o2_layers;
+  reg  [PIPES*K*49-1:0] o1_layers, o2_layers;
   reg  [51:0]          o1_along, o2_along;
   always @(posedge clk) begin
     o1_step <= !reset && c_step[TEST]; o2_step <= !reset && o1_step;

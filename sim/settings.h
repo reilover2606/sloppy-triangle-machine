@@ -24,7 +24,7 @@ inline Tri triangle_at(const uint8_t* p, bool textured = true) {
     for (int j = 0; j < 3; j++) t.c[q][j] = p[14 + 3 * q - j];
   }
   if (textured) {
-    memcpy(&t.texture, p + 44, 4); t.perspective = p[48] & 1; t.holes = p[48] & 2; t.fine = p[48] & 4; t.glow = p[48] & 8; t.surface = p[48] >> 4;
+    memcpy(&t.texture, p + 44, 4); t.perspective = p[48] & 1; t.holes = p[48] & 2; t.fine = p[48] & 4; t.glow = p[48] & 8; t.surface = p[48] >> 4; t.opacity = p[49];
     memcpy(&t.light, p + 52, 4); memcpy(&t.lu, p + 56, 4); memcpy(&t.lv, p + 60, 4);
   }
   return t;

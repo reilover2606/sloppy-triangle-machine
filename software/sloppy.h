@@ -109,6 +109,10 @@ enum {
  * SLOPPY_NO_INK there are none. */
 #define SLOPPY_SURFACE(number) ((uint32_t)(number) << 4)
 #define SLOPPY_NO_INK SLOPPY_SURFACE(15)
+/* Add this to how for glass: how much of what's behind it is hidden, from 1 to 255 in 256.
+ * Draw it in any order. A pixel keeps two panes in front of what's solid; with more, the
+ * two that are closest together count as one. Glass has no outlines, and its edges are hard. */
+#define SLOPPY_GLASS(opacity) ((uint32_t)(opacity) << 8)
 
 /* A square texture, 1024 >> smaller texels wide, is stored with its smaller versions
  * after it, down to 4x4. The texel at x, y of version level (0 is the full one) is
@@ -151,7 +155,7 @@ static inline void sloppy_put_look(void *to, uint32_t bytes, const sloppy_corner
   }
   if (look) {
     for (i = 0; i < 4; i++) t[44 + i] = (uint8_t)(look->texture >> (8 * i));
-    t[48] = (uint8_t)look->how;
+    t[48] = (uint8_t)look->how; t[49] = (uint8_t)(look->how >> 8);
     for (i = 0; i < 4; i++) {
       t[52 + i] = (uint8_t)(look->light >> (8 * i));
       t[56 + i] = (uint8_t)(look->light_u >> (8 * i)); t[60 + i] = (uint8_t)(look->light_v >> (8 * i));

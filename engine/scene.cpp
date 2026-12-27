@@ -195,6 +195,7 @@ void Scene::backdrop(uint32_t color) {
 }
 
 void Scene::draw(const Mesh& mesh, const Material& material, const Matrix& model, int shift) {
+  if (material.opacity <= 0) return;
   const Matrix m = view_ * model;
   const Image& image = images_[size_t(material.image + 1)];
   // Normals turn with the inverse of the matrix. These are its rows, but for the size,
@@ -302,6 +303,7 @@ void Scene::put(const Corner* shape, int n, const Image& image, const Material& 
   sloppy_look look = {0, SLOPPY_PERSPECTIVE | SLOPPY_SURFACE(surface), 0, 0, 0};
   look.texture = sloppy_texture(image.address + sloppy_level_start(uint32_t(image.smaller), uint32_t(less)), uint32_t(image.smaller + less));
   if (material.cutout) look.how |= SLOPPY_SEE_THROUGH;
+  if (material.opacity < 255.5f / 256) look.how |= SLOPPY_GLASS(std::max(1L, std::lround(material.opacity * 256)));
   if (material.fine) look.how |= SLOPPY_FINE;
   if (image.glows) look.how |= SLOPPY_GLOW;
   for (int k = 1; k + 1 < n; k++) {
