@@ -22,7 +22,7 @@ module triangle_setup #(
   input      [47:0]  in_z,          // {c, b, a}, larger is nearer, never 0
   input      [71:0]  in_rgb,        // {c, b, a}
   input      [47:0]  in_u, in_v,    // {c, b, a}, texels, 4 fraction bits
-  input      [47:0]  in_tex,        // see texture_unit
+  input      [48:0]  in_tex,        // see texture_unit
   input      [67:0]  in_light,      // see light_unit
   output             out_valid,
   input              out_ready,
@@ -31,11 +31,11 @@ module triangle_setup #(
 );
   wire        back_idle, front_valid, front_idle;
   wire [47:0]  fx, fy;
-  wire [331:0] fc;
+  wire [332:0] fc;
   wire [50:0]  fex, fey;
   wire signed [EW-1:0] farea;
   wire [39:0]  fbox;
-  triangle_front #(.EW(EW), .CW(332)) front (
+  triangle_front #(.EW(EW), .CW(333)) front (
     .clk(clk), .reset(reset), .soft_on(soft_on), .budget(budget), .sway(sway),
     .x_first(x_first), .x_last(x_last), .y_first(y_first), .y_last(y_last),
     .in_valid(in_valid), .in_ready(in_ready), .in_x(in_x), .in_y(in_y), .in_corners({in_light, in_tex, in_v, in_u, in_z, in_rgb}),
@@ -51,7 +51,7 @@ module triangle_setup #(
   assign idle      = back_idle && front_idle;
 
   reg [47:0]  x, y;
-  reg [331:0] corners;
+  reg [332:0] corners;
   reg [50:0]  ex, ey;
   reg signed [EW-1:0] area;
   reg [39:0]  box;
@@ -192,7 +192,7 @@ module triangle_setup #(
   always @(posedge clk)
     near_box <= {box[39:30] - x_first, box[29:20] - x_first, box[19:10] - y_first, box[9:0] - y_first};
   assign out_data = {near_box, e_flat, bias_flat, dex_flat, dey_flat,
-                     area, recip, band_flat, rband_flat, level, lod, corners[331:264], corners[263:216], pv, pu, corners[119:0]};
+                     area, recip, band_flat, rband_flat, level, lod, corners[332:265], corners[264:216], pv, pu, corners[119:0]};
 
   always @(posedge clk) begin
     if (back_idle) begin

@@ -194,6 +194,37 @@ void Scene::backdrop(uint32_t color) {
   }
 }
 
+// Keeps the part of a shape where inside isn't negative. Returns how many corners that has.
+template <class Corner, class Inside> static int cut(Corner* shape, int n, Inside inside) {
+  float d[64]; int out = 0;
+  for (int k = 0; k < n; k++) { d[k] = inside(shape[k]); out += d[k] < 0; }
+  if (!out) return n;
+  Corner kept[64]; int made = 0;
+  for (int k = 0; k < n; k++) {
+    const int o = (k + 1) % n;
+    if (d[k] >= 0) kept[made++] = shape[k];
+    if ((d[k] >= 0) != (d[o] >= 0)) {
+      // always from the inside out, so that the triangle next door gets the very same corner
+      const int i = d[k] >= 0 ? k : o, e = d[k] >= 0 ? o : k;
+      const float f = d[i] / (d[i] - d[e]);
+      const float *from = &shape[i].x, *to = &shape[e].x;
+      float* made_at = &kept[made++].x;
+      for (int j = 0; j < 8; j++) made_at[j] = from[j] + (to[j] - from[j]) * f;
+    }
+  }
+  std::copy(kept, kept + made, shape);
+  return made;
+}
+int Scene::cut_to_view(Corner* shape, int n) const {
+  const float past = 16 / scale_;                                      // what's cut off is cut 16 pixels outside
+  const float right = float(width_) / 2 / scale_ + past, top = float(height_) / 2 / scale_ + past;
+  n = cut(shape, n, [&](const Corner& s) { return s.z - near_; });
+  n = cut(shape, n, [&](const Corner& s) { return s.z * right - s.x; });
+  n = cut(shape, n, [&](const Corner& s) { return s.z * right + s.x; });
+  n = cut(shape, n, [&](const Corner& s) { return s.z * top - s.y; });
+  return cut(shape, n, [&](const Corner& s) { return s.z * top + s.y; });
+}
+
 void Scene::draw(const Mesh& mesh, const Material& material, const Matrix& model, int shift) {
   if (material.opacity <= 0) return;
   const Matrix m = view_ * model;
@@ -230,8 +261,6 @@ void Scene::draw(const Mesh& mesh, const Material& material, const Matrix& model
       seen_[back * mesh.vertices.size() + i] = c;
     }
   }
-  const float right = float(width_) / 2 / scale_, top = float(height_) / 2 / scale_;
-  const float past = 16 / scale_;                                      // what's cut off is cut 16 pixels outside
   for (size_t t = 0; t + 2 < mesh.indices.size(); t += 3) {
     uint32_t q[3] = {mesh.indices[t], mesh.indices[t + 1], mesh.indices[t + 2]};
     if (mirrored) std::swap(q[1], q[2]);
@@ -244,44 +273,82 @@ void Scene::draw(const Mesh& mesh, const Material& material, const Matrix& model
       if (!material.both_sides) continue;
       std::swap(q[1], q[2]);
     }
-    Corner shape[9];
+    Corner shape[MOST];
     for (int k = 0; k < 3; k++) shape[k] = seen_[q[k] + (back ? mesh.vertices.size() : 0)];
-    int n = 3;
-    for (int plane = 0; plane < 5 && n >= 3; plane++) {
-      auto inside = [&](const Corner& s) {
-        switch (plane) {
-          case 0:  return s.z - near_;
-          case 1:  return s.z * (right + past) - s.x;
-          case 2:  return s.z * (right + past) + s.x;
-          case 3:  return s.z * (top + past) - s.y;
-          default: return s.z * (top + past) + s.y;
-        }
-      };
-      float d[9]; int out = 0;
-      for (int k = 0; k < n; k++) { d[k] = inside(shape[k]); out += d[k] < 0; }
-      if (!out) continue;
-      Corner cut[9]; int made = 0;
-      for (int k = 0; k < n; k++) {
-        const int o = (k + 1) % n;
-        if (d[k] >= 0) cut[made++] = shape[k];
-        if ((d[k] >= 0) != (d[o] >= 0)) {
-          // always from the inside out, so that the triangle next door gets the very same corner
-          const int i = d[k] >= 0 ? k : o, e = d[k] >= 0 ? o : k;
-          const float f = d[i] / (d[i] - d[e]);
-          const float *from = &shape[i].x, *to = &shape[e].x;
-          float* made_at = &cut[made++].x;
-          for (int j = 0; j < 8; j++) made_at[j] = from[j] + (to[j] - from[j]) * f;
-        }
-      }
-      n = made;
-      std::copy(cut, cut + n, shape);
-    }
+    const int n = cut_to_view(shape, 3);
     const int own = mesh.surfaces.empty() ? 0 : mesh.surfaces[t / 3];
-    if (n >= 3) put(shape, n, image, material, material.ink ? uint32_t((own + shift) % 15) : 15);
+    if (n >= 3) put(shape, n, image, material, SLOPPY_SURFACE(material.ink ? uint32_t((own + shift) % 15) : 15)
+                                   | (material.opacity < 255.5f / 256 ? SLOPPY_GLASS(std::max(1L, std::lround(material.opacity * 256))) : 0));
   }
 }
 
-void Scene::put(const Corner* shape, int n, const Image& image, const Material& material, uint32_t surface) {
+void Scene::shadow(const Mesh& mesh, const Material& material, const Matrix& model, const Ground& ground) {
+  float up[3] = {ground.up[0], ground.up[1], ground.up[2]}, down[3] = {light.direction[0], light.direction[1], light.direction[2]};
+  normalize(up); normalize(down);
+  const float steep = -dot(up, down);
+  if (steep < .02f || ground.edge.size() > 24) return;                 // the light comes from below, or along the ground
+  // as dark as the ground is without the sun
+  const float around = light.everywhere[0] + light.everywhere[1] + light.everywhere[2], sun = (light.sun[0] + light.sun[1] + light.sun[2]) * steep;
+  const float dark = (light.shadow >= 0 ? light.shadow : sun > 0 ? sun / (around + sun) : 0) * std::min(1.f, material.opacity);
+  const uint32_t opacity = uint32_t(std::min(255.f, dark * 256 + .5f));
+  if (!opacity) return;
+
+  // the ground, seen from the camera
+  auto turned = [&](const float* v, float* o) { for (int k = 0; k < 3; k++) o[k] = view_[k] * v[0] + view_[4 + k] * v[1] + view_[8 + k] * v[2]; };
+  auto seen = [&](const float* v, float* o) { turned(v, o); for (int k = 0; k < 3; k++) o[k] += view_[12 + k]; };
+  float normal[3], place[3];
+  turned(up, normal); seen(ground.point, place);
+  const float away = -dot(normal, place);                              // how far the eye is above it
+  if (away <= 0) return;
+  // The shadow has to win from the ground it lies on, with both rounded to 1/16 pixel, and swaying. The ground's
+  // depth changes evenly on screen, so this is how much a corner that's off by so many pixels can change it.
+  const float change = 65535 * near_ * std::sqrt(normal[0] * normal[0] + normal[1] * normal[1]) / (away * scale_);
+  const float lift = 4 + change * 1.4143f * (2 * sway + .125f);        // both ways at once
+  struct Side { float n[3], at; };
+  Side sides[24];
+  const size_t count = ground.edge.size() < 3 ? 0 : ground.edge.size();
+  for (size_t i = 0; i < count; i++) {
+    const float *a = ground.edge[i].data(), *b = ground.edge[(i + 1) % count].data(), along[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]};
+    float in[3], corner[3];
+    cross(up, along, in); normalize(in); turned(in, sides[i].n); seen(a, corner); sides[i].at = dot(sides[i].n, corner);
+  }
+
+  seen_.resize(mesh.vertices.size());
+  for (size_t i = 0; i < mesh.vertices.size(); i++) {
+    const float* p = mesh.vertices[i].position;
+    float w[3], o[3];
+    for (int k = 0; k < 3; k++) w[k] = model[k] * p[0] + model[4 + k] * p[1] + model[8 + k] * p[2] + model[12 + k];
+    const float off[3] = {w[0] - ground.point[0], w[1] - ground.point[1], w[2] - ground.point[2]}, height = dot(off, up);
+    for (int k = 0; k < 3; k++) w[k] += down[k] * height / steep;
+    seen(w, o);
+    seen_[i] = {o[0], o[1], -o[2], mesh.vertices[i].uv[0], mesh.vertices[i].uv[1], {height, 0, 0}};      // the height goes along until it has been cut
+  }
+  float ax[3]; cross(&model[4], &model[8], ax);
+  const bool mirrored = dot(&model[0], ax) < 0;
+  const Image& image = images_[material.cutout ? size_t(material.image + 1) : 0];
+  for (size_t t = 0; t + 2 < mesh.indices.size(); t += 3) {
+    uint32_t q[3] = {mesh.indices[t], mesh.indices[t + 1], mesh.indices[t + 2]};
+    if (mirrored) std::swap(q[1], q[2]);
+    const Corner &a = seen_[q[0]], &b = seen_[q[1]], &c = seen_[q[2]];
+    // Flat on the ground and seen from above, it turns the way it does for the light. Sides that
+    // face away from the light add nothing to a closed shape's shadow.
+    const float ab[3] = {b.x - a.x, b.y - a.y, a.z - b.z}, ac[3] = {c.x - a.x, c.y - a.y, a.z - c.z};
+    float face[3]; cross(ab, ac, face);
+    if (dot(face, normal) <= 0) {
+      if (!material.both_sides) continue;
+      std::swap(q[1], q[2]);
+    }
+    Corner shape[MOST];
+    for (int k = 0; k < 3; k++) shape[k] = seen_[q[k]];
+    int n = cut(shape, 3, [](const Corner& s) { return s.rgb[0]; });     // what's under the ground casts none
+    for (size_t i = 0; i < count; i++) n = cut(shape, n, [&](const Corner& s) { const float at[3] = {s.x, s.y, -s.z}; return dot(sides[i].n, at) - sides[i].at; });
+    n = cut_to_view(shape, n);
+    for (int k = 0; k < n; k++) shape[k].rgb[0] = 0;
+    if (n >= 3) put(shape, n, image, material, SLOPPY_SHADOW(opacity), lift);
+  }
+}
+
+void Scene::put(const Corner* shape, int n, const Image& image, const Material& material, uint32_t how, float lift) {
   // Images repeat, but a corner's place counts only up to 4095 texels. Where a triangle spans more,
   // a smaller version of the image does: that's a whole image itself.
   float u0 = shape[0].u, u1 = u0, v0 = shape[0].v, v1 = v0;
@@ -290,20 +357,19 @@ void Scene::put(const Corner* shape, int n, const Image& image, const Material& 
   int less = 0;
   while (image.smaller + less < 8 && std::max(u1 - u0, v1 - v0) * float(1024 >> (image.smaller + less)) > 4095) less++;
   const float texels = float(1024 >> (image.smaller + less)) * 16;
-  sloppy_corner c[9];
+  sloppy_corner c[MOST];
   for (int k = 0; k < n; k++) {
     const Corner& s = shape[k];
     auto place = [](float v) { return int16_t(std::lround(std::min(2047.f, std::max(-2047.f, v)) * 16)); };
     auto shade = [](float v) { return uint8_t(std::min(255.f, std::max(0.f, v)) + .5f); };
     auto texel = [&](float v) { return uint16_t(std::min(65535.f, std::max(0.f, v * texels + .5f))); };
     c[k] = {place(float(width_) / 2 + s.x / s.z * scale_), place(float(height_) / 2 - s.y / s.z * scale_),
-            uint16_t(std::min(65535.f, std::max(2.f, 65535 * near_ / s.z))),
+            uint16_t(std::min(65535.f, std::max(2.f, 65535 * near_ / s.z + lift))),
             shade(s.rgb[0]), shade(s.rgb[1]), shade(s.rgb[2]), texel(s.u - u0), texel(s.v - v0)};
   }
-  sloppy_look look = {0, SLOPPY_PERSPECTIVE | SLOPPY_SURFACE(surface), 0, 0, 0};
+  sloppy_look look = {0, SLOPPY_PERSPECTIVE | how, 0, 0, 0};
   look.texture = sloppy_texture(image.address + sloppy_level_start(uint32_t(image.smaller), uint32_t(less)), uint32_t(image.smaller + less));
   if (material.cutout) look.how |= SLOPPY_SEE_THROUGH;
-  if (material.opacity < 255.5f / 256) look.how |= SLOPPY_GLASS(std::max(1L, std::lround(material.opacity * 256)));
   if (material.fine) look.how |= SLOPPY_FINE;
   if (image.glows) look.how |= SLOPPY_GLOW;
   for (int k = 1; k + 1 < n; k++) {

@@ -40,6 +40,9 @@ inline bool find_look(const std::string& name, Look& look) {
   return found;
 }
 
+// for Scene::sway
+inline float sway_of(const Look& l) { return float(l.wobble) * 3 / 16; }
+
 // distance is how far away the thing being looked at is: 1 in thick_until and the like.
 inline void apply(sloppy_t m, const Look& l, const Scene& s, float distance, float seconds) {
   sloppy_settings(m, uint32_t(l.budget * 16), (l.coarse_colors ? SLOPPY_COARSER_COLORS : 0) | (l.soft_edges ? SLOPPY_SOFT_EDGES : 0), 1);

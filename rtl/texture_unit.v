@@ -24,6 +24,7 @@
 //                   bits 4 to 7: the surface's number, for outlines, see ink_test
 //   byte 49:        0 for a solid triangle. Otherwise it's glass, and this is how much of what's
 //                   behind it is hidden, in 1/256. See pixel_blend
+//   byte 50:        1 for glass that's a shadow, which a pixel has only once. See layer_insert
 //   bytes 52 to 63: a light map, see light_unit: its address, plus how far apart its texels
 //                   are; then the place on it where u is 0, and where v is
 // A smaller texture is stored like the end of a large one. Its "start" is where the

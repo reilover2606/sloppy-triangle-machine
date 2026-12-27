@@ -22,6 +22,7 @@ class Model {
   float animation_seconds(int n) const;
   void pose(int animation, float seconds);            // -1 for the pose in the file; time wraps around
   void draw(Scene& scene, const Matrix& model, int shift = 0) const;
+  void shadow(Scene& scene, const Matrix& model, const Ground& ground) const;
   void bounds(float low[3], float high[3]) const;     // as posed now
   size_t triangles() const;
   std::string left_out;                               // what's in the file but can't be shown, in words

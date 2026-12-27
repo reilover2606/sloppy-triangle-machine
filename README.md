@@ -443,7 +443,7 @@ These took this long on the circuit at 150 MHz (1008x672, two frames each):
 Most of that is the picture itself, not the model: an almost empty one takes 3.8 ms.
 
 What it can't show: images that are clearer in some places than in others (they get one opacity), reflections in glass, shine and
-bumps from metal, roughness and normal maps, shapes that morph, shadows, and compressed GLB files (Draco,
+bumps from metal, roughness and normal maps, shapes that morph, shadows on anything but flat ground, and compressed GLB files (Draco,
 meshopt, KTX2, WebP). Images are stored as squares of at most 1024. `make view` says what it left out of a file,
 except for shine and bumps.
 
@@ -466,9 +466,9 @@ transmission come out as glass.
 | Soft edges | They add up: two halves of a pixel make a whole one |
 | Glass | It multiplies: behind two panes that each hide half, a quarter is left |
 
-- **Up to two panes in front of something are right,** in any order: `make test-engine` finds no color more than 1.5 of 255 off.
+- **Up to two panes in front of something are right,** in any order: `make test-engine` finds no color more than 1.6 of 255 off.
 - **With more, the two that are closest together become one,** in the color of whichever hides more. Random stacks of up to four panes
-  in random colors are 2.4 of 255 off on average, and up to six 7.8. Panes of the same color hardly show it.
+  in random colors are 2 to 3 of 255 off on average, and up to six 5 to 8. Panes of the same color hardly show it.
 - **Glass has hard edges,** even with soft edges on, or every seam between a pane's triangles would show as a line.
 - **With soft edges on, only one pane is sure to be right.** The seams of the solid triangles behind it need layers as well.
 - **Glass has no outlines,** but lines behind it show through.
@@ -479,6 +479,43 @@ LUT4 and 67,300 registers for two pipes, as Yosys counts), 6 more multipliers an
 again with it.
 
 The candle and the window are by Eric Chadwick for Wayfair (CC BY 4.0). The vase is by Eric Chadwick, with flowers by Rico Cilliers (CC0).
+
+## Shadows
+
+```
+make view MODEL=thing.glb LOOK=pen RUN="ground f0f0f0 tilt 25"
+```
+
+A shadow is the model once more, flattened onto the ground along the light and drawn as black glass. In `engine/`:
+
+```
+sloppy::Ground ground;                         // a point on it, which way is up, and where it ends, if it does
+scene.draw(floor, floor_material, place);      // the ground itself is a mesh like any other
+scene.shadow(mesh, material, model_matrix, ground);
+scene.draw(mesh, material, model_matrix);      // in any order
+```
+
+Flattened triangles overlap, and glass would get darker with every one. So the circuit has one new rule: `SLOPPY_SHADOW(opacity)` is
+glass that a pixel has only once. Where a second one lands, the darker of the two stays. The rest is up to
+`scene.shadow`: it leaves out what's under the ground, cuts the shadow off where the ground ends, keeps the holes of cutout images,
+makes the shadows of glass lighter, and works out from the light how dark they are (or set `scene.light.shadow`). With a look that
+wobbles, set `scene.sway = sloppy::sway_of(look)`, or the ground pokes through.
+
+**Only flat ground gets shadows.** Things don't shade each other or themselves. Shadows have hard edges, and each takes one of a pixel's two
+see-through layers, so behind two panes of glass it's approximate.
+
+With a square of ground and a shadow, on the circuit at 150 MHz, every pixel checked:
+
+| Model | Look | ms |
+|---|---|---|
+| Fox | plain | 6.1 (4.1 without ground and shadow) |
+| Lantern | comic | 6.4 |
+| Walking man | outlines | 6.8 |
+| Milk truck | pen | 8.0 |
+| Flowers in glass vases | plain | 13.9 |
+
+`make test-engine` compares 550 random shadows with rays from the ground to the light. The rule adds about 1% more logic (23,900 LUT4 and 67,500
+registers for two pipes), and 4 more memory blocks.
 
 ## Two pixels per clock
 

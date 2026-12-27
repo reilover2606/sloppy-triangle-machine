@@ -327,6 +327,13 @@ void Model::draw(Scene& scene, const Matrix& model, int shift) const {
   }
 }
 
+void Model::shadow(Scene& scene, const Matrix& model, const Ground& ground) const {
+  for (auto& p : in_->placed) {
+    const Inside::Part& part = in_->parts[p.part];
+    scene.shadow(part.now, part.material, p.skin && !part.joints.empty() ? model : model * in_->world[p.node], ground);
+  }
+}
+
 void Model::bounds(float low[3], float high[3]) const {
   for (int k = 0; k < 3; k++) { low[k] = 1e30f; high[k] = -1e30f; }
   for (auto& p : in_->placed) {

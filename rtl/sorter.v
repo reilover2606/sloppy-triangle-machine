@@ -43,14 +43,14 @@ module sorter #(
 );
   wire         f_valid, f_ready, f_idle;
   wire [47:0]  fx, fy;
-  localparam BEATS = 1 << (SIZE_LOG - 4), UW = SIZE_LOG == 6 ? 212 : 0, RW = 216 + UW;
+  localparam BEATS = 1 << (SIZE_LOG - 4), UW = SIZE_LOG == 6 ? 213 : 0, RW = 216 + UW;
   localparam [31:0] LAST = BEATS - 1;
   localparam [1:0] FINAL = LAST[1:0];
   wire [RW-97:0] fc;
   wire [RW-97:0] corners;
   generate
     if (SIZE_LOG == 6) begin : g_uv
-      assign corners = {rec[497:480], rec[465:448], rec[447:416], rec[399:256], rec[215:96]};
+      assign corners = {rec[497:480], rec[465:448], rec[447:416], rec[400:256], rec[215:96]};
     end else begin : g_no_uv
       assign corners = rec[215:96];
     end
@@ -113,7 +113,7 @@ module sorter #(
   generate
     if (SIZE_LOG == 6) begin : g_uv_beat
       assign uv  = c_rec[216 +: 128];
-      assign how = {14'd0, c_rec[410 +: 18], 14'd0, c_rec[392 +: 18], c_rec[360 +: 32], 16'd0, c_rec[344 +: 16]};
+      assign how = {14'd0, c_rec[411 +: 18], 14'd0, c_rec[393 +: 18], c_rec[361 +: 32], 15'd0, c_rec[344 +: 17]};
     end else begin : g_no_uv_beat
       assign uv  = 128'd0;
       assign how = 128'd0;

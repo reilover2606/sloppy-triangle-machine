@@ -8,7 +8,7 @@
 #include "textures.h"
 
 // x, y in 1/16 pixel; u, v in 1/16 texel. texture: 0 for the frame's, or as in texture_unit.
-struct Tri { int x[3], y[3], z[3]; uint8_t c[3][3]; int u[3] = {}, v[3] = {}; uint32_t texture = 0; bool perspective = false, holes = false, fine = false, glow = false; int opacity = 0, surface = 0;      // opacity: of glass, in 1/256, or 0 for solid; surface: a number from 0 to 15, for outlines
+struct Tri { int x[3], y[3], z[3]; uint8_t c[3][3]; int u[3] = {}, v[3] = {}; uint32_t texture = 0; bool perspective = false, holes = false, fine = false, glow = false; bool shadow = false; int opacity = 0, surface = 0;      // opacity: of glass, in 1/256, or 0 for solid; shadow: glass that a pixel has only once; surface: a number from 0 to 15, for outlines
              uint32_t light = 0; int lu = 0, lv = 0; };      // light: 0 for none, or as in light_unit
 struct Config {
   int budget = 0; bool lod = false, coarse = false, soft = false, coarse_light = false; int shade_clocks = 1, textures = 0;
@@ -70,7 +70,7 @@ struct Paper {
 
 class Golden {
  public:
-  struct Layer { int z, cov; uint8_t c[3]; uint8_t surface = 0; bool line = false, glass = false; };
+  struct Layer { int z, cov; uint8_t c[3]; uint8_t surface = 0; bool line = false, glass = false, shadow = false; };
   int W, H; size_t K; Counts n; const Textures* art;
   const uint8_t* memory = nullptr;          // where triangles with their own texture find it
   Golden(int w, int h, size_t k, const Textures* a = nullptr) : W(w), H(h), K(k), art(a), solid(w * h), layers(w * h) {}
@@ -206,19 +206,23 @@ class Golden {
       }
       if (kept >> 24 & 1) continue;
       Layer it{z, cov, {uint8_t(kept), uint8_t(kept >> 8), uint8_t(kept >> 16)}, uint8_t(t.surface)};
-      it.glass = t.opacity != 0;
+      it.glass = t.opacity != 0; it.shadow = it.glass && t.shadow;
       if (t.light && !(kept >> 25)) for (int i = 0; i < 3; i++) it.c[i] = uint8_t(std::min(255, it.c[i] * light[i] >> 7));
       if (cov >= 255 && !it.glass) { s = it; n.solid++; continue; }
       n.layers++;
       auto& l = layers[y * W + x];
       l.erase(std::remove_if(l.begin(), l.end(), [&](const Layer& q) { return q.z <= s.z; }), l.end());
+      if (it.shadow) {
+        const auto same = std::find_if(l.begin(), l.end(), [](const Layer& q) { return q.shadow; });
+        if (same != l.end()) { same->cov = std::max(same->cov, cov); continue; }
+      }
       l.insert(std::find_if(l.begin(), l.end(), [&](const Layer& q) { return q.z < z; }), it);
       if (l.size() > K) {                       // one too many: the two closest become one
         size_t j = 0;
         for (size_t i = 1; i < K; i++) if (l[i].z - l[i + 1].z <= l[j].z - l[j + 1].z) j = i;
         const Layer &near = l[j], &far = l[j + 1];
         Layer both = near.cov >= far.cov ? near : far;
-        both.z = near.z; both.glass = near.glass || far.glass;
+        both.z = near.z; both.glass = near.glass || far.glass; both.shadow = near.shadow || far.shadow;
         both.cov = std::min(255, near.cov + far.cov - (both.glass ? near.cov * far.cov >> 8 : 0));
         l[j] = both; l.erase(l.begin() + j + 1); n.merged++;
       }

@@ -20,7 +20,7 @@ module scan_out #(
   output reg           busy,
   output reg [BAW-1:0] raddr,       // the same for both pipes' memories
   input  [PIPES*44-1:0]   solid_q,
-  input  [PIPES*K*49-1:0] layers_q,
+  input  [PIPES*K*50-1:0] layers_q,
   output reg           we,
   output reg [BAW-1:0] waddr,
   output [PIPES-1:0]   out_valid,
@@ -74,7 +74,7 @@ module scan_out #(
   assign {a_real, a_first, a_last, a_i, a_x, a_y, a_line, a_column, a_odd} = p[MEM];
 
   reg  [PIPES*44-1:0]   a_solid;
-  reg  [PIPES*K*49-1:0] a_layers;
+  reg  [PIPES*K*50-1:0] a_layers;
   wire [PIPES*40-1:0]   a_above;
   genvar g;
   generate
@@ -83,7 +83,7 @@ module scan_out #(
       wire from = PIPES == 2 && (g[0] ^ p[MEM-1][0]);
       always @(posedge clk) begin
         a_solid[g*44 +: 44] <= solid_q[from*44 +: 44];
-        a_layers[g*K*49 +: K*49] <= layers_q[from*K*49 +: K*49];
+        a_layers[g*K*50 +: K*50] <= layers_q[from*K*50 +: K*50];
       end
       // surface and depth of the two pixels above, for every column of the whole picture
       localparam LOG = PIPES == 2 ? 9 : 10;
@@ -111,7 +111,7 @@ module scan_out #(
   wire [19:0]           l_line;
   wire [10:0]           l_column;
   wire [PIPES*41-1:0]   l_solid;
-  wire [PIPES*K*49-1:0] l_layers;
+  wire [PIPES*K*50-1:0] l_layers;
   ink_lines #(.PIPES(PIPES), .K(K)) lines (
     .clk(clk), .reset(reset), .ink(ink), .in_step(v[MEM]), .in_real(a_real), .in_first(a_first), .in_i(a_i), .in_x(a_x), .in_y(a_y),
     .in_last(a_last), .in_line(a_line), .in_column(a_column), .in_solid(a_solid), .in_layers(a_layers), .in_above(a_above),
@@ -139,7 +139,7 @@ module scan_out #(
       assign l_addr[g*20 +: 20] = l_line + {9'd0, mine};
       assign out_valid[g] = w[BLEND+PAPER] && there[g];
       pixel_blend #(.K(K)) blend (
-        .clk(clk), .solid_in(l_solid[g*41 +: 40]), .layers(l_layers[g*K*49 +: K*49]),
+        .clk(clk), .solid_in(l_solid[g*41 +: 40]), .layers(l_layers[g*K*50 +: K*50]),
         .out_rgb(b_rgb[g*24 +: 24]), .out_back(b_back[g*9 +: 9]));
     end
   endgenerate

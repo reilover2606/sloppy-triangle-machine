@@ -52,6 +52,12 @@ Camera look_at(const float eye[3], const float target[3], float field_of_view, f
 struct Light {
   float direction[3] = {-0.4f, -1.0f, -0.6f};      // the way the light travels
   float sun[3] = {0.75f, 0.73f, 0.68f}, everywhere[3] = {0.38f, 0.4f, 0.46f};
+  float shadow = -1;                    // how dark shadows are, 0 to 1. Below 0: as dark as this light makes them
+};
+// Something flat for shadows to fall on.
+struct Ground {
+  float point[3] = {0, 0, 0}, up[3] = {0, 1, 0};
+  std::vector<std::array<float, 3>> edge;           // where it ends: a convex shape, counterclockwise from above. Empty: nowhere
 };
 
 // Finds the creases: triangles that meet at less than this angle (in degrees) get the same
@@ -77,7 +83,12 @@ class Scene {
   // shift is added to the surface numbers, to tell objects apart that touch.
   void draw(const Mesh& mesh, const Material& material, const Matrix& model, int shift = 0);
 
+  // The shadow of the same mesh on the ground, which has to be drawn as well, like any other mesh. In any order,
+  // but it takes one of the two see-through layers a pixel has. Things don't get shadows, only the ground does.
+  void shadow(const Mesh& mesh, const Material& material, const Matrix& model, const Ground& ground);
+
   Light light;
+  float sway = 0;                                     // how many pixels corners may move each way with sloppy_wobble: see sway_of in looks.h
   uint32_t list_address() const { return list_; }
   uint32_t count() const { return count_; }
   uint32_t dropped() const { return dropped_; }       // triangles there was no room for
@@ -86,7 +97,10 @@ class Scene {
  private:
   struct Image { uint32_t address; int smaller; bool glows; };
   struct Corner { float x, y, z, u, v, rgb[3]; };     // seen from the camera; z is how far ahead
-  void put(const Corner* c, int n, const Image& image, const Material& material, uint32_t surface);
+  static const int MOST = 40;                         // corners a triangle can have after all the cutting
+  int cut_to_view(Corner* shape, int n) const;
+  // how: SLOPPY_ bits of its own. lift: how much nearer than it is, in the machine's depth
+  void put(const Corner* c, int n, const Image& image, const Material& material, uint32_t how, float lift = 0);
   uint8_t* at(uint32_t address) { return memory_ + (address - start_); }
   int store(const std::vector<uint32_t>& texels, int smaller, bool glows);
 

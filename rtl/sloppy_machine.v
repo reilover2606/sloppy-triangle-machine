@@ -40,7 +40,7 @@ module sloppy_machine #(
   input      [47:0]  tri_x, tri_y, tri_z,
   input      [71:0]  tri_rgb,
   input      [47:0]  tri_u, tri_v,   // place on the texture: texels, 4 fraction bits
-  input      [47:0]  tri_tex,        // which texture, how, and how much glass hides: see texture_unit
+  input      [48:0]  tri_tex,        // which texture, how, and how much glass hides: see texture_unit
   input      [67:0]  tri_light,      // light map: see light_unit
   input              end_frame,
   output             ready_for_frame,
@@ -69,7 +69,7 @@ module sloppy_machine #(
   localparam STRIDE = PIPES == 2 ? (WIDTH + 15) / 16 * 8 : WIDTH;
   localparam BANK = STRIDE*HEIGHT, BAW = $clog2(BANK);
   localparam [31:0] LAST = BANK - 1;
-  localparam BW = 40 + 6*EW + 6*DW + EW + 41 + 72 + 99 + 4 + 12 + 68 + 48 + 192 + 48 + 72;
+  localparam BW = 40 + 6*EW + 6*DW + EW + 41 + 72 + 99 + 4 + 12 + 68 + 49 + 192 + 48 + 72;
 
   localparam MEM = 4;       // clocks a memory read takes, end to end
 
@@ -116,7 +116,7 @@ module sloppy_machine #(
   wire [47:0] z;
   wire [95:0] tex_u, tex_v;       // times z, for perspective
   wire signed [11:0] lod;
-  wire [47:0] tex;
+  wire [48:0] tex;
   wire [67:0] light;
   wire [3:0] level;
   assign {x0, x1, y0, y1, e_first, bias, dex, dey, area, recip, band, rband, level, lod, light, tex, tex_v, tex_u, z, rgb} = t;
@@ -156,7 +156,7 @@ module sloppy_machine #(
   wire [PIPES*2-1:0]  ev_miss;
   wire [PIPES*32-1:0] p_ask_addr;
   wire [PIPES*44-1:0] b_solid;
-  wire [PIPES*K*49-1:0] b_layers;
+  wire [PIPES*K*50-1:0] b_layers;
   wire         s_busy, s_we;
   wire [BAW-1:0] s_raddr, s_waddr;
   reg          front;                        // with two pictures: which is being drawn
@@ -200,7 +200,7 @@ module sloppy_machine #(
 
       wire [BAW-1:0]  p_raddr, p_waddr;
       wire [43:0]     p_solid_d;
-      wire [K*49-1:0] p_layers_d;
+      wire [K*50-1:0] p_layers_d;
       pixel_pipe #(.EW(EW), .DW(DW), .AW(BAW), .STRIDE(STRIDE), .PIPES(PIPES), .K(K), .MEM(MEM), .TEXTURE(TEXTURE)) pipe (
         .clk(clk), .reset(reset), .soft_on(soft_on), .coarse_log(rate_log), .light_log(light_log), .style(style[53:0]), .shade_clocks(shade_clocks),
         .dex(dex), .dey(dey), .area(area), .recip(recip), .band(band), .rband(rband), .z(z), .rgb(rgb),
@@ -217,16 +217,16 @@ module sloppy_machine #(
       // The memory: a picture being drawn, and with two of them also one coming out.
       // Its inputs come from registers, which takes one of MEM's clocks.
       wire [43:0]     m_solid [0:BUFFERS-1];       // {surface number, depth, rgb}
-      wire [K*49-1:0] m_layers [0:BUFFERS-1];
+      wire [K*50-1:0] m_layers [0:BUFFERS-1];
       wire [43:0]     d_solid = m_solid[BUFFERS == 2 && front];
-      wire [K*49-1:0] d_layers = m_layers[BUFFERS == 2 && front];
+      wire [K*50-1:0] d_layers = m_layers[BUFFERS == 2 && front];
       assign b_solid[g*44 +: 44] = m_solid[BUFFERS == 2 && !front];
-      assign b_layers[g*K*49 +: K*49] = m_layers[BUFFERS == 2 && !front];
+      assign b_layers[g*K*50 +: K*50] = m_layers[BUFFERS == 2 && !front];
       for (h = 0; h < BUFFERS; h = h + 1) begin : g_picture
         reg             solid_we, layer_we;
         reg  [BAW-1:0]  waddr, raddr;
         reg  [43:0]     solid_d;
-        reg  [K*49-1:0] layers_d;
+        reg  [K*50-1:0] layers_d;
         wire            drawing = BUFFERS == 1 || front == h[0], out = BUFFERS == 1 || !drawing;
         wire            wipe = state == S_CLEAR || (s_we && out);
         always @(posedge clk) begin
@@ -234,12 +234,12 @@ module sloppy_machine #(
           layer_we <= wipe || (p_lwe[g] && drawing);
           waddr    <= state == S_CLEAR ? clear_addr : wipe ? s_waddr : p_waddr;
           solid_d  <= wipe ? 44'd0 : p_solid_d;
-          layers_d <= wipe ? {(K*49){1'b0}} : p_layers_d;
+          layers_d <= wipe ? {(K*50){1'b0}} : p_layers_d;
           raddr    <= out && (s_busy || BUFFERS == 2) ? s_raddr : p_raddr;
         end
         pixel_ram #(.DW(44), .AW(BAW), .DEPTH(BANK), .DELAY(MEM-1)) solid_ram (
           .clk(clk), .we(solid_we), .waddr(waddr), .wdata(solid_d), .raddr(raddr), .rdata(m_solid[h]));
-        pixel_ram #(.DW(K*49), .AW(BAW), .DEPTH(BANK), .DELAY(MEM-1)) layer_ram (
+        pixel_ram #(.DW(K*50), .AW(BAW), .DEPTH(BANK), .DELAY(MEM-1)) layer_ram (
           .clk(clk), .we(layer_we), .waddr(waddr), .wdata(layers_d), .raddr(raddr), .rdata(m_layers[h]));
       end
     end

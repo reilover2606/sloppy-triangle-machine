@@ -22,7 +22,7 @@ template <class R> void random_texture(Tri& t, R pick, uint32_t art) {
     t.texture = art + 64 * uint32_t(pick(0, int(Textures::BYTES / 64) - 87381)) + uint32_t(s);
   }
   t.perspective = pick(0, 1); t.holes = pick(0, 2) == 0; t.fine = pick(0, 3) == 0;
-  t.glow = pick(0, 2) == 0; t.surface = pick(0, 1) ? pick(0, 15) : 3; t.opacity = pick(0, 2) ? 0 : pick(1, 255);
+  t.glow = pick(0, 2) == 0; t.surface = pick(0, 1) ? pick(0, 15) : 3; t.opacity = pick(0, 2) ? 0 : pick(1, 255); t.shadow = pick(0, 1);
   if (pick(0, 3)) {
     t.light = art + 64 * uint32_t(pick(0, 3) * 7) + uint32_t(pick(0, 7)); t.lu = pick(0, 0x3ffff); t.lv = pick(0, 0x3ffff);
   }

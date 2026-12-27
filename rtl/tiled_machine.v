@@ -12,7 +12,7 @@
 // (three of 16 bits, a first), then the colors (blue of a first, 9 bytes), then
 // the depths (three of 16 bits, a first), then zeros. With textures they are 64
 // bytes: the same 32, then u and v of the corners (three of 16 bits each, a first),
-// then which texture to use and how (6 bytes, or zeros for the frame's), then zeros.
+// then which texture to use and how (7 bytes, or zeros for the frame's), then zeros.
 // See texture_unit for that, and for how textures are stored. Hand over draws while
 // ready_for_frame is high, then raise end_frame for one clock. frame_done is high
 // for one clock once the whole picture is in memory. Settings and addresses must
@@ -193,7 +193,7 @@ module tiled_machine #(
     .y_first({row, 6'd0}), .y_last(y_far > YLAST[9:0] ? YLAST[9:0] : y_far),
     .tri_valid(q_valid && q_tri), .tri_ready(m_tri_ready),
     .tri_x(q_rec[47:0]), .tri_y(q_rec[95:48]), .tri_rgb(q_rec[167:96]), .tri_z(q_rec[215:168]),
-    .tri_u(q_uv[47:0]), .tri_v(q_uv[95:48]), .tri_tex(q_uv[143:96]),
+    .tri_u(q_uv[47:0]), .tri_v(q_uv[95:48]), .tri_tex(q_uv[144:96]),
     .tri_light({q_uv[241:224], q_uv[209:192], q_uv[191:160]}), .tex_base(tex_base), .tex_count_log(tex_count_log),
     .tex_ask(tex_ask), .tex_ask_ready(tex_ask_ready), .tex_addr(tex_addr), .tex_rvalid(tex_rvalid), .tex_rdata(rdata),
     .end_frame(q_valid && q_take && q_last), .ready_for_frame(m_ready),

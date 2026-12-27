@@ -13,6 +13,9 @@ static std::map<uint32_t, uint32_t> registers;
 #include "../sim/golden.h"
 #include "../sim/settings.h"
 using namespace sloppy;
+static float dot(const float* a, const float* b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+static void cross(const float* a, const float* b, float* o) { o[0] = a[1] * b[2] - a[2] * b[1]; o[1] = a[2] * b[0] - a[0] * b[2]; o[2] = a[0] * b[1] - a[1] * b[0]; }
+static void normalize(float* v) { const float l = std::sqrt(dot(v, v)); for (int k = 0; k < 3; k++) v[k] /= l; }
 
 // Panes of glass and one solid wall, facing the eye, drawn in a random order, next to what
 // light does. Returns how far off the pixels are, at worst or on average.
@@ -43,6 +46,92 @@ static double stacks(std::mt19937& rng, std::vector<uint8_t>& memory, int most, 
     for (auto& p : picture) { const uint8_t c[3] = {p.r, p.g, p.b}; for (int k = 0; k < 3; k++) { const double d = std::abs(c[k] - want[k]); off = worst ? std::max(off, d) : off + d; counted++; } }
   }
   return worst ? off : off / counted;
+}
+
+// Shadows of random triangles, some of them partly under the ground, on a square seen from anywhere above it. The
+// ray from each spot on the ground to the light says whether it's in the shadow. Only the edge may be off by a pixel,
+// and with corners that sway by up to 3, by 7. Returns false if anything else is.
+static bool shadows(std::mt19937& rng, std::vector<uint8_t>& memory, int wobble, int& in_shadow) {
+  auto F = [&](float a, float b) { return a + (b - a) * float(rng() % 100001) / 100000; };
+  const int W = 200, H = 152, most = wobble ? 7 : 1;
+  for (int round = 0; round < (wobble ? 400 : 150); round++) {
+    Scene scene(memory.data(), 0, memory.size(), W, H, 4096);
+    Material soup, plain; soup.both_sides = rng() % 2; plain.unlit = true;
+    if (soup.both_sides && rng() % 2) soup.opacity = F(.3f, .9f);
+    Ground ground;
+    ground.up[0] = F(-.5f, .5f); ground.up[2] = F(-.5f, .5f);
+    for (float& v : ground.point) v = F(-3, 3);
+    float up[3] = {ground.up[0], ground.up[1], ground.up[2]}, a[3], b[3]; const float x[3] = {1, 0, 0};
+    normalize(up); cross(up, x, b); normalize(b); cross(b, up, a);     // a, up, -b: right, up, back
+    auto spot = [&](float u, float h, float v) { return std::array<float, 3>{ground.point[0] + a[0] * u + up[0] * h - b[0] * v, ground.point[1] + a[1] * u + up[1] * h - b[1] * v, ground.point[2] + a[2] * u + up[2] * h - b[2] * v}; };
+    const float half = F(2, 6);
+    Mesh floor;
+    for (int k = 0; k < 4; k++) {
+      Vertex v; const auto p = spot(k == 1 || k == 2 ? half : -half, 0, k >= 2 ? half : -half); std::copy(p.begin(), p.end(), v.position);
+      floor.vertices.push_back(v); ground.edge.push_back(p);
+    }
+    // whichever way round is counterclockwise from above
+    { float e[3], f[3], n[3]; for (int k = 0; k < 3; k++) { e[k] = ground.edge[1][k] - ground.edge[0][k]; f[k] = ground.edge[2][k] - ground.edge[0][k]; }
+      cross(e, f, n); floor.indices = {0, 1, 2, 0, 2, 3};
+      if (dot(n, up) < 0) { std::swap(ground.edge[1], ground.edge[3]); floor.indices = {0, 2, 1, 0, 3, 2}; } }
+    Mesh mesh;
+    const float r = wobble ? 6 : 3;                             // swaying, just one: others that nearly touch it would come apart
+    for (int i = 0; i < (wobble ? 3 : 36); i++) { Vertex v; const auto p = spot(F(-r, r), F(-1, 4), F(-r, r)); std::copy(p.begin(), p.end(), v.position); mesh.vertices.push_back(v); mesh.indices.push_back(uint32_t(i)); }
+    const auto sun = spot(F(-1, 1), -1, F(-1, 1));
+    for (int k = 0; k < 3; k++) scene.light.direction[k] = sun[k] - ground.point[k];
+    scene.light.shadow = F(.2f, .9f);
+    const auto eye = spot(F(-6, 6), F(.5f, 7), F(-6, 6)), to = spot(F(-2, 2), 0, F(-2, 2));
+    const Camera camera = look_at(eye.data(), to.data(), F(.5f, 1.2f), .05f);
+    scene.sway = float(wobble) * 3 / 16;
+    scene.begin(camera);
+    const bool first = rng() % 2;
+    if (first) scene.draw(floor, plain, identity());
+    scene.shadow(mesh, soup, identity(), ground);
+    if (!first) scene.draw(floor, plain, identity());
+    Golden g(W, H, 2); g.memory = memory.data();
+    Config config; config.textures = 1; config.wobble = wobble; config.phase = int(rng() % 256);
+    for (uint32_t t = 0; t < scene.count(); t++) g.draw(triangle_at(&memory[t * 64]), config);
+    const auto picture = g.finish();
+    // what each pixel should be: 0 nothing, 1 the ground, 2 its shadow
+    float down[3] = {scene.light.direction[0], scene.light.direction[1], scene.light.direction[2]}; normalize(down);
+    const float pixel = std::tan(camera.field_of_view / 2) / (H / 2), high = (eye[0] - ground.point[0]) * up[0] + (eye[1] - ground.point[1]) * up[1] + (eye[2] - ground.point[2]) * up[2];
+    std::vector<int> want(size_t(W) * H);
+    for (int y = 0; y < H; y++) for (int px = 0; px < W; px++) {
+      const float in[3] = {(px + .5f - W / 2) * pixel, -(y + .5f - H / 2) * pixel, -1}; float d[3];
+      for (int k = 0; k < 3; k++) d[k] = camera.view[k * 4] * in[0] + camera.view[k * 4 + 1] * in[1] + camera.view[k * 4 + 2] * in[2];
+      const float fall = -dot(d, up);
+      if (fall <= 0) continue;
+      float at[3], from[3]; for (int k = 0; k < 3; k++) { at[k] = eye[k] + d[k] * high / fall; from[k] = at[k] - ground.point[k]; }
+      if (std::abs(dot(from, a)) > half || std::abs(dot(from, b)) > half || high / fall < .05f) continue;
+      int& w = want[y * W + px]; w = 1;
+      for (size_t t = 0; t < mesh.indices.size() && w == 1; t += 3) {
+        const float *A = mesh.vertices[t].position, *B = mesh.vertices[t + 1].position, *C = mesh.vertices[t + 2].position;
+        float e[3], f[3], s[3], n[3]; for (int k = 0; k < 3; k++) { e[k] = B[k] - A[k]; f[k] = C[k] - A[k]; s[k] = at[k] - A[k]; }
+        cross(e, f, n); const float towards = -dot(n, down);
+        if (towards == 0 || (towards < 0 && !soup.both_sides)) continue;
+        float h[3]; const float l[3] = {-down[0], -down[1], -down[2]}; cross(l, f, h);
+        const float det = dot(e, h), bu = dot(s, h) / det; float q[3]; cross(s, e, q);
+        const float bv = dot(l, q) / det, far = dot(f, q) / det;
+        if (bu >= 0 && bv >= 0 && bu + bv <= 1 && far > 0) w = 2;
+      }
+    }
+    const int dark = int(std::min(255.f, scene.light.shadow * soup.opacity * 256 + .5f));
+    for (int y = most; y < H - most; y++) for (int px = most; px < W - most; px++) {
+      const int w = want[y * W + px]; bool edge = false;
+      for (int j = -most; j <= most && !edge; j++) for (int i = -most; i <= most; i++) if (want[(y + j) * W + px + i] != w) { edge = true; break; }
+      if (edge) continue;
+      const Pixel& p = picture[y * W + px];
+      const int once = 255 * (256 - dark) >> 8, right = w == 0 ? 0 : w == 1 ? 255 : once;
+      auto wrong = [&](int X, int Y) { const Pixel& q = picture[Y * W + X]; return std::abs(q.r - right) > 2 || (w == 0 ? q.back != 256 : q.back != 0); };
+      // a sliver that no ray hits can still catch a pixel here and there, but never more than its share of the dark
+      int around = 0;
+      for (int k = 0; k < 9; k++) around += wrong(px + k % 3 - 1, y + k / 3 - 1);
+      if ((wrong(px, y) && around > 3) || (w && std::abs(p.r - 255) > 2 && std::abs(p.r - once) > 2)) {
+        printf("FAILED: shadow %d at %d,%d: %d instead of %d, with a wobble of %d\n", round, px, y, p.r, right, wobble); return false; }
+      in_shadow += w == 2;
+    }
+  }
+  return true;
 }
 
 int main() {
@@ -117,6 +206,9 @@ int main() {
     worst = std::max(worst, average);
     if (holes || average > 12) { printf("FAILED: box %d: %d pixels show through, colors are off by %.1f on average (both sides: %d)\n", round, holes, average, material.both_sides); return 1; }
   }
+  int in_shadow = 0;
+  if (!shadows(rng, memory, 0, in_shadow) || !shadows(rng, memory, 15, in_shadow)) return 1;
+  printf("shadows: 550 as rays say, none twice as dark, %d shadowed pixels\n", in_shadow);
   // With soft edges on, the seams of the wall's own triangles need layers too: so only one pane is sure to be right.
   for (bool soft : {false, true}) {
     const int sure = soft ? 1 : 2;

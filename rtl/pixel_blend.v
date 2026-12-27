@@ -6,7 +6,7 @@
 module pixel_blend #(parameter K = 2) (
   input              clk,
   input  [39:0]      solid_in,             // {depth, rgb}
-  input  [K*49-1:0]  layers,
+  input  [K*50-1:0]  layers,
   output [23:0]      out_rgb,
   output [8:0]       out_back
 );
@@ -17,8 +17,8 @@ module pixel_blend #(parameter K = 2) (
   integer i;
   always @(posedge clk) begin
     for (i = 0; i < K; i = i + 1) begin
-      shown[i] <= layers[i*49+24 +: 8] != 0 && layers[i*49+32 +: 16] > solid_in[39:24];
-      list[i*33 +: 33] <= {layers[i*49+48], layers[i*49 +: 32]};
+      shown[i] <= layers[i*50+24 +: 8] != 0 && layers[i*50+32 +: 16] > solid_in[39:24];
+      list[i*33 +: 33] <= {layers[i*50+48], layers[i*50 +: 32]};
     end
     solid <= {solid_in[39:24] != 0, solid_in[23:0]};
   end
