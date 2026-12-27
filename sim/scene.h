@@ -26,7 +26,7 @@ template <class R> void random_texture(Tri& t, R pick, uint32_t art) {
   if (pick(0, 3)) {
     t.light = art + 64 * uint32_t(pick(0, 3) * 7) + uint32_t(pick(0, 7)); t.lu = pick(0, 0x3ffff); t.lv = pick(0, 0x3ffff);
     if (pick(0, 2) == 0) t.light |= 32;
-    if (pick(0, 1)) { t.light |= 16; t.lu = pick(0, 0x3fffffff); t.lv = pick(0, 0x3fffffff); }
+    if (pick(0, 1)) { t.light |= pick(0, 1) ? 16 : 24; t.lu = pick(0, 0x3fffffff); t.lv = pick(0, 0x3fffffff); }
   }
   if (pick(0, 3) == 0) for (int& z : t.z) z = z >> 8 | 1;                     // far away
 }

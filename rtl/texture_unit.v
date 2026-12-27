@@ -30,6 +30,8 @@
 //                   Bit 5 of the address: it's added to the color instead of multiplied by it.
 //                   Bit 4: it's shine, see light_unit. Bytes 56 to 59 then have the corners' places
 //                   across the picture, 10 bits each, and bytes 60 to 63 those down it
+//                   Bits 4 and 3: it's bumps, see light_unit. The address is then a start like the texture's,
+//                   and those bytes have how much lighter each corner gets by leaning right and up
 // A smaller texture is stored like the end of a large one. Its "start" is where the
 // large one's would have been, so usually somewhere before it: see sloppy_texture in
 // software/sloppy.h. u and v count its own texels, and it repeats after its own size.

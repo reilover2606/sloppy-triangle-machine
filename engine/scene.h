@@ -38,6 +38,7 @@ struct Material {
   float color[3] = {1, 1, 1};           // times the image; 1 leaves it as it is
   float opacity = 1;                    // below 1 it's glass: how much of what's behind it is hidden. No need to sort
   int shine = -1;                       // from add_shine, or -1 for dull
+  int bumps = -1;                       // from add_bumps, or -1 for smooth. With both, bumps show, and shine is less sharp
   bool cutout = false;                  // nothing is drawn where the image is see-through
   bool both_sides = false;
   bool unlit = false;                   // the light doesn't change it
@@ -88,6 +89,11 @@ class Scene {
   // color and does nothing else; other things have some gloss on top. Returns its number, or -1 if memory is full.
   int add_shine(float roughness, bool metal, const Surroundings& around = Surroundings());
 
+  // Bumps, from a normal map as glTF has them: 4 bytes a pixel, x to the right, y up. With shades, a second picture of the same
+  // size, its red says how much light gets into the cracks. strength makes them higher or lower. They lie on the image they are for,
+  // or without one (-1) on just a color. Returns their number, or -1 if memory is full.
+  int add_bumps(const uint8_t* rgba, int width, int height, int image = -1, float strength = 1, const uint8_t* shades = nullptr);
+
   void begin(const Camera& camera);
   void begin(const Camera& camera, uint32_t list);    // with a list of your own, to fill one while another is drawn
   // Draws first in a frame: a color, 0xrrggbb, behind everything. Without it, it's the screen's background.
@@ -100,6 +106,7 @@ class Scene {
   void shadow(const Mesh& mesh, const Material& material, const Matrix& model, const Ground& ground);
 
   Light light;
+  bool bumpy = true;                                  // whether bumps show
   bool shiny = true;                                  // whether materials shine at all
   float sway = 0;                                     // how many pixels corners may move each way with sloppy_wobble: see sway_of in looks.h
   uint32_t list_address() const { return list_; }
@@ -109,8 +116,10 @@ class Scene {
 
  private:
   struct Image { uint32_t address; int smaller; bool glows; };
-  struct Shine { Image image; bool metal; };
-  // seen from the camera; z is how far ahead. s, t: the place on what's reflected, 0 to 1
+  struct Shine { Image image; bool metal; float roughness; Surroundings around; };
+  struct Bumps { Image image; int plain; };           // plain: an image of the same size that changes nothing, for just a color
+  // seen from the camera; z is how far ahead. s, t: the place on what's reflected, 0 to 1, or how much lighter it
+  // gets by leaning right and up
   struct Corner { float x, y, z, u, v, rgb[3], s = 0, t = 0; };
   static const int MOST = 40;                         // corners a triangle can have after all the cutting
   int cut_to_view(Corner* shape, int n) const;
@@ -126,6 +135,8 @@ class Scene {
   Matrix view_;
   std::vector<Image> images_;           // the first is plain white
   std::vector<Shine> shines_;
+  std::vector<Bumps> bumps_;
+  std::vector<std::array<float, 6>> grain_;     // for each corner, which way right and up are on its image
   std::vector<Corner> seen_;
 };
 

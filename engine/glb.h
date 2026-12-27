@@ -1,4 +1,4 @@
-// Loads .glb and .gltf files for scene.h: meshes, base colors, cutouts, glass, metal and gloss, things that shine,
+// Loads .glb and .gltf files for scene.h: meshes, base colors, cutouts, glass, metal and gloss, bumps, things that shine,
 // vertex colors, node and skin animation. An engine with a loader of its own doesn't need this.
 //
 //   sloppy::Model fox;

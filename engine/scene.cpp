@@ -200,9 +200,52 @@ int Scene::add_shine(float roughness, bool metal, const Surroundings& around) {
     texels[size_t(y) * side + x] = t;
   }
   if (store(texels, smaller, false) < 0) return -1;
-  shines_.push_back({images_.back(), metal});
+  shines_.push_back({images_.back(), metal, roughness, around});
   images_.pop_back();
   return int(shines_.size()) - 1;
+}
+
+// ----------------------------------------------------------------------------- bumps
+int Scene::add_bumps(const uint8_t* rgba, int width, int height, int image, float strength, const uint8_t* shades) {
+  int smaller = 0;
+  if (image >= 0) smaller = images_[size_t(image + 1)].smaller;
+  else while (smaller < 8 && (1024 >> (smaller + 1)) >= std::max(width, height)) smaller++;
+  const int side = 1024 >> smaller;
+  std::vector<uint32_t> texels(size_t(side) * side);
+  for (int y = 0; y < side; y++) for (int x = 0; x < side; x++) {
+    // the average of a few places in the texel
+    const int many = std::min(8, std::max(2, (std::max(width, height) + side - 1) / side));
+    float sum[4] = {};
+    for (int j = 0; j < many; j++) for (int i = 0; i < many; i++) {
+      const float a = (float(x) + (float(i) + .5f) / float(many)) / float(side) * float(width) - .5f, b = (float(y) + (float(j) + .5f) / float(many)) / float(side) * float(height) - .5f;
+      const int X = int(std::floor(a)), Y = int(std::floor(b)); const float fx = a - float(X), fy = b - float(Y);
+      for (int k = 0; k < 4; k++) {
+        const size_t p = (size_t((Y + k / 2 + height) % height) * size_t(width) + size_t((X + k % 2 + width) % width)) * 4;
+        const float w = (k % 2 ? fx : 1 - fx) * (k / 2 ? fy : 1 - fy);
+        float n[3] = {(float(rgba[p]) / 127.5f - 1) * strength, (float(rgba[p + 1]) / 127.5f - 1) * strength, float(rgba[p + 2]) / 127.5f - 1};
+        if (std::abs(n[0]) < .006f) n[0] = 0;                       // there is no 0 in a byte like that, only 127 or 128
+        if (std::abs(n[1]) < .006f) n[1] = 0;
+        normalize(n);
+        const float open = shades ? float(shades[p]) / 255 : 1;
+        sum[0] += w * n[0] * open; sum[1] += w * n[1] * open; sum[2] += w * std::max(0.f, n[2]) * open;
+      }
+    }
+    uint32_t t = 0xff000000u;
+    for (int k = 0; k < 3; k++) t |= uint32_t(std::min(255.f, (k < 2 ? 128 + sum[k] / float(many * many) * 127 : sum[2] / float(many * many) * 128) + .5f)) << (16 - 8 * k);
+    texels[size_t(y) * side + x] = t;
+  }
+  int plain = -1;
+  if (image < 0) {
+    for (const Bumps& b : bumps_) if (b.plain >= 0 && images_[size_t(b.plain)].smaller == smaller) plain = b.plain;
+    if (plain < 0) {
+      if (store(std::vector<uint32_t>(texels.size(), 0xff808080u), smaller, false) < 0) return -1;
+      plain = int(images_.size()) - 1;
+    }
+  }
+  if (store(texels, smaller, false) < 0) return -1;
+  bumps_.push_back({images_.back(), plain});
+  images_.pop_back();
+  return int(bumps_.size()) - 1;
 }
 
 // --------------------------------------------------------------------------- drawing
@@ -264,7 +307,8 @@ int Scene::cut_to_view(Corner* shape, int n) const {
 void Scene::draw(const Mesh& mesh, const Material& material, const Matrix& model, int shift) {
   if (material.opacity <= 0) return;
   const Matrix m = view_ * model;
-  const Image& image = images_[size_t(material.image + 1)];
+  const bool bumps = bumpy && material.bumps >= 0 && !material.unlit;
+  const Image& image = images_[bumps && material.image < 0 ? size_t(bumps_[size_t(material.bumps)].plain) : size_t(material.image + 1)];
   // Normals turn with the inverse of the matrix. These are its rows, but for the size,
   // whose sign matters when the matrix mirrors things.
   float side[3][3];
@@ -275,6 +319,31 @@ void Scene::draw(const Mesh& mesh, const Material& material, const Matrix& model
   const bool shines = shiny && material.shine >= 0 && !material.unlit, metal = shines && shines_[size_t(material.shine)].metal;
   float eye[3];
   for (int k = 0; k < 3; k++) eye[k] = -dot(&view_[k * 4], &view_[12]);
+  if (bumps) {                                  // which way right and up on the image go, around each corner
+    grain_.assign(mesh.vertices.size(), {});
+    for (size_t t = 0; t + 2 < mesh.indices.size(); t += 3) {
+      const Vertex *a = &mesh.vertices[mesh.indices[t]], *b = &mesh.vertices[mesh.indices[t + 1]], *c = &mesh.vertices[mesh.indices[t + 2]];
+      const float u1 = b->uv[0] - a->uv[0], v1 = b->uv[1] - a->uv[1], u2 = c->uv[0] - a->uv[0], v2 = c->uv[1] - a->uv[1], turn = u1 * v2 - u2 * v1 < 0 ? -1.f : 1.f;
+      for (int k = 0; k < 3; k++) {
+        const float p1 = b->position[k] - a->position[k], p2 = c->position[k] - a->position[k];
+        const float right = (p1 * v2 - p2 * v1) * turn, up = (p1 * u2 - p2 * u1) * turn;      // v goes down
+        for (int q = 0; q < 3; q++) { auto& g = grain_[mesh.indices[t + size_t(q)]]; g[size_t(k)] += right; g[size_t(k + 3)] += up; }
+      }
+    }
+  }
+  const Shine* gloss = bumps && shines ? &shines_[size_t(material.shine)] : nullptr;
+  // the light on something that faces that way, seen along d
+  const float sky = .25f;                       // more of the light everywhere comes from above, so that bumps show in the shade too
+  auto light_on = [&](const float* n, const float* n0, const float* d, float* out) {
+    const float lit = std::max(0.f, dot(n, to_light));
+    float seen[3] = {};
+    if (gloss) {
+      const float in = 2 * dot(d, n), r[3] = {d[0] - in * n[0], d[1] - in * n[1], d[2] - in * n[2]}, rough = std::max(.3f, gloss->roughness);
+      reflected(r, rough, gloss->around, light, seen);
+      if (!metal) for (int k = 0; k < 3; k++) seen[k] = std::max(0.f, seen[k] - (r[1] < 0 ? gloss->around.ground[k] : 0)) * .16f * (1 - rough);
+    }
+    for (int k = 0; k < 3; k++) out[k] = metal ? seen[k] : light.everywhere[k] * (1 + sky * (n[1] - n0[1])) + light.sun[k] * lit + seen[k];
+  };
   // 128 leaves an image as it is, and everything else is a color up to 255
   const float full = material.image >= 0 ? 128 : 255;
 
@@ -291,7 +360,7 @@ void Scene::draw(const Mesh& mesh, const Material& material, const Matrix& model
     for (int k = 0; k < 3; k++) n[k] = (side[0][k] * v.normal[0] + side[1][k] * v.normal[1] + side[2][k] * v.normal[2]) * (mirrored ? -1.f : 1.f);
     normalize(n);
     const float toward = dot(n, to_light);
-    if (shines) {                               // where a ray from the eye goes from here. Both sides of a sheet send it the same way
+    if (shines && !bumps) {                     // where a ray from the eye goes from here. Both sides of a sheet send it the same way
       float d[3];
       for (int k = 0; k < 3; k++) d[k] = model[k] * p[0] + model[4 + k] * p[1] + model[8 + k] * p[2] + model[12 + k] - eye[k];
       normalize(d);
@@ -301,8 +370,35 @@ void Scene::draw(const Mesh& mesh, const Material& material, const Matrix& model
     }
     for (int back = 0; back < (material.both_sides ? 2 : 1); back++) {
       const float lit = std::max(0.f, back ? -toward : toward);
+      float all[3];
+      if (bumps) {
+        float d[3], n0[3];
+        for (int k = 0; k < 3; k++) { d[k] = model[k] * p[0] + model[4 + k] * p[1] + model[8 + k] * p[2] + model[12 + k] - eye[k]; n0[k] = back ? -n[k] : n[k]; }
+        normalize(d);
+        light_on(n0, n0, d, all);
+        const float before = all[0] + all[1] + all[2];
+        for (int way = 0; way < 2; way++) {     // try what leaning a bit does, both ways
+          const float* g = &grain_[i][size_t(way * 3)];
+          float w[3], change = 0;
+          for (int k = 0; k < 3; k++) w[k] = model[k] * g[0] + model[4 + k] * g[1] + model[8 + k] * g[2];
+          const float out = dot(w, n);
+          for (int k = 0; k < 3; k++) w[k] = (w[k] - out * n[k]) * (back ? -1.f : 1.f);
+          if (dot(w, w) > 0) {
+            normalize(w);
+            for (int s = -1; s < 2; s += 2) {
+              const float lean = .35f * float(s);
+              float m2[3], then[3];
+              for (int k = 0; k < 3; k++) m2[k] = n0[k] + lean * w[k];
+              normalize(m2); light_on(m2, n0, d, then);
+              change += (then[0] + then[1] + then[2]) * float(s);
+            }
+            change /= .7f / std::sqrt(1 + .35f * .35f);
+          }
+          (way ? c.t : c.s) = std::min(3.9f, std::max(-3.9f, change / std::max(before, .05f)));
+        }
+      }
       for (int k = 0; k < 3; k++) {
-        const float l = material.unlit || metal ? 1 : light.everywhere[k] + light.sun[k] * lit;
+        const float l = bumps ? all[k] : material.unlit || metal ? 1 : light.everywhere[k] + light.sun[k] * lit;
         c.rgb[k] = std::min(255.f, full * v.color[k] * material.color[k] * l);
       }
       seen_[back * mesh.vertices.size() + i] = c;
@@ -422,7 +518,9 @@ void Scene::put(const Corner* shape, int n, const Image& image, const Material& 
   // Straight down is all along the rim, so a triangle that looks there could cut across the sky. What's far enough
   // below the horizon looks the same all around, so those corners go to the side where the others are.
   float s[MOST], t_[MOST];
-  const Shine* shine = shiny && material.shine >= 0 && !material.unlit && !(how >> 16) ? &shines_[size_t(material.shine)] : nullptr;
+  const Image* bumps = bumpy && material.bumps >= 0 && !material.unlit && !(how >> 16) ? &bumps_[size_t(material.bumps)].image : nullptr;
+  if (bumps) look.light = sloppy_bumps(sloppy_texture(bumps->address + sloppy_level_start(uint32_t(image.smaller), uint32_t(less)), uint32_t(image.smaller + less)));
+  const Shine* shine = !bumps && shiny && material.shine >= 0 && !material.unlit && !(how >> 16) ? &shines_[size_t(material.shine)] : nullptr;
   if (shine) {
     float side_s = 0, side_t = 0;
     auto deep = [&](int k) { return std::hypot(shape[k].s - .5f, shape[k].t - .5f); };
@@ -437,6 +535,10 @@ void Scene::put(const Corner* shape, int n, const Image& image, const Material& 
   }
   for (int k = 1; k + 1 < n; k++) {
     if (count_ == most_) { dropped_++; continue; }
+    if (bumps) {
+      auto lean = [](float v) { return sloppy_lean(int(std::lround(v * 128))); };
+      look.light_u = sloppy_places(lean(shape[0].s), lean(shape[k + 1].s), lean(shape[k].s)); look.light_v = sloppy_places(lean(shape[0].t), lean(shape[k + 1].t), lean(shape[k].t));
+    }
     if (shine) {
       // a version of the picture with about a texel for each pixel
       const int q[3] = {0, k + 1, k};

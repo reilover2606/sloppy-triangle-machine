@@ -198,6 +198,57 @@ std::string Model::load(const std::string& name, Scene& scene, float crease) {
     }
     return std::make_pair(rough, metal);
   };
+  // Bumps, for a material with an image or for its color alone. They have to lie on the image the same way.
+  struct Lean { int number = -1, w = 0, h = 0; float strength = 1; std::vector<uint8_t> pixels; };
+  std::map<std::tuple<const cgltf_image*, const cgltf_image*, int, float>, Lean> leans;
+  auto uv_of = [](const cgltf_texture_view& v) { return v.has_transform && v.transform.has_texcoord ? v.transform.texcoord : v.texcoord; };
+  auto bumps_of = [&](const cgltf_material* m, const Material& to, const cgltf_texture_view*& view) -> const Lean* {
+    if (!m || m->unlit || to.unlit || !m->normal_texture.texture || !m->normal_texture.texture->image) return nullptr;
+    const cgltf_texture_view& v = m->normal_texture;
+    if (!view) view = &v;
+    auto same = [&](const cgltf_texture_view& o) {
+      if (uv_of(o) != uv_of(*view) || o.has_transform != view->has_transform) return false;
+      const cgltf_texture_transform &a = o.transform, &b = view->transform;
+      return !o.has_transform || (a.offset[0] == b.offset[0] && a.offset[1] == b.offset[1] && a.scale[0] == b.scale[0] && a.scale[1] == b.scale[1] && a.rotation == b.rotation);
+    };
+    if (!same(v)) { missing.insert("bumps that don't lie on the material's image the way it does"); return nullptr; }
+    const cgltf_image* dark = m->occlusion_texture.texture && same(m->occlusion_texture) ? m->occlusion_texture.texture->image : nullptr;
+    const auto key = std::make_tuple((const cgltf_image*)v.texture->image, dark, to.image, float(v.scale));
+    auto known = leans.find(key);
+    if (known == leans.end()) {
+      Lean l;
+      l.strength = v.scale;
+      int w = 0, h = 0;
+      uint8_t *p = pixels(v.texture->image, l.w, l.h), *d = p && dark ? pixels(dark, w, h) : nullptr;
+      if (p) {
+        l.pixels.assign(p, p + size_t(l.w) * size_t(l.h) * 4);
+        std::vector<uint8_t> shades;
+        if (d) {
+          shades.resize(l.pixels.size());
+          for (int y = 0; y < l.h; y++) for (int x = 0; x < l.w; x++)
+            shades[(size_t(y) * size_t(l.w) + size_t(x)) * 4] = uint8_t(255 - .6f * m->occlusion_texture.scale * float(255 - d[(size_t(y) * size_t(h) / size_t(l.h) * size_t(w) + size_t(x) * size_t(w) / size_t(l.w)) * 4]));
+        }
+        l.number = scene.add_bumps(p, l.w, l.h, to.image, v.scale, d ? shades.data() : nullptr);
+        if (l.number < 0) problem = "there isn't enough memory for the images in " + name;
+      }
+      stbi_image_free(p); stbi_image_free(d);
+      known = leans.emplace(key, std::move(l)).first;
+    }
+    return known->second.number < 0 ? nullptr : &known->second;
+  };
+  // Whether a triangle has bumps to speak of.
+  auto flat = [&](const Lean& l, const Mesh& mesh, size_t t) {
+    const Vertex *a = &mesh.vertices[mesh.indices[t * 3]], *b = &mesh.vertices[mesh.indices[t * 3 + 1]], *c = &mesh.vertices[mesh.indices[t * 3 + 2]];
+    int bumpy = 0;
+    for (int i = 0; i < 12; i++) for (int j = 0; i + j < 12; j++) {
+      const float pb = (float(i) + 1.f / 3) / 12, pc = (float(j) + 1.f / 3) / 12, pa = 1 - pb - pc;
+      const float u = pa * a->uv[0] + pb * b->uv[0] + pc * c->uv[0], v = pa * a->uv[1] + pb * b->uv[1] + pc * c->uv[1];
+      const int x = std::min(l.w - 1, int((u - std::floor(u)) * float(l.w))), y = std::min(l.h - 1, int((v - std::floor(v)) * float(l.h)));
+      const uint8_t* at = &l.pixels[(size_t(y) * size_t(l.w) + size_t(x)) * 4];
+      bumpy += std::max(std::abs(int(at[0]) - 128), std::abs(int(at[1]) - 128)) * l.strength > 13;
+    }
+    return bumpy < 6;
+  };
   std::map<const cgltf_mesh*, std::pair<size_t, size_t>> parts_of;
   for (size_t i = 0; i < f->meshes_count; i++) {
     const size_t first = in.parts.size();
@@ -208,6 +259,7 @@ std::string Model::load(const std::string& name, Scene& scene, float crease) {
       Inside::Part part;
       const cgltf_texture_view* view;
       part.material = material_of(p.material, view);
+      const Lean* lean = bumps_of(p.material, part.material, view);
       const int uv_set = view ? (view->has_transform && view->transform.has_texcoord ? view->transform.texcoord : view->texcoord) : 0;
       bool normals = false, places = false;
       for (size_t a = 0; a < p.attributes_count; a++) {
@@ -268,7 +320,7 @@ std::string Model::load(const std::string& name, Scene& scene, float crease) {
       }
       number_surfaces(part.rest, crease);
       // a part for each kind of shine. of stays the same, so that outlines don't go in between
-      std::map<std::pair<int, bool>, std::vector<size_t>> split;
+      std::map<std::tuple<int, bool, bool>, std::vector<size_t>> split;
       std::vector<std::pair<float, float>> kind(part.rest.indices.size() / 3);
       // what's a bit of both, such as a grille with holes, is all decided together, or it would look patchy
       float both = 0; int many = 0;
@@ -276,16 +328,29 @@ std::string Model::load(const std::string& name, Scene& scene, float crease) {
       for (size_t t = 0; t < kind.size(); t++) { kind[t] = kind_of(p.material, part.rest, t); if (mixed(kind[t].second)) { both += kind[t].second; many++; } }
       for (size_t t = 0; t < kind.size(); t++) {
         const float rough = kind[t].first, metal = mixed(kind[t].second) ? both / float(many) : kind[t].second;
-        split[{rough < .2f ? 0 : rough < .4f ? 1 : rough < .65f ? 2 : 3, metal > .5f}].push_back(t);
+        const int step = rough < .2f ? 0 : rough < .4f ? 1 : rough < .65f ? 2 : 3;
+        split[{step, metal > .5f, false}].push_back(t);
+      }
+      // Shiny things without bumps to speak of keep their sharp reflections. What shines alike is decided together, or it would look patchy
+      if (lean) for (int step = 0; step < 4; step++) for (bool metal : {false, true}) {
+        const auto at = split.find({step, metal, false});
+        if (at == split.end()) continue;
+        size_t bumpy = 0;
+        for (size_t t : at->second) bumpy += !flat(*lean, part.rest, t);
+        if (float(bumpy) <= float(at->second.size()) * (step == 3 ? 0.f : .5f)) continue;
+        split[{step, metal, true}] = at->second;
+        split.erase(at);
       }
       const size_t of = in.parts.size();
       for (auto& s : split) {
         Inside::Part piece;
         piece.of = of; piece.material = part.material;
-        if (s.first.first < 3 || s.first.second) {
-          if (!shines.count(s.first)) { static const float rough[4] = {.08f, .3f, .5f, .8f}; shines[s.first] = scene.add_shine(rough[s.first.first], s.first.second); }
-          piece.material.shine = shines[s.first];
+        const std::pair<int, bool> shine = {std::get<0>(s.first), std::get<1>(s.first)};
+        if (shine.first < 3 || shine.second) {
+          if (!shines.count(shine)) { static const float rough[4] = {.08f, .3f, .5f, .8f}; shines[shine] = scene.add_shine(rough[shine.first], shine.second); }
+          piece.material.shine = shines[shine];
         }
+        if (std::get<2>(s.first)) piece.material.bumps = lean->number;
         std::vector<uint32_t> moved(part.rest.vertices.size(), ~0u);
         for (size_t t : s.second) {
           for (size_t k = t * 3; k < t * 3 + 3; k++) {

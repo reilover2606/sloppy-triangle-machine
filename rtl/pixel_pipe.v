@@ -558,7 +558,7 @@ module pixel_pipe #(
       light_unit lights (
         .clk(clk), .reset(reset), .in_light(m_look[105:38]),
         .in_valid(m_valid && x_ready), .in_ready(l_ready), .in_fresh(m_l_fresh), .in_block(m_l_block),
-        .in_u(m_uv[15:0]), .in_v(m_uv[31:16]), .in_shine(m_shine), .out_valid(l_valid), .out_ready(q_pop), .out_light(q_light), .ev_miss(l_miss),
+        .in_u(m_uv[15:0]), .in_v(m_uv[31:16]), .in_shine(m_shine), .in_level(m_level), .in_smaller(m_look[31:28]), .out_valid(l_valid), .out_ready(q_pop), .out_light(q_light), .ev_miss(l_miss),
         .ask_valid(l_ask), .ask_ready(l_ask_ready), .ask_addr(l_addr), .rvalid(l_rvalid), .rdata(tex_rdata));
       ask_share share (
         .clk(clk), .reset(reset), .a_ask(l_ask), .b_ask(x_ask), .a_ready(l_ask_ready), .b_ready(x_ask_ready),

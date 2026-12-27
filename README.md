@@ -443,9 +443,8 @@ These took this long on the circuit at 150 MHz (1008x672, two frames each):
 Most of that is the picture itself, not the model: an almost empty one takes 3.8 ms.
 
 What it can't show: images that are clearer in some places than in others (they get one opacity), reflections in glass,
-bumps from metal, roughness and normal maps, shapes that morph, shadows on anything but flat ground, and compressed GLB files (Draco,
-meshopt, KTX2, WebP). Images are stored as squares of at most 1024. `make view` says what it left out of a file,
-except for bumps.
+shapes that morph, shadows on anything but flat ground, and compressed GLB files (Draco,
+meshopt, KTX2, WebP). Images are stored as squares of at most 1024. `make view` says what it left out of a file.
 
 `make test-engine` checks `scene.cpp` against rays: 291 stretched, turned and mirrored boxes seen from inside, where
 nothing may show through and the images must be in the right place.
@@ -551,6 +550,44 @@ The car takes long because of its many triangles, not its shine.
 - It adds about 1% more logic (24,200 LUT4 and 68,900 registers for two pipes), 12 multipliers and 3 memory blocks.
 
 The toy car is by Guido Odendahl and Eric Chadwick (CC0).
+
+## Bumps
+
+Dents, seams and wood grain that aren't in the shape, from an ordinary normal map. In `engine/`:
+
+```
+int carved = scene.add_bumps(normal_map, w, h, image);     // lies on that image, or on just a color without one
+material.bumps = carved;
+```
+
+A normal map says for each texel which way the surface leans. Normally a card turns that, the light and the eye into the same
+directions for every pixel and works out the light there. Here the program works out three things for each corner, once: the light on it, and
+how much lighter it would get by leaning a bit to the right or a bit up on the image. The machine blends the last two
+between the corners, multiplies them by how far the texel leans, and that's the change in light: two small multiplications a pixel.
+It takes the light's shape for a straight line, so very steep bumps come out a bit wrong.
+
+**In the circuit** this is the light map's path again. New are smaller versions of its image, so that bumps don't
+flicker far away, and those multiplications. See `sloppy_bumps` in `software/sloppy.h`. `make test-engine` compares wavy sheets, turned and
+mirrored every way, with the real light: 4.8 of 255 off on average, and 15 without bumps.
+
+On the circuit at 150 MHz, every pixel checked:
+
+| Model | Triangles | With bumps | Without |
+|---|---|---|---|
+| Corset, plain | 18,324 | 9.5 ms | 7.4 ms |
+| Corset, plain, close by | 18,324 | 8.0 ms | 7.2 ms |
+| Damaged helmet, plain | 15,452 | 7.1 ms | 7.1 ms |
+
+The time goes to looking up bumps where there is a new texel for every pixel: the light's path reads four texels one by one, and the
+texture's reads them all at once. A larger cache made no difference.
+
+- **A triangle has a light map, shine or bumps, one of them.** Metal with bumps still reflects, but worked out at its corners, so less
+  sharply. Gloss with bumps can't show on black, as it's multiplied by the image. So the GLB loader keeps sharp shine where most of
+  a surface is flat, and gives up its bumps.
+- **Bumps throw no shadows** and the outline of a thing stays as it is.
+- It adds about 1% more logic (24,500 LUT4 and 69,700 registers for two pipes), 4 multipliers and 2 memory blocks.
+
+The corset is by Microsoft and UX3D (CC0). The damaged helmet is by theblueturtle_ (CC BY-NC) and ctxwing (CC BY).
 
 ## Two pixels per clock
 

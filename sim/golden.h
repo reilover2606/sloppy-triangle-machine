@@ -156,19 +156,6 @@ class Golden {
         }
         return s[(fv >= 128) * 2 + (fu >= 128)];
       };
-      int light[3] = {128, 128, 128};
-      if (t.light) {
-        auto place = [&](int c, int off) { return int32_t(uint32_t((c << 4 >> (t.light & 15)) + off) << 11) >> 11; };      // 21 bits
-        auto shine = [&](int c) { return int((int64_t(c & 1023) * wa + int64_t(c >> 10 & 1023) * wb + int64_t(c >> 20 & 1023) * wc) >> 8) >> (t.light & 15); };
-        const bool own = t.light & 16;
-        const bool chosen = lamp.light >= 0;
-        between(lamp, chosen, t.light & ~63u, 0, own ? shine(t.lu) : place(u, t.lu), own ? shine(t.lv) : place(v, t.lv), light);
-        if (!chosen) { lamp.light = 0; n.lights++; }
-        if (cfg.bands && !(t.light & 32)) {                          // the brightest of the three moves to the middle of its step, the others along with it
-          const int top = std::max({light[0], light[1], light[2]}), by = (top >> cfg.bands << cfg.bands | 1 << (cfg.bands - 1)) - top;
-          for (int& l : light) l = std::min(255, std::max(0, l + by));
-        }
-      }
       auto size_here = [&] {
         int shrink = even_shrink;
         if (t.perspective) {
@@ -177,6 +164,26 @@ class Golden {
         }
         return std::min(8 - smaller, shrink + rate + std::min(flatten, tile.coarse));
       };
+      int light[3] = {128, 128, 128};
+      if (t.light) {
+        auto place = [&](int c, int off) { return int32_t(uint32_t((c << 4 >> (t.light & 15)) + off) << 11) >> 11; };      // 21 bits
+        auto shine = [&](int c) { return int((int64_t(c & 1023) * wa + int64_t(c >> 10 & 1023) * wb + int64_t(c >> 20 & 1023) * wc) >> 8) >> (t.light & 15); };
+        const bool own = t.light & 16, bumps = (t.light & 24) == 24;
+        const bool chosen = lamp.light >= 0;
+        if (bumps) {                                                 // the light depends on which way the texel leans
+          if (!chosen) lamp.level = size_here();
+          int lean[3];
+          between(lamp, chosen, t.light & ~63u, lamp.level + smaller, (u << 4 >> lamp.level) - 128, (v << 4 >> lamp.level) - 128, lean);
+          auto by = [&](int c) { return mix(c & 1023, c >> 10 & 1023, c >> 20 & 1023) - 512; };
+          const int lit = lean[2] + (((lean[0] - 128) * by(t.lu) + (lean[1] - 128) * by(t.lv)) >> 7);
+          for (int& l : light) l = std::min(255, std::max(0, lit));
+        } else between(lamp, chosen, t.light & ~63u, 0, own ? shine(t.lu) : place(u, t.lu), own ? shine(t.lv) : place(v, t.lv), light);
+        if (!chosen) { lamp.light = 0; n.lights++; }
+        if (cfg.bands && !(t.light & 32)) {                          // the brightest of the three moves to the middle of its step, the others along with it
+          const int top = std::max({light[0], light[1], light[2]}), by = (top >> cfg.bands << cfg.bands | 1 << (cfg.bands - 1)) - top;
+          for (int& l : light) l = std::min(255, std::max(0, l + by));
+        }
+      }
       if (cfg.smooth && count) {
         if (own.level < 0) { own.level = size_here(); n.colors++; }
         int wash[3];

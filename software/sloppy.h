@@ -149,6 +149,15 @@ static inline uint32_t sloppy_shine(uint32_t address, uint32_t smaller, int meta
 /* three places across or down the picture, 0 to 1023 */
 static inline uint32_t sloppy_places(uint32_t a, uint32_t b, uint32_t c) { return a | b << 10 | c << 20; }
 
+/* Bumps: for each texel of the triangle's own texture, which way the surface leans there. It takes the
+ * place of the light map too. Its picture has the texture's size, with smaller versions as well: red is how far it leans to the
+ * right and green how far up, 128 for not at all, and blue is the light it gets either way, normally 128. texture is what
+ * sloppy_texture says for it. light_u and light_v then come from sloppy_places, with a sloppy_lean for each corner. */
+static inline uint32_t sloppy_bumps(uint32_t texture) { return (texture & ~63u) | 24u; }
+/* How much lighter a corner gets by leaning right (light_u) or up (light_v): 128 for twice as light when it leans all the
+ * way, below 0 for darker. From -512 to 511. */
+static inline uint32_t sloppy_lean(int lighter) { return (uint32_t)((lighter < -512 ? -512 : lighter > 511 ? 511 : lighter) + 512); }
+
 /* Writes one triangle in the machine's format. bytes is sloppy_triangle_bytes. look
  * needs a machine with textures, and may be 0. */
 static inline void sloppy_put_look(void *to, uint32_t bytes, const sloppy_corner c[3], const sloppy_look *look) {

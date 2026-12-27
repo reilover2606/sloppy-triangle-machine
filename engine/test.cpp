@@ -184,6 +184,69 @@ static void ball(std::mt19937& rng, std::vector<uint8_t>& memory, float roughnes
   average = off / counted; bad = 100. * wrong / counted;
 }
 
+// A flat sheet with a wavy normal map, turned every way and with its image turned and mirrored every way, next to the light
+// that really falls on such waves. How far off it is on average, and how far a sheet without bumps would be.
+static void waves(std::mt19937& rng, std::vector<uint8_t>& memory, bool both, double& average, double& smooth) {
+  auto F = [&](float a, float b) { return a + (b - a) * float(rng() % 100001) / 100000; };
+  const int W = 200, H = 152, N = 128;
+  auto lean = [](float u, float v, float* n) { n[0] = .4f * std::sin(u * 6.2831853f); n[1] = .4f * std::sin(v * 12.566371f + 1); n[2] = 1; normalize(n); };
+  std::vector<uint8_t> map(N * N * 4, 255);
+  for (int y = 0; y < N; y++) for (int x = 0; x < N; x++) {
+    float n[3]; lean((float(x) + .5f) / N, (float(y) + .5f) / N, n);
+    for (int k = 0; k < 3; k++) map[size_t(y * N + x) * 4 + size_t(k)] = uint8_t((n[k] + 1) * 127.5f + .5f);
+  }
+  double off = 0, off2 = 0; int counted = 0;
+  for (int round = 0; round < 120; round++) {
+    Scene scene(memory.data(), 0, memory.size(), W, H, 8192);
+    Material m; m.bumps = scene.add_bumps(map.data(), N, N); m.both_sides = both;
+    for (int k = 0; k < 3; k++) { m.color[k] = .6f; scene.light.sun[k] = .8f; scene.light.everywhere[k] = .3f; }
+    // the sheet: its middle, two sides at right angles, and where its image goes
+    float a[3] = {F(-1, 1), F(-1, 1), F(-1, 1)}, b[3], n[3], h[3] = {F(-1, 1), F(-1, 1), F(-1, 1)};
+    normalize(a); cross(a, h, n); normalize(n); cross(n, a, b);
+    const float turn = F(0, 6.28f), way = rng() % 2 ? 1.f : -1.f, big = F(.7f, 1.5f), co = std::cos(turn) * big, si = std::sin(turn) * big, flip = rng() % 2 ? 1.f : -1.f;
+    auto image = [&](float x, float y, float* uv) { uv[0] = 5 + co * x + si * y; uv[1] = 5 + way * (co * y - si * x); };
+    Mesh mesh;
+    for (int k = 0; k < 4; k++) {
+      Vertex v; const float x = k == 1 || k == 2 ? 1.f : -1.f, y = k >= 2 ? 1.f : -1.f;
+      v.position[0] = x * flip; v.position[1] = y; v.normal[2] = 1; image(x, y, v.uv); mesh.vertices.push_back(v);
+    }
+    mesh.indices = flip > 0 ? std::vector<uint32_t>{0, 1, 2, 0, 2, 3} : std::vector<uint32_t>{0, 2, 1, 0, 3, 2};      // the model's matrix mirrors it back
+    Matrix model = identity();
+    for (int k = 0; k < 3; k++) { model[size_t(k)] = a[k] * flip; model[size_t(4 + k)] = b[k]; model[size_t(8 + k)] = n[k]; }
+    const float side = both && rng() % 2 ? -1.f : 1.f;
+    float eye[3], to_light[3];
+    for (int k = 0; k < 3; k++) { eye[k] = 2.6f * (n[k] * side + F(-.4f, .4f)); to_light[k] = n[k] * side + F(-.8f, .8f); }
+    normalize(to_light);
+    for (int k = 0; k < 3; k++) scene.light.direction[k] = -to_light[k];
+    const float middle[3] = {0, 0, 0};
+    const Camera camera = look_at(eye, middle, .7f, .1f);
+    std::vector<Pixel> picture[2];
+    for (int with = 0; with < 2; with++) {
+      scene.bumpy = with; scene.begin(camera); scene.draw(mesh, m, model);
+      Golden g(W, H, 2); g.memory = memory.data();
+      Config config; config.textures = 1; config.smooth = true;
+      for (uint32_t t = 0; t < scene.count(); t++) g.draw(triangle_at(&memory[scene.list_address() + t * 64]), config);
+      picture[with] = g.finish();
+    }
+    const float pixel = std::tan(camera.field_of_view / 2) / (H / 2);
+    for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+      const float in[3] = {(float(x) + .5f - W / 2) * pixel, -(float(y) + .5f - H / 2) * pixel, -1}; float d[3], hit[3], to[3], l[3], uv[2];
+      for (int k = 0; k < 3; k++) d[k] = camera.view[size_t(k * 4)] * in[0] + camera.view[size_t(k * 4 + 1)] * in[1] + camera.view[size_t(k * 4 + 2)] * in[2];
+      const float far = -dot(eye, n) / dot(d, n);
+      for (int k = 0; k < 3; k++) hit[k] = eye[k] + far * d[k];
+      const float X = dot(hit, a), Y = dot(hit, b);
+      if (std::abs(X) > .97f || std::abs(Y) > .97f) continue;
+      image(X, Y, uv); lean(uv[0], uv[1], l);
+      // right on the image is (co, si) on the sheet, and up is (way * si, -way * co)
+      for (int k = 0; k < 3; k++)
+        to[k] = side * (l[2] * n[k] + (l[0] * (co * a[k] + si * b[k]) + l[1] * (way * si * a[k] - way * co * b[k])) / big);
+      const float want = 255 * .6f * (.3f * (1 + .25f * (to[1] - side * n[1])) + .8f * std::max(0.f, dot(to, to_light)));
+      off += std::abs(float(picture[1][size_t(y * W + x)].g) - want); off2 += std::abs(float(picture[0][size_t(y * W + x)].g) - want); counted++;
+    }
+  }
+  average = off / counted; smooth = off2 / counted;
+}
+
 int main() {
   std::mt19937 rng(7);
   auto F = [&](float a, float b) { return a + (b - a) * float(rng() % 100001) / 100000; };
@@ -264,6 +327,12 @@ int main() {
     ball(rng, memory, roughness, average, bad);
     printf("a metal ball with roughness %.2f: %.1f of 255 off on average, %.1f%% of it by more than 40\n", roughness, average, bad);
     if (average > 6 || bad > 4) { printf("FAILED: it doesn't look like what rays see\n"); return 1; }
+  }
+  for (bool both : {false, true}) {
+    double average, smooth;
+    waves(rng, memory, both, average, smooth);
+    printf("waves on a flat sheet%s: %.1f of 255 off on average, %.1f without bumps\n", both ? ", from both sides" : "", average, smooth);
+    if (average > 5) { printf("FAILED: the light doesn't fall on them as it should\n"); return 1; }
   }
   // With soft edges on, the seams of the wall's own triangles need layers too: so only one pane is sure to be right.
   for (bool soft : {false, true}) {
