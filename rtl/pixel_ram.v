@@ -10,7 +10,7 @@ module pixel_ram #(parameter DW = 40, parameter AW = 17, parameter DEPTH = 86400
   input  [AW-1:0]      raddr,
   output [DW-1:0]      rdata
 );
-`ifdef ULTRARAM
+`ifndef YOSYS                      // which doesn't know this for other chips
   (* ram_style = "ultra" *)       // AMD chips' largest memory blocks
 `endif
   reg [DW-1:0] mem [0:DEPTH-1];
