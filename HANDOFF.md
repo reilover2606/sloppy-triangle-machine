@@ -60,7 +60,7 @@ Parts on `shaders` that should be reusable, with `git show shaders:rtl/NAME`: `l
 machine with everything took 82% of the chip's lookup tables and 99% of its logic groups had something in them.
 
 After that, in no fixed order: a steady frame rate, by letting the budget follow the time that's left; the looks of the first machine (ink, paper, soft edges, shadow maps); reading the finished
-picture out faster, which is what holds up Doom and Quake now (1.2 ms).
+picture out faster (1.2 ms), which would hold up Doom and Quake once texels no longer do.
 
 ## How to run things
 
