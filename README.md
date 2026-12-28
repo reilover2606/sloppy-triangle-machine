@@ -128,6 +128,7 @@ Close up, a texture used to show its texels as squares. Now a color is blended f
 - **A square reads four texels, and each of its pixels blends them at its own place.** So there are four sets of multipliers for that in each line (`texel_blend.v`, `pixel_color.v`), and only one reader.
 - **A pixel outside of those four takes the color at their edge.** How far outside it is, times how much the four differ, says how wrong that may be, and the corrector goes back for those over the budget.
 - **Holes stay sharp.** The nearest texel says whether there is one, and holes don't bleed their color into what's around them.
+- **Small writing is worked out pixel by pixel.** Its shape is in a veil, and a square's pixels share the first one's. That lost thin strokes, so what's marked as fine and has a veil doesn't share.
 - All of it comes from one size of the texture. Blending two sizes as well, so that there's no line where one becomes the other, isn't in it.
 
 Exact with blending has its own picture to compare with: each pixel visited, each with its own four texels.

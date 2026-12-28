@@ -408,7 +408,7 @@ class Model {
             int far = 0; for (int k = 0; k < 24; k += 8) far = std::max(far, std::abs(int(s >> k & 255) - int(mine >> k & 255)));
             off += t.scaled(far, mine, c);
           } else its = t.with(p, s);
-          again = dial.colors == 0 || off > (fine ? 0 : dial.colors);
+          again = dial.colors == 0 || off > (fine ? 0 : dial.colors) || (fine && t.veil);      // writing: its shape is in the veil, and that's the first one's for all
         }
         if (again) { visits++; work.colors++; }
         if (dial.slopes && i != first && !again) one[i].p.z = t.beside(p.z, i % 2 - first % 2, i / 2 - first / 2);
@@ -421,7 +421,7 @@ class Model {
       if (near) { const bool there[4] = {one[0].covered, one[1].covered, one[2].covered, one[3].covered}; steps = t.steps_from(p, first, there); t.place(p, shrink, x, y); }
       auto off = [&](int i) { return !near ? t.differs(p, c, one[i].p) : steps.far[i] ? 256 : t.apart(c, shrink, x, y, steps.x[i], steps.y[i]); };
       for (int i = first; i < S * S; i++) if (one[i].passes || (dial.late && one[i].covered)) {
-        const bool own = dial.own && near && !t.recipe, again = i != first && (dial.colors == 0 || (own ? steps.far[i] : off(i) > (fine ? 0 : dial.colors)));
+        const bool own = dial.own && near && !t.recipe, again = i != first && (dial.colors == 0 || (own ? steps.far[i] || (fine && t.veil) : off(i) > (fine ? 0 : dial.colors)));
         if (own && !again && i != first) {
           if (dial.slopes) one[i].p.z = t.beside(p.z, i % 2 - first % 2, i / 2 - first / 2);
           if (one[i].p.z <= solid[at(one[i].p)].z) continue;

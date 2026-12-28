@@ -3,7 +3,7 @@
 //
 // Without blending, that's every pixel that is on none of the four. With it, a pixel outside of them got the color at their edge. How far off that would be: the largest
 // difference among the four, times how far outside it is, times how bright the first pixel came out, over how bright its texel is. So the same texels may differ
-// more in the dark. Answers 19 clocks later, a new square every clock.
+// more in the dark. Writing has its shape in what veils it, which is the first pixel's for all. So if it's marked as fine, all the others go back. Answers 19 clocks later, a new square every clock.
 module square_colors (
   input              clk,
   input              blend,
@@ -123,7 +123,7 @@ module square_colors (
     may16 <= ({9'd0, limit15[7:0]} + 17'd1) * {9'd0, top15}; any16 <= limit15[8];
     for (i = 0; i < 4; i = i + 1) begin
       // more than half a texel outside, the nearest isn't one of the four. It may be a hole, or glow, if some of them are, or do, and others not
-      wrong1[i] <= stray[i] || (blend && over[i*9 +: 9] > 9'd128 && mixed);
+      wrong1[i] <= stray[i] || (fine && veiled) || (blend && over[i*9 +: 9] > 9'd128 && mixed);
       far5[i] <= {9'd0, spread4} * {8'd0, over4[i*9 +: 9]}; far6[i*8 +: 8] <= far5[i][15:8];
       off16[i] <= {8'd0, far15[i*8 +: 8]} * {8'd0, bright15};
       over17[i] <= !any16 && {1'b0, off16[i]} >= may16;
