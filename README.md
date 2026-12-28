@@ -432,9 +432,9 @@ machine, as cards had in 1997. That file doesn't know about Quake III's code, so
 
 - **It collects before it draws.** OpenGL draws a wall several times over: the picture, then the light, then a glow. The machine wants each pixel once. So the driver
   waits until the same triangles stop coming, and works out what they come to: one solid triangle with a light map, and see-through layers in front.
-- **Smoke, blood and writing** are layers with a recipe of four steps. Lamps, flames and clouds only add light, and need none.
+- **Smoke, blood and writing** are layers with a recipe of four steps, which a block of pixels shares. Lamps, flames and clouds only add light, and need none.
 - **It can be checked.** With `compare`, the driver also draws everything exactly as OpenGL says, slowly. The machine's pictures are 1.3% to 2.3% from that,
-  and 1.9% to 2.9% at the sloppiest.
+  and about 2% to 3% at the sloppiest.
 - **Not the same:** a wall's third texture, usually a fine grain, only counts with its average color. Things can't be multiplied by a color through glass, only made darker.
   There are no mirrors, sound, keyboard or network.
 
@@ -457,16 +457,18 @@ Times are the machine's alone, without the game's own work on a processor.
 | Quake | Exact | 6.2 ms | 7.5 ms | 161 | 1,117,000 | 535,000 | 19,936 | 0.0% |
 | Quake | Gentle: 1 pixel, 2x2 colors | 5.8 ms | 7.0 ms | 172 | 596,000 | 141,000 | 7,676 | 3.8% |
 | Quake | Sloppy: 4 pixels, 4x4 colors | 5.7 ms | 6.9 ms | 175 | 460,000 | 39,000 | 5,208 | 5.5% |
-| Quake III | Exact | 21.1 ms | 28.3 ms | 47 | 1,939,000 | 846,000 | 87,037 | 0.0% |
-| Quake III | Gentle: 1 pixel, 2x2 colors | 20.0 ms | 27.3 ms | 50 | 640,000 | 242,000 | 46,476 | 1.2% |
-| Quake III | Sloppy: 4 pixels, 4x4 colors | 19.8 ms | 27.1 ms | 51 | 293,000 | 77,000 | 37,204 | 1.6% |
+| Quake III | Exact | 21.1 ms | 28.4 ms | 47 | 1,939,000 | 846,000 | 87,038 | 0.0% |
+| Quake III | Gentle: 1 pixel, 2x2 colors | 17.3 ms | 21.6 ms | 58 | 640,000 | 242,000 | 29,906 | 1.3% |
+| Quake III | Sloppy: 4 pixels, 4x4 colors | 16.6 ms | 20.6 ms | 60 | 293,000 | 77,000 | 18,372 | 1.6% |
 
-- **Sloppiness saves 5% to 8% of the time here, not more.** Each look at a color is one the circuit has room for anyway: it visits every pixel at the same pace, whether it needs a new color or not.
-- **What it does save is memory traffic:** by 7.5 times in Doom, 3.8 in Quake and 2.3 in Quake III. That only becomes time where memory is what everything waits for: a slower
-  one, or more of these machines sharing one.
-- **In Quake III, smoke is what takes the time.** In the slowest moment, 28 ms, see-through recipes take 15 ms: without them it's 13. These pixels each run their recipe, at every setting. Sharing those between neighbours is
-  where sloppiness would pay.
-- **How it looks depends on the textures.** Doom's things are small pictures of few pixels, and turn into blocks (`sharp` keeps such things fine in Quake). Quake III, with soft textures and dark light, hardly changes. Status bars and writing are always exact.
+- **It saves 21% of the time in Quake III, and 5% to 8% in the others.** A look at a color from a texture is one the circuit has room for anyway: it visits every pixel at the same pace, whether it needs a
+  new color or not. A recipe is different, because the cooks have to work for it, so there sharing pays.
+- **It saves memory traffic everywhere:** 7.5 times less in Doom, 3.8 in Quake and 4.7 in Quake III. That only becomes time where memory is what everything waits for: a slower
+  one, or more of these machines sharing one. Neither has been measured.
+- **Smoke was what took the time.** Its recipe first ran for every pixel, at every setting, and sloppiness saved 6%. Now its steps are all under `every block`. When there's nothing for each pixel, the pixels
+  of a block are all alike, and only the first goes to the kitchen: the others take its ticket, or its color. The slowest moment went from 27.1 to 20.6 ms, of which moving the steps alone gave 4.6.
+  It costs about 170 logic cells, by Yosys' count, and any recipe can use it. What's left is mostly visiting every pixel of every puff.
+- **How it looks depends on the textures.** Doom's things are small pictures of few pixels, and turn into blocks (`sharp` keeps such things fine in Quake). Quake III, with soft textures and dark light, hardly changes. Status bars and messages are always exact, but numbers that float in the world, such as points, turn into blocks too.
 
 ## Your own models
 

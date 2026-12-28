@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Doom, Quake and Quake III on the machine, exact and sloppy: how fast, how different, and side by side as videos.
 
-  sim/benchmark.py time OUT [JOBS]     the circuit draws 10 moments of each clip at each setting, and checks every pixel
-  sim/benchmark.py film OUT [JOBS]     the answer key draws every frame of the clips, and ffmpeg makes videos of them; do time first
-  sim/benchmark.py table OUT           what came out
+  sim/benchmark.py time OUT [JOBS [GAME]]     the circuit draws 10 moments of each clip at each setting, and checks every pixel
+  sim/benchmark.py film OUT [JOBS [GAME]]     the answer key draws every frame of the clips, and ffmpeg makes videos of them; do time first
+  sim/benchmark.py table OUT                  what came out
 
 The games and their benches come from make: see `make benchmark`. All clips are 10 seconds at 30 frames a second, in 1008 by 672."""
 import concurrent.futures, glob, json, os, re, shutil, subprocess, sys
@@ -45,7 +45,12 @@ def in_parallel(jobs, work):
         return [f.result() for f in all_of_it]
 
 
-def time_all(out, jobs):
+def earlier(out, what):
+    at = f"{out}/{what}.json"
+    return json.load(open(at)) if os.path.exists(at) else {}
+
+
+def time_all(out, jobs, some):
     def one(game, setting, sample):
         skip = GAMES[game][3] + sample * FRAMES // SAMPLES + FRAMES // SAMPLES // 2
         _, text = run(out, game, setting, f"-t{sample}", f"frames 1 skip {skip} {SETTINGS[setting][1]}")
@@ -55,8 +60,8 @@ def time_all(out, jobs):
         print(game, setting, skip, n[-1], "ms", flush=True)
         return game, setting, dict(zip(("triangles", "tests", "colors", "lights", "layers", "blocks", "ms"), map(float, n)))
     # the longest first
-    work = [(one, g, s, i) for g in reversed(GAMES) for s in SETTINGS for i in range(SAMPLES)]
-    times = {g: {s: [] for s in SETTINGS} for g in GAMES}
+    work = [(one, g, s, i) for g in reversed(some) for s in SETTINGS for i in range(SAMPLES)]
+    times = {**earlier(out, "times"), **{g: {s: [] for s in SETTINGS} for g in some}}
     for g, s, n in in_parallel(jobs, work):
         times[g][s].append(n)
     json.dump(times, open(out + "/times.json", "w"), indent=1)
@@ -66,12 +71,13 @@ def average(times, what):
     return sum(t[what] for t in times) / len(times)
 
 
-def film(out, jobs):
+def film(out, jobs, some):
     from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageStat
     times = json.load(open(out + "/times.json"))
     font = ImageFont.load_default(26)
-    off = {}
-    for game, (name, _, _, first, _) in GAMES.items():
+    off = earlier(out, "off")
+    for game in some:
+        name, _, _, first, _ = GAMES[game]
         shown = ["exact", "sloppy"]
         at = dict(zip(SETTINGS, [a for a, _ in in_parallel(jobs, [(run, out, game, s, "-film", f"frames 1 skip {first} movie 1 quick every {FRAMES - 1} frames 2 {o}") for s, (_, o) in SETTINGS.items()])]))
         sheets = out + "/both"
@@ -112,5 +118,6 @@ if __name__ == "__main__":
     if len(sys.argv) < 3 or sys.argv[1] not in ("time", "film", "table"):
         sys.exit(__doc__)
     place, jobs = os.path.abspath(sys.argv[2]), int(sys.argv[3]) if len(sys.argv) > 3 else 3
+    some = sys.argv[4:5] or list(GAMES)
     os.makedirs(place, exist_ok=True)
-    {"time": lambda: time_all(place, jobs), "film": lambda: film(place, jobs), "table": lambda: table(place)}[sys.argv[1]]()
+    {"time": lambda: time_all(place, jobs, some), "film": lambda: film(place, jobs, some), "table": lambda: table(place)}[sys.argv[1]]()

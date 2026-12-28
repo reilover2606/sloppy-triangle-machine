@@ -204,7 +204,7 @@ module sloppy_machine #(
   wire [PIPES-1:0]     k_valid, k_ready, k_old, k_look_next;
   wire [PIPES*165-1:0] k_pixel;
   wire [PIPES*12-1:0]  k_look;
-  wire [PIPES*6-1:0]   k_know;
+  wire [PIPES*7-1:0]   k_know;
   wire [PIPES*(TICKETS_LOG+1)-1:0] k_done;
   wire [PIPES*9-1:0]   k_late_at;
   wire [PIPES*39-1:0]  k_late;
@@ -250,7 +250,7 @@ module sloppy_machine #(
         .clk(clk), .reset(reset), .soft_on(soft_on), .coarse_log(rate_log), .light_log(light_log), .style(style[53:0]), .wide(TEXTURE != 0 && tone[0]), .squares(TEXTURE != 0 && tone[1]), .shade_clocks(shade_clocks),
         .dex(dex), .dey(dey), .area(area), .recip(recip), .band(band), .rband(rband), .z(z), .rgb(rgb),
         .u(tex_u), .v_tex(tex_v), .level(level), .lod(lod), .tex(tex), .light(RECIPES != 0 && light[4:0] == 5'd15 ? 92'd0 : light),
-        .cooks(cooks), .shelf(shelf), .square({y_first[9:6], x_first[9:6]}), .look(k_look[g*12 +: 12]), .look_next(k_look_next[g]), .know(k_know[g*6 +: 6]),
+        .cooks(cooks), .shelf(shelf), .square({y_first[9:6], x_first[9:6]}), .look(k_look[g*12 +: 12]), .look_next(k_look_next[g]), .know(k_know[g*7 +: 7]),
         .cook_valid(k_valid[g]), .cook_ready(k_ready[g]), .cook_pixel(k_pixel[g*165 +: 165]), .cook_done(k_done[g*(TICKETS_LOG+1) +: TICKETS_LOG+1]), .cook_old(k_old[g]),
         .late_at(k_late_at[g*9 +: 9]), .late(k_late[g*39 +: 39]), .turn(scan_start),
         .tex_base(tex_base), .tex_count_log(tex_count_log),

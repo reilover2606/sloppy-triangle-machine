@@ -28,7 +28,7 @@ module recipe_desk #(
   input      [31:0]     slot_empty,
   input      [PIPES*12-1:0] look,
   input      [PIPES-1:0]    look_next,
-  output     [PIPES*6-1:0]  know,
+  output     [PIPES*7-1:0]  know,
   // pixels: {shelf, material, glows, wide, first of its tile, block, halvings of the texture, that fit, for the block, x, y, z, v, u, pb, pa, b, a}
   input      [PIPES-1:0]    in_valid,
   output     [PIPES-1:0]    in_ready,
@@ -78,8 +78,8 @@ module recipe_desk #(
   reg  [11:0]     came_shelf1;
   wire [23:0]  look2;
   wire [1:0]   look_next2;
-  wire [11:0]  know2;
-  assign       know = know2[PIPES*6-1:0];
+  wire [13:0]  know2;
+  assign       know = know2[PIPES*7-1:0];
   assign       look_next2 = {PIPES == 2 && look_next[PIPES-1], look_next[0]};
   generate for (g = 0; g < 2; g = g + 1) begin : g_door
     if (g < PIPES) begin : g_pipe

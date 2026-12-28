@@ -10,7 +10,7 @@ void card_frame(int triangles);                        /* a frame is ready: draw
 
 /* The program for see-through pixels, for sloppy::write_recipe. image0 has the color, already times its opacity, and image1 the opacity */
 #define GL_CARD_RECIPE \
-  "every pixel\n" \
+  "every block\n" \
   "  tex r0, uv, image0\n" \
   "  tex r1, uv, image1\n" \
   "  mul out.xyz, r0, color\n" \

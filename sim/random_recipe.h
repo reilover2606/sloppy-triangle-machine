@@ -34,6 +34,7 @@ inline std::string random_recipe(std::mt19937& rng, int most) {
       if (to < 8 && mask == 15 && std::find(full.begin(), full.end(), to) == full.end()) full.push_back(to);
     }
   };
+  if (rng() % 4 == 0) { s += "every block\n"; part(1 + int(rng() % unsigned(most))); return s + " mul out, " + source(true) + ", .3\n"; }      // nothing for each pixel
   if (rng() % 2) { s += "every block\n"; part(1 + int(rng() % unsigned(most))); }
   s += "every pixel\n"; part(int(rng() % unsigned(most)));
   if (rng() % 3) s += " mov.half out.xyz, " + source(true) + "\n"; else s += " mul out, " + source(true) + ", .3\n";

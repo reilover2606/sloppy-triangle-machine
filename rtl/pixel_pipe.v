@@ -60,7 +60,7 @@ module pixel_pipe #(
   input  [7:0]           square,        // {row, column} of the picture's part being drawn, in 64 pixels
   output [11:0]          look,          // {the next pixel's shelf, this one's}
   output                 look_next,
-  input  [5:0]           know,          // {the shelf is ready, a pixel can turn out to be nothing, its material}
+  input  [6:0]           know,          // {a block's pixels are all alike, the shelf is ready, a pixel can turn out to be nothing, its material}
   output                 cook_valid,
   input                  cook_ready,
   output [164:0]         cook_pixel,
@@ -648,25 +648,32 @@ module pixel_pipe #(
   end
   // A recipe's pixel gets a ticket and goes to the desk. Its color is waited for, further on, if it may turn out to be nothing,
   // if it's glass, whose color is multiplied, or if there are no more tickets
-  localparam AL = RECIPES != 0 ? TICKETS_LOG+4 : 1;     // {it has a recipe, its color is waited for, the first of its block, ticket}
+  localparam AL = RECIPES != 0 ? TICKETS_LOG+4 : 1;     // {it has a recipe, it's like the first of its block, its color is waited for, the first of its block, ticket}
   wire [AL-1:0] m_along, q_along;
   wire [TICKETS_LOG-1:0] q_ticket;
   wire          x_fresh;
-  assign        q_fresh = RECIPES != 0 && q_cooks ? q_along[AL > 3 ? AL-3 : 0] : x_fresh;
+  assign        q_fresh = RECIPES != 0 && q_cooks ? q_along[AL > 4 ? AL-4 : 0] : x_fresh;
   wire          x_ready_l;                   // both of the units below take one
-  wire          m_cooks, q_cooks, q_waits, q_there;
+  wire          m_cooks, q_cooks, q_waits, q_there, q_alike;
   reg  [38:0]   q_late;
+  wire [38:0]   q_same;                      // what the first of its block got
   generate
     if (RECIPES != 0) begin : g_cooks
       reg  [TICKETS_LOG:0] ticket;
       reg                  over;
       wire                 known = know[5];
       assign m_cooks = m_cook[CW-1];
-      assign m_go = !m_cooks || (known && cook_ready);
+      // Where a block's pixels are all alike, only the first goes to the desk. The others have its ticket, or its color
+      wire        alike = know[6] && !m_fresh;
+      wire [3:0]  m_block = m_data[PW-TL-2 -: 4];
+      reg  [TICKETS_LOG:0] ticket_of [0:15];     // {it's waited for, ticket}
+      wire        m_waits = know[4] || m_data[K*E+8] || over || ticket[TICKETS_LOG];
+      assign m_go = !m_cooks || (known && (alike || cook_ready));
       assign look = {n_cook[CW-2 -: 6], m_cook[CW-2 -: 6]};
       assign look_next = n_take;
-      assign cook_valid = m_valid && m_cooks && known && x_ready_l;
-      assign m_along = {m_cooks, know[4] || m_data[K*E+8] || over || ticket[TICKETS_LOG], m_fresh, ticket};
+      assign cook_valid = m_valid && m_cooks && known && !alike && x_ready_l;
+      assign m_along = {m_cooks, alike, alike ? ticket_of[m_block][TICKETS_LOG] : m_waits, m_fresh, alike ? ticket_of[m_block][TICKETS_LOG-1:0] : ticket[TICKETS_LOG-1:0]};
+      always @(posedge clk) if (cook_valid && cook_ready && m_fresh) ticket_of[m_block] <= {m_waits, ticket[TICKETS_LOG-1:0]};
       wire [3:0] own = m_own + m_look[31:28];
       assign cook_pixel = {m_cook[CW-2 -: 6], know[3:0], m_look[33], wide, m_new, m_data[PW-TL-2 -: 4], m_look[31:28], own, m_level + m_look[31:28],
                            square[3:0], m_cook[CW-9 -: 6], square[7:4], m_cook[CW-15 -: 6], m_data[K*E+32 +: 16], m_uv,
@@ -685,10 +692,14 @@ module pixel_pipe #(
       wire [TICKETS_LOG:0] ahead = cook_done - f - 1'b1;
       wire [3:0]  second = first + 4'd1, room = f[3:0] - first;
       wire        fetch = !ahead[TICKETS_LOG] && !cook_old && !room[3];
-      wire        gone = q_pop && q_cooks, came = going[2] && going_tag[11:8] == got;
+      wire        gone = q_pop && q_cooks && !q_alike, came = going[2] && going_tag[11:8] == got;
       assign q_cooks = q_along[AL-1];
       assign q_ticket = q_along[TICKETS_LOG-1:0];
-      assign q_waits = q_along[AL-1] && q_along[AL-2];
+      assign q_alike = q_along[AL-1] && q_along[AL-2];
+      assign q_waits = q_along[AL-1] && q_along[AL-3];
+      reg  [38:0] late_of [0:15];
+      assign q_same = late_of[q_block];
+      always @(posedge clk) if (gone && q_fresh) late_of[q_block] <= q_late;
       assign q_there = there;
       always @(posedge clk) begin
         late_at <= f[8:0]; going_tag <= {going_tag[7:0], f[3:0]};
@@ -704,7 +715,7 @@ module pixel_pipe #(
         end
       end
     end else begin : g_no_cooks
-      assign {m_cooks, m_along, m_go, look, look_next, cook_valid, cook_pixel, q_cooks, q_waits, q_there, q_ticket} = {1'b0, {AL{1'b0}}, 1'b1, {(182+TICKETS_LOG){1'b0}}};
+      assign {m_cooks, m_along, m_go, look, look_next, cook_valid, cook_pixel, q_cooks, q_waits, q_there, q_alike, q_same, q_ticket} = {1'b0, {AL{1'b0}}, 1'b1, {(222+TICKETS_LOG){1'b0}}};
       always @(posedge clk) begin q_late <= 39'd0; late_at <= 9'd0; end
     end
   endgenerate
@@ -766,8 +777,9 @@ module pixel_pipe #(
   reg         slow;                  // left isn't 0
   wire        reuse = !q_fresh;
   wire        fresh = q_valid && q_fresh;
-  assign      q_pop = q_valid && (reuse || !slow) && (!q_waits || q_there);
+  assign      q_pop = q_valid && (reuse || !slow) && (!q_waits || q_there || q_alike);
 
+  wire [38:0]    q_color = q_alike ? q_same : q_late;
   reg            s_valid, s_opaque, s_hole, s_glow, s_any, s_add;
   reg [TL-1:0]   s_tile;
   reg [23:0]     s_light;
@@ -791,9 +803,9 @@ module pixel_pipe #(
     s_ticket <= q_cooks && !q_waits;
     if (q_cooks) begin
       s_any <= 1'b0; s_add <= 1'b0; s_glow <= 1'b0;
-      {s_hole, s_sun, s_rgb} <= q_waits ? {q_late[38], q_late[37:32], q_late[29:0]} : {7'd0, {(30-TICKETS_LOG){1'b0}}, q_ticket};
+      {s_hole, s_sun, s_rgb} <= q_waits ? {q_color[38], q_color[37:32], q_color[29:0]} : {7'd0, {(30-TICKETS_LOG){1'b0}}, q_ticket};
     end
-    s_own <= q_cooks && q_sun[1]; s_adds <= q_sun[0]; s_hides <= q_late[37:30];
+    s_own <= q_cooks && q_sun[1]; s_adds <= q_sun[0]; s_hides <= q_color[37:30];
     ev_color <= q_pop && fresh;
     if (q_pop && fresh) kept[q_block] <= {q_glow, q_hole, q_rgb};
     extra <= shade_clocks == 0 ? 8'd0 : shade_clocks - 8'd1; any_extra <= shade_clocks > 8'd1;

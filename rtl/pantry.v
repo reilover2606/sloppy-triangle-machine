@@ -24,11 +24,11 @@ module pantry (
   input      [11:0]  came_shelf,
   input              went,           // and one came out
   input      [5:0]   went_shelf,
-  // what each pipe's next pixel may need to know, a clock later: {its shelf is ready, a pixel can turn out to be nothing, its material}.
+  // what each pipe's next pixel may need to know, a clock later: {a block's pixels are all alike, its shelf is ready, a pixel can turn out to be nothing, its material}.
   // For two of them each: the one behind, and the one that's there
   input      [23:0]  look,
   input      [1:0]   look_next,
-  output reg [11:0]  know,
+  output reg [13:0]  know,
   // to the kitchen, see there
   output reg         load_valid,
   output reg [2:0]   load_kind,
@@ -45,7 +45,7 @@ module pantry (
   // ----------------------------------------------------------------- shelves
   reg  [6:0]   head, tail, matched;          // the next to give, the oldest one in use, the next to get a material
   assign       shelf = head[5:0];
-  reg  [63:0]  ready, closed, waits;
+  reg  [63:0]  ready, closed, waits, alikes;
   reg  [3:0]   material_of [0:63];
   reg  [4:0]   slot_of [0:63];
   reg  [6:0]   last_of [0:31];               // {it has one, which}: the last triangle's in each slot
@@ -62,7 +62,7 @@ module pantry (
   reg          frees;
   wire         match_done;
   wire [3:0]   match_material;
-  wire         match_waits;
+  wire         match_waits, match_alike;
   always @(posedge clk) begin
     room <= !reset && !clearing && head - tail < 7'd56;
     if (tri_we && tri_cooks) slot_of[head[5:0]] <= tri_slot;
@@ -75,7 +75,7 @@ module pantry (
     quiet <= slot_empty[slot_of[t]] && !(walking && walking_slot == slot_of[t]);
     still <= !settled || release_it || !quiet ? 4'd0 : still == 4'd12 ? still : still + 4'd1;
     frees <= !reset && release_it; freed <= material_of[t];
-    if (match_done) begin material_of[matched[5:0]] <= match_material; waits[matched[5:0]] <= match_waits; end
+    if (match_done) begin material_of[matched[5:0]] <= match_material; waits[matched[5:0]] <= match_waits; alikes[matched[5:0]] <= match_alike; end
     if (reset) begin head <= 7'd0; tail <= 7'd0; matched <= 7'd0; ready <= 64'd0; closed <= 64'd0; clearing <= 1'b1; clear_at <= 6'd0; end
     else begin
       clear_at <= clear_at + 6'd1; if (&clear_at) clearing <= 1'b0;
@@ -88,8 +88,8 @@ module pantry (
   genvar g;
   generate for (g = 0; g < 2; g = g + 1) begin : g_look
     wire [5:0] behind = look[12*g+6 +: 6], here = look[12*g +: 6];
-    wire [5:0] now_behind = {ready[behind], waits[behind], material_of[behind]}, now_here = {ready[here], waits[here], material_of[here]};
-    always @(posedge clk) know[6*g +: 6] <= look_next[g] ? now_behind : now_here;
+    wire [6:0] now_behind = {alikes[behind], ready[behind], waits[behind], material_of[behind]}, now_here = {alikes[here], ready[here], waits[here], material_of[here]};
+    always @(posedge clk) know[7*g +: 7] <= look_next[g] ? now_behind : now_here;
   end endgenerate
 
   // -------------------------------------------------- asking, and what comes back
@@ -118,7 +118,7 @@ module pantry (
   // --------------------------------------------------------------- materials
   reg  [25:0]  tags [0:15];
   reg  [25:0]  wanted;
-  reg  [15:0]  valid, may_wait, hit, unused;
+  reg  [15:0]  valid, may_wait, all_alike, hit, unused;
   reg  [6:0]   users [0:15];
   reg  [3:0]   hand, slot;                   // whose turn it is to go, and the one that's being loaded
   reg  [25:0]  books [0:7];               // and where their steps are
@@ -141,7 +141,7 @@ module pantry (
   reg  [9:0]   steps_left;
   reg  [18:0]  place;
   reg  [16:0]  needs;                        // {own sun, a pixel's, a block's}
-  reg          kills;
+  reg          kills, alike;
   reg  [9:0]   block_steps, all_steps;
   reg          upper;                        // of two steps
   reg  [1:0]   left_in_block;                // beats of the block that's here or was asked for; 0 is all four
@@ -150,6 +150,7 @@ module pantry (
   assign       match_done = state == S_MATCH && hit != 16'd0;
   assign       match_material = which;
   assign       match_waits = may_wait[which];
+  assign       match_alike = all_alike[which];
   wire [71:0]  four = {b[113:96], b[81:64], b[49:32], b[17:0]};
   wire         idle = unused == 16'hffff;
   reg          b_pops;
@@ -205,7 +206,7 @@ module pantry (
       end
       // its program: {nothing, what it needs, how many steps}, its own numbers, then the steps
       S_HEAD: if (!b_empty) begin
-        block_steps <= b[9:0]; all_steps <= b[9:0] + b[25:16]; needs <= b[48:32]; kills <= b[49]; state <= S_OWN;
+        block_steps <= b[9:0]; all_steps <= b[9:0] + b[25:16]; needs <= b[48:32]; kills <= b[49]; alike <= b[50]; state <= S_OWN;
       end
       S_OWN: if (!b_empty && puts) begin
         load_valid <= 1'b1; load_kind <= 3'd1; load_at <= {1'b0, slot, 1'b1, n}; load[71:0] <= four; n <= n + 3'd1;
@@ -232,7 +233,7 @@ module pantry (
       S_SKIP: if (!b_empty) begin left_in_block <= left_in_block - 2'd1; if (left_in_block == 2'd1) state <= S_END; end
       S_END: if (puts) begin
         load_valid <= 1'b1; load_kind <= 3'd3; load_at <= {5'd0, slot}; load[35:0] <= {needs, place};
-        tags[slot] <= m_block; valid[slot] <= 1'b1; may_wait[slot] <= kills; placing <= 1'b0; state <= S_LOOK;
+        tags[slot] <= m_block; valid[slot] <= 1'b1; may_wait[slot] <= kills; all_alike[slot] <= alike; placing <= 1'b0; state <= S_LOOK;
       end
       // once nobody uses any. If that was to make room for a program, it goes on with that one
       default: if (idle && !frees) begin
