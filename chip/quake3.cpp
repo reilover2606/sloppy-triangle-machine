@@ -19,7 +19,7 @@ int main(int argc, char** argv) {
   int i = game.options(argc, argv, 4);
   std::string commands = "+set fs_homepath " + game.out + "/home ";      // where it writes its settings: not the same place for two at once
   for (i++; i < argc; i++) commands += std::string(argv[i]) + " ";
-  gl_card_veils = !game.check;                                           // the first machine doesn't know them
+  gl_card_veils = !game.check && game.tries[0] != "old-sloppy";         // the first machine doesn't know them
   sloppy::Recipe recipe;
   const std::string wrong = sloppy::write_recipe(GL_CARD_RECIPE, recipe);
   if (!wrong.empty()) die(wrong);

@@ -3,6 +3,8 @@
 // Counting from when the game starts, 30 frames a second, and after the first `skip`, it draws one frame in `every`, `frames` in all. movie: it saves them as movie_00000.ppm and on.
 //   check            the old machine's exact answer key draws the frame too. At the exact setting every pixel has to be the same, and at any other that leaves nothing wrong
 //   save             saves each frame's triangles and textures too, for sim/circuit.cpp
+//   time             the circuit draws it too, at every setting it has (exact, and mask-C-chip), and says how long that took. Every pixel has to be like the model's. Only in the
+//                    benches with -circuit of their name
 //   try NAME ...     settings to draw it with: exact, or guess or mask with numbers, see dial() below. One picture and one line for each
 #pragma once
 #include <unistd.h>
@@ -10,6 +12,9 @@
 #include <fstream>
 #include <string>
 #include "model.h"
+#ifdef CIRCUIT
+#include "../sim/whole.h"
+#endif
 
 enum { WIDTH = 1008, HEIGHT = 672 };
 [[noreturn]] inline void die(const std::string& why) { printf("FAILED: %s\n", why.c_str()); fflush(stdout); _exit(1); }
@@ -18,11 +23,14 @@ struct Game {
   const char* name;
   std::string out; std::vector<std::string> tries;
   int want = 3, skip = 30, every = 100, seen = 0, drawn = 0;
-  bool save = false, movie = false, check = false, sharp = false;
+  bool save = false, movie = false, timed = false, check = false, sharp = false;
   uint32_t list, paint, paint_bytes;
   std::vector<uint8_t> memory;
   struct Total { Work work; double off = 0, worst = 0; };
   std::vector<Total> total;
+#ifdef CIRCUIT
+  std::unique_ptr<Whole> machine;
+#endif
 
   Game(const char* name, uint32_t list_bytes, uint32_t paint_bytes) : name(name), list(0x100000), paint(list + list_bytes), paint_bytes(paint_bytes) {}
   uint8_t* at(uint32_t a) { return &memory[a]; }
@@ -55,13 +63,18 @@ struct Game {
       const std::string a = argv[i];
       auto number = [&] { return i + 1 < argc ? std::max(0, atoi(argv[++i])) : 0; };
       if (a == "frames") want = std::max(1, number()); else if (a == "skip") skip = number(); else if (a == "every") every = std::max(1, number());
-      else if (a == "movie") movie = true; else if (a == "save") save = true; else if (a == "check") check = true; else if (a == "sharp") sharp = true;
+      else if (a == "movie") movie = true; else if (a == "save") save = true; else if (a == "check") check = true; else if (a == "time") timed = true; else if (a == "sharp") sharp = true;
       else if (a == "try") { while (i + 1 < argc && std::string(argv[i + 1]) != "--") { tries.push_back(argv[++i]); dial(tries.back()); } }
       else die("don't know what " + a + " means");
     }
     if (tries.empty()) tries.push_back("exact");
     total.resize(tries.size());
     memory.assign(size_t(paint) + paint_bytes, 0);
+#ifdef CIRCUIT
+    if (timed) { memory.resize(memory.size() + Whole::SPARE); machine.reset(new Whole(memory, paint + paint_bytes)); }
+#else
+    if (timed) die("this bench has no circuit in it");
+#endif
     return i;
   }
   void picture(const std::string& file, const std::vector<Pixel>& p) const {
@@ -114,6 +127,17 @@ struct Game {
         for (const Tri& t : tris) g.draw(t, c);
         p = g.finish(); m.work.old_visits = m.work.clocks = g.n.ztests;
       } else { for (const Tri& t : tris) m.draw(t, d); p = m.finish(); }
+#ifdef CIRCUIT
+      if (timed && tries[k] != "old-sloppy" && d.mask && d.side == 2 && !d.own && (!d.colors || (d.late && d.corner && d.slopes && d.places && d.colors < 256))) {
+        Counted c;
+        machine->reset();                                                // it remembers textures, and the game may have changed them
+        const std::string wrong = Whole::compare(p, machine->draw(list, uint32_t(n), WIDTH, HEIGHT, d.colors, &c), WIDTH);
+        if (!wrong.empty()) die("frame " + std::to_string(seen) + ", " + tries[k] + ": " + wrong);
+        printf("time %s %d %.3f ms, %u triangles, %u in pieces, %u visits, %u sent back, %u blocks of texels read, %.3f ms sorting, %llu beats read, %llu written\n", tries[k].c_str(), seen, c.ms, c.triangles, c.copies, c.visits, c.backs, c.reads,
+               c.sorting / (MHZ * 1000.), (unsigned long long)c.read_beats, (unsigned long long)c.write_beats);
+        fflush(stdout);
+      }
+#endif
       const double off = exact.empty() ? 0 : apart(exact, p);
       if (check && tries[k] != "old-sloppy" && !d.edges && !d.colors && !(p == exact)) die(tries[k] + " should leave nothing wrong, but it isn't like exact in frame " + std::to_string(seen));
       char file[96];

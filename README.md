@@ -3,8 +3,16 @@
 A graphics card that may be a little wrong. This branch starts it over, around one idea: **don't visit every pixel. Visit a square of four, then send a corrector back
 for those that would look wrong.** How wrong they may be is the budget.
 
-There is a model in whole numbers that draws real games and counts what a circuit would have to do, and [a circuit](#the-circuit-so-far) that does all of it but light maps
-and recipes.
+There is a model in whole numbers that draws real games and counts what a circuit would have to do, and [a circuit](#the-circuit) that draws Doom, Quake and Quake III
+completely, in simulation: from triangles in memory to a picture in memory, every pixel checked against the model.
+
+| Frames a second, both sloppy | First machine | New machine |
+|---|---|---|
+| Doom | 234 | 509 |
+| Quake | 175 | 357 |
+| Quake III | 60 | 140 |
+
+That's simulated, at an assumed 150 MHz: see [how fast](#how-fast).
 
 The first machine, with its circuit in Verilog, is on the branches `main` and `shaders`. It visits every pixel of every triangle, one at a time, and its sloppiness
 only saves work inside a visit. That made pictures blockier, but Doom hardly faster (4.5 ms a frame, 4.3 with sloppiness), because the visits were what took the time.
@@ -15,6 +23,8 @@ only saves work inside a visit. That made pictures blockier, but Doom hardly fas
     make doom          # or quake, or quake3: three pictures, checked against the first machine's exact ones
     make circuit       # the circuit, in simulation, against the model: random triangles. Needs Verilator
     make circuit-games # the same with frames of the three games
+    make whole         # and with everything around it: triangles and pictures in memory
+    make benchmark     # how long frames of the three games take on the circuit. About ten minutes
     make compare       # all three games: numbers, then videos side by side. Takes about twenty minutes
 
 The first time, this gets the games' code and free levels (Freedoom, LibreQuake, OpenArena). It needs a C and C++ compiler, and for videos ffmpeg and Python's Pillow.
@@ -68,14 +78,25 @@ picture is the same, bit by bit.
 
 Pixels that add nothing, a third of all smoke's, aren't sorted in either. The first line has that already; before that it was 1,617.
 
-## The circuit, so far
+## The circuit
 
-`rtl/` has the machine for a piece of 64x64 pixels: triangles in, finished pixels out. Shapes, depth, see-through layers, memory, textures and the corrector are done. Light maps
-and recipes come next. It has two pixel lines, and each takes every second block of 8x8.
+`rtl/frame_machine.v` is all of it. It sorts triangles into pieces of 64x64 pixels, and `square_machine.v` draws those one after the other. That one has two pixel lines, and each takes every
+second block of 8x8.
+
+    triangles in memory -> sorted into pieces -> square_machine, a piece at a time -> picture in memory
 
     triangle -> setup -> 64 pixels tested a clock -> block hidden? -> squares, one a clock -> first pixel's depth, light and texel -> the others' depths and texels
                                                                         ^                                                                   |
                                                                         `---- pixels whose texel is too different, each by itself <--- corrector -> hidden? -> memory
+
+What sorts triangles and talks to memory comes from the first machine. The rest is new.
+
+**Light** is what the games use of it: light maps (Quake) and shine, a picture of light that every corner has its own place on (Quake III). It's worked out at a square's first pixel, for all of
+the square, blended between four texels. Bumps aren't in the circuit.
+
+**Veils in place of recipes.** Quake III's smoke, glass and writing need a second picture that says how much of what's behind they hide. The first machine ran a small program for each pixel, a recipe, on eight
+small processors. This one has a fixed part for it instead, `light_blend.v`, which light maps share. So models with recipes of their own can't be drawn by the circuit; the model still can. A veil's picture is like
+the recipe's but for the color, which comes from the nearest texel and isn't blended: 0.1 to 0.5% off, over five moments.
 
 Four things were left out to keep it small. The model tried each one first, and `mask-24-chip` has them all:
 
@@ -98,51 +119,71 @@ What that costs, in thousands of visits for a frame (averages over five moments)
 The last one isn't in the circuit. There a pixel with a different texel isn't visited again, but takes its own texel with the first one's light. That saves a fifth of the visits in Doom and
 Quake, and is further off, though still closer than with no corrector.
 
-With no budget each pixel is a visit of its own, and then the picture is the first machine's, bit by bit.
+With no budget each pixel is a visit of its own, and then the picture is the first machine's, bit by bit, but for veils.
 
 **A pixel that goes back mustn't be overtaken.** With see-through things the order counts. So a block waits while one before it has pixels in common with it that may still go back.
 
-Drawing real frames with their textures, but without light maps and recipes, at 150 MHz and 1008x672, every pixel checked against the model:
+### How fast
 
-| Three frames of | Budget | No budget |
-|---|---|---|
-| Doom | 1.6 to 2.5 ms | 3.4 to 4.6 ms |
-| Quake | 2.5 to 4.1 ms | 5.1 to 7.7 ms |
-| Quake III | 4.9 to 10.6 ms | 8.0 to 14.5 ms |
+Ten seconds of each game in 1008x672, on both circuits (`make benchmark`). The time is from handing over the list of triangles until the last pixel is in memory. Every
+pixel of the new machine was checked against the model, and of the first machine against its own.
 
-Memory answers after 60 clocks there, and then gives 16 bytes a clock. That's a guess. With 200 clocks these frames take around half as long again. Reading triangles from memory isn't in it.
+| | | Moments | A frame, on average | The slowest | Frames a second |
+|---|---|---|---|---|---|
+| Doom | First machine, exact | 10 | 4.5 ms | 6.2 ms | 220 |
+| Doom | First machine, sloppy | 10 | 4.3 ms | 6.1 ms | 234 |
+| Doom | New machine, exact | 30 | 3.6 ms | 4.2 ms | 274 |
+| Doom | New machine, sloppy | 30 | 2.0 ms | 2.5 ms | 509 |
+| Quake | First machine, exact | 10 | 6.2 ms | 7.5 ms | 161 |
+| Quake | First machine, sloppy | 10 | 5.7 ms | 6.9 ms | 175 |
+| Quake | New machine, exact | 30 | 5.2 ms | 6.9 ms | 192 |
+| Quake | New machine, sloppy | 30 | 2.8 ms | 3.6 ms | 357 |
+| Quake III | First machine, exact | 10 | 21.1 ms | 28.4 ms | 47 |
+| Quake III | First machine, sloppy | 10 | 16.6 ms | 20.6 ms | 60 |
+| Quake III | New machine, exact | 30 | 11.1 ms | 14.5 ms | 90 |
+| Quake III | New machine, sloppy | 30 | 7.1 ms | 9.0 ms | 140 |
 
-**Texels are what holds it up now.** The lines spend 40 to 53% of their time waiting for some to come in, and not only because of memory: with an answer after one clock it's just a tenth
-faster. A block of 4x4 texels takes four clocks to get from the larger store to a line's own, both lines share that way, and a line stands still while its block arrives. A way twice as wide is the next
-thing to try. Without textures the same frames took 1.2 to 1.3, 1.3 to 1.7 and 2.3 to 4.2 ms.
+The first machine's times are from its own benchmark, on the branch `shaders`. They are ten other moments of the same clips.
 
-What it takes on a Kria's chip, as Yosys counts (`make size`):
+That assumes 150 MHz, and for both machines the same simulated memory: 16 bytes a clock, 250 ns until an answer, 50 ns more for another row. The game's own work, on a processor, isn't in it, and neither is
+showing the picture. Sloppy is 4x4 pixels with one color and light for the first machine, its fastest, and a budget of 24 of 255 for the new one.
 
-| | With textures and corrector | Without | The chip has |
+**A wider way for texels.** A block of 4x4 texels used to take four clocks to get from the larger store to a line's own, and lines spent about half their time waiting. Now it takes one, the store
+answers every clock and is twice as large. With that, frames with light are faster than they were without: Quake III's slowest of three went from 10.6 to 8.2 ms.
+
+**What holds it up now** is mostly memory, in Quake III: texels, triangles and the picture take more than half of all the clocks that memory has. Squeezed textures, which the circuit can read, would
+be an eighth of the size. The games don't use them yet.
+
+### How large
+
+On a Kria's chip, as Yosys counts (`make size`):
+
+| | All of it | A piece's machine without light | The chip has |
 |---|---|---|---|
-| Lookup tables | 50,700 | 29,900 | 117,120 |
-| Registers | 45,700 | 26,300 | 234,240 |
-| Multipliers | 153 | 87 | 1,248 |
-| Memory blocks | 101.5 | 40.5 | 144 |
+| Lookup tables | 70,600 | 50,700 | 117,120 |
+| Registers | 60,500 | 45,700 | 234,240 |
+| Multipliers | 193 | 153 | 1,248 |
+| Memory blocks | 152 | 101.5 | 144 |
 
-The first machine, for the same piece and without textures, took 30,200 lookup tables; with everything it was 96,000. Of the memory blocks, about half keep texels. In Vivado those are marked for
-the chip's other, larger kind of memory, which Yosys isn't told about, so there should be fewer.
+The first machine with everything, recipes and the way to a screen included, was 96,000 lookup tables. Of the memory blocks, 64 are the larger store of texels, which Vivado is told to put into 8 of the chip's 64 larger
+blocks. Yosys isn't told about those. So it should fit, but only Vivado can say.
 
-**Clock speed:** `syn/speed.py` tries parts on a Lattice chip, with free tools. Before textures a whole pixel line reached 108 MHz there. By themselves the new parts reach 107 (`cell_reader`), 108
-(`block_book`), 133 (`texel_steps`), 148 (`square_colors`) and 171 (`slope_unit`). A line with all of them in it hasn't been tried, nor have the parts taken over from the first machine again. That one's
+**Clock speed:** `syn/speed.py` tries parts on a Lattice chip, with free tools. Before textures a whole pixel line reached 108 MHz there. Before the wider way, the new parts by themselves reached 107 (`cell_reader`), 108
+(`block_book`), 133 (`texel_steps`), 148 (`square_colors`) and 171 (`slope_unit`). `cell_reader` and `square_colors` have changed since, and light and the store haven't been tried. A line with all of them in it hasn't either, nor have the parts taken over from the first machine again. That one's
 slowest parts reached 101 to 105, and 173.7 on a Kria by Vivado, so 150 looks within reach. Only Vivado can say: `vivado -mode batch -source vivado/timing.tcl`. That script hasn't been run yet.
 
 ## What this doesn't say
 
-- The numbers above the circuit are visits, not milliseconds. Reading triangles, waiting for memory and showing the picture take time too, and aren't in the model.
-- Light maps and recipes are still to be built. So Quake and Quake III are drawn too bright or with black patches by the circuit, though not by the model.
+- The numbers before the circuit are visits, not milliseconds.
+- Nothing has run on a real chip. The clock speed is a goal, and memory is a model of memory.
+- Frames a second are what the graphics card could do. Whether a game gets there depends on its processor too.
 - It has what the three games use. Soft edges, ink, paper, shadow maps and the other looks of the first machine aren't in it.
 
 ## What's where
 
 - `chip/model.h`: the machine. `chip/game.h`: options, checks and counting for all three games. `chip/compare.py`: the comparison. `chip/random.cpp`: random triangles
 - `chip/sloppy.h`, `chip/recipe_text.h`: what a game or an engine writes for it. Triangles, textures and recipes (small programs for pixels) are the same as on `shaders`
-- `rtl/`: the circuit. `square_machine.v` is the top. `sim/circuit.cpp` checks it
+- `rtl/`: the circuit. `frame_machine.v` is the top. `sim/circuit.cpp` checks `square_machine`, and `sim/whole.cpp` all of it. `chip/benchmark.py`: the benchmark and its videos
 - `games/`: what makes triangles of each game, and a small OpenGL for Quake III
 - `old/`: the first machine's answer key, to check against, and the formats
 

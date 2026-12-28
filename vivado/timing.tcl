@@ -1,4 +1,4 @@
-# How fast can the machine run on a Kria K26, and how much of it does it take? Builds square_machine by itself, with nothing around it, and
+# How fast can the machine run on a Kria K26, and how much of it does it take? Builds frame_machine by itself, with nothing around it, and
 # writes the answer to build/vivado/timing.txt. No board needed.
 #
 #   vivado -mode batch -source vivado/timing.tcl
@@ -18,7 +18,7 @@ close $f
 create_project -in_memory -part $part
 read_verilog [glob [file join $root rtl *.v]]
 read_xdc [file join $out clocks.xdc]
-synth_design -top square_machine -part $part -mode out_of_context
+synth_design -top frame_machine -part $part -mode out_of_context
 opt_design
 report_utilization -file [file join $out size.txt]
 catch {report_ram_utilization -file [file join $out memories.txt]}

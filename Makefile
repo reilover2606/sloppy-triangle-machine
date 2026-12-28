@@ -151,8 +151,19 @@ circuit-games: build/circuit/bench build/doom-bench build/quake-bench build/quak
 	build/quake-bench $(QUAKE_DATA) build/frames frames 3 skip 80 every 100 save -- $$(cat chip/quake_walk.txt) > /dev/null
 	build/quake3-bench $(QUAKE3_DATA) $(QUAKE3_GAME) build/frames frames 3 skip 250 every 100 save -- +demo demo088-test1 > /dev/null
 	ls build/frames/*.tri | xargs -P4 -n1 $< frames
+# The games with the whole machine in place of the model: what a frame takes, and every pixel checked
+build/machine/Vframe_machine__ALL.a: $(wildcard rtl/*.v)
+	mkdir -p build/machine
+	verilator --cc --build -j 0 -O3 --x-assign unique --x-initial unique $(LINT) --top-module frame_machine -CFLAGS "-O2" --Mdir build/machine $(wildcard rtl/*.v)
+VERILATOR_CODE = $(shell verilator --getenv VERILATOR_ROOT)/include
+build/%-circuit-bench: chip/%.cpp $(MODEL) sim/whole.h sim/memory.h build/%-bench build/machine/Vframe_machine__ALL.a
+	$(CXX) $(CXXFLAGS) -DCIRCUIT -Ibuild/machine -isystem $(VERILATOR_CODE) -isystem $(VERILATOR_CODE)/vltstd -o $@ chip/$*.cpp build/$*/$*.a build/machine/Vframe_machine__ALL.a build/machine/libverilated.a -lm -ldl -lpthread
+.PHONY: benchmark
+benchmark: build/doom-circuit-bench build/quake-circuit-bench build/quake3-circuit-bench | $(WAD) $(QUAKE_DATA) $(QUAKE3_DATA)
+	python3 chip/benchmark.py time build/benchmark
+	python3 chip/benchmark.py table build/benchmark
 # How large it is on a Kria's chip, as Yosys counts
 size:
 	mkdir -p build
-	yosys -q -p "read_verilog -DYOSYS rtl/*.v; synth_xilinx -family xcup -top square_machine; tee -o build/size.txt stat"
+	yosys -q -p "read_verilog -DYOSYS rtl/*.v; synth_xilinx -family xcup -top frame_machine; tee -o build/size.txt stat"
 	tail -32 build/size.txt

@@ -20,16 +20,18 @@ A graphics card that's allowed to be a little wrong, in Verilog, built step by s
 | `main` | The first machine, with fixed effects |
 | `shaders` | The first machine with recipes (small programs for pixels). Its circuit is complete, fits a Kria K26 and has passed Vivado at 150 MHz. Two later additions, blending of see-through layers and sharing their colors, haven't been through Vivado |
 | `corrector` | A new chip, started over. Without textures in its circuit |
-| `claude/epic-davinci-8i0re4` | **This one.** `corrector`, and on top of it textures and the color corrector. Not merged back yet |
+| `claude/epic-davinci-8i0re4` | **This one.** `corrector`, and on top of it textures, the color corrector, light and the whole machine around it. Not merged back yet |
 
 The idea of the new chip is the owner's: don't visit every pixel. Visit a square of four, then send a corrector back for those that would look wrong. The budget says how wrong they may stay.
 
 ## Where it stands
 
 - **The model** (`chip/model.h`) is complete for what Doom, Quake and Quake III use: textures, light, recipes, see-through layers.
-- **The circuit** (`rtl/`, top `square_machine.v`) has shapes, depth, see-through layers, memory, textures and the corrector, for a piece of 64x64 pixels.
-  It matches the model on every pixel tried: random triangles, and nine frames of the three games with their textures, but with light maps and recipes taken away.
-- **Not built:** light maps, recipes, and everything around the machine (cutting the picture into pieces, reading triangles, writing the picture).
+- **The circuit** (`rtl/`, top `frame_machine.v`) draws all three games completely, from triangles in memory to a picture in memory. It matches the model on every pixel tried: random triangles, also
+  with a memory that stalls at random, and 90 frames of the games, at two settings each.
+- **Left out on purpose:** recipes and bumps. Quake III's recipe became a fixed thing, a veil (`sloppy_veil` in `chip/sloppy.h`). `check` still uses the recipe, because the first machine doesn't know veils; everything
+  else uses veils (`gl_card_veils`).
+- **Not built:** registers for a processor and the way to a screen. `control` and `screen_out` on `shaders` should fit around `frame_machine` with small changes.
 - **Not known:** the real clock speed. `vivado/timing.tcl` was written without a Vivado to try it on. The whole machine was too much for the free tools in 25 minutes; one pixel line reached 108 MHz on a
   Lattice ECP5, where the slowest parts of the first machine reached 101 to 105 and 173.7 on a Kria.
 
@@ -41,32 +43,31 @@ The idea of the new chip is the owner's: don't visit every pixel. Visit a square
 - `block_book` lets a block in, unless one before it has pixels in common and may still send some back. It also keeps what those need to start again, and holds the triangle's slot until
   the block's last pixel has its color.
 - `perspective_divide` gives the first pixel's exact place, `texel_steps` the change to the others' with one more division, 1 / depth, for all.
-- `cell_reader` reads four texels that touch, in one clock, also across blocks. `texture_store` is the larger store behind both lines.
+- `cell_reader` reads four texels that touch, in one clock, also across blocks. Each line has two: one for textures, and a smaller one for light and veils, whose answers `light_blend` puts in a queue that the
+  texels wait for. `texture_store` is the larger store behind all four, and gives a whole block every clock.
 - `square_colors` makes the color and decides who goes back. A pixel that goes back is a square with only that pixel, and gets its own exact depth and place.
 
 Everything goes through in order, also things without a texture, so `square_writer` didn't have to change. A pixel that is sent back is never sent back again.
 
 ## Next
 
-1. **A wider way for texels.** It's what holds the circuit up: 40 to 53% of a line's time goes to waiting for them. A block comes from `texture_store` in four clocks, both lines share that, and a line
-   stands still while its block is written. `cell_reader`'s memories could take two rows a clock already. More blocks at once (32 in `block_book`, 64 slots) was tried: at most 5%.
-2. **Light maps,** then **recipes**. The light at a square's first pixel is for all of it, as in the model.
+1. **Memory** is what holds Quake III up: more than half of its clocks are taken. Squeezed textures are an eighth of the size, and the circuit reads them already (`engine/squeeze.h` on `shaders` makes them); the games' side would have to
+   write them, and pictures get a little worse. Doom is close to another limit: the picture alone takes 1.1 ms to go out.
+2. **Vivado.** Nothing of this has been through it. The store's and `cell_reader`'s 512 bit wide queues are where a surprise in size or speed is likeliest.
+3. **Registers and a screen,** once there is a board.
 
 An option for the owner to decide: a pixel whose texel is at hand could take it, with the first one's light, and not be visited again (`mask-24-chip-own` in the model). A fifth fewer visits in Doom and Quake,
-but further off. Recipes would need the way back in any case.
+but further off. 
 
-Parts on `shaders` that should be reusable, with `git show shaders:rtl/NAME`: `light_unit` (`texture_store`, `unsqueeze`, `perspective_divide`, `recip16`, `log_steps` and `ask_share` are here by now); for recipes `kitchen`,
-`recipe_desk`, `cook*`, `pantry`; around the machine `tiled_machine`, `sloppy_system`, `sorter`, `record_reader`, `square_reader`, `pixel_writer`, `screen_out`. Get the size early (`make size`): the first
-machine with everything took 82% of the chip's lookup tables and 99% of its logic groups had something in them.
-
-After that, in no fixed order: a steady frame rate, by letting the budget follow the time that's left; the looks of the first machine (ink, paper, soft edges, shadow maps); reading the finished
-picture out faster (1.2 ms), which would hold up Doom and Quake once texels no longer do.
+After that, in no fixed order: a steady frame rate, by letting the budget follow the time that's left; the looks of the first machine (ink, paper, soft edges, shadow maps).
 
 ## How to run things
 
     make random          # the model against the first machine's answer key, a few seconds
     make circuit         # the circuit against the model, random triangles
     make circuit-games   # the same with nine game frames. Leaves what the circuit drew in build/frames/*_circuit.ppm
+    make whole           # the whole machine, with a memory that stalls at random
+    make benchmark       # 30 moments of each game on the circuit, about ten minutes. For videos see chip/benchmark.py; it needs the first machine's times too
     make size            # what it takes on a Kria, by Yosys
     syn/speed.py pixel_line      # clock speed of one part on an ECP5, a few minutes
     make doom            # or quake, quake3: pictures from the model
@@ -89,6 +90,8 @@ picture out faster (1.2 ms), which would hold up Doom and Quake once texels no l
 - **LibreQuake's demos only have a still camera,** so Quake uses the walk in `chip/quake_walk.txt`.
 
 ## Planted mistakes
+
+PLANTED
 
 For textures and the corrector, 23 more: 22 were caught. The other lets a block in as soon as the pixels before it are judged, not when they have started again. That can't matter, because those always start first.
 Some needed pictures of their own: a crowd of tiny triangles that fills all slots, very dark texels, and a budget of 255.
