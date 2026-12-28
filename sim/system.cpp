@@ -200,6 +200,7 @@ static std::vector<uint32_t> on_screen(const Golden& g, uint32_t bg) {
 }
 
 static int run_random(int frames, unsigned seed) {
+  Verilated::randSeed(int(seed));          // each seed starts from other junk
   rng.seed(seed); lazy = true;
   static const Textures* sets[2] = {TEXTURE ? new Textures(true, 1) : nullptr, TEXTURE ? new Textures(true, 2) : nullptr};
   const Textures* art = sets[0];

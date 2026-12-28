@@ -227,7 +227,7 @@ class Golden {
         Registers now; now.gone = mine.gone;
         in.halvings = smaller + size_for(0);
         if (!now.gone) Shader::run(recipe->pixel, *recipe, memory, in, mine, now, n.steps, n.lookups);
-        if (!(recipe->needs >> 16)) now.r[8].v[3] = in.color.v[3];
+        if (!(recipe->needs >> 16 & 1)) now.r[8].v[3] = in.color.v[3];
         kept = 0;
         for (int i = 0; i < 3; i++) kept |= int64_t(std::min(top, std::max(0, (now.r[8].v[i] * (255 * one) + 2048) >> 12))) << (10 * i);
         recipe_sun = std::min(63, std::max(0, now.r[8].v[3] >> 6));

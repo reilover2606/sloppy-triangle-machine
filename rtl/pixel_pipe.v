@@ -834,8 +834,8 @@ module pixel_pipe #(
         end
       end
       assign t_valid4 = on[6];
-      assign t_rgb4   = t_ticket4 ? kept4 : rgb4;         // tickets go around the light
       wire [29:0] kept4;
+      assign t_rgb4   = t_ticket4 ? kept4 : rgb4;         // tickets go around the light
       assign lighting = on != 0;
       delay #(.DW(LW), .N(6)) along (.clk(clk), .d({s_ticket, RECIPES != 0 ? s_rgb : 30'd0, s_opaque, s_addr, s_z, s_solid_z, s_glow ? 6'd0 : s_sun, s_cov, s_layers}),
         .q({t_ticket4, kept4, t_opaque4, t_addr4, t_z4, t_solid_z4, t_sun4, t_cov4, t_layers4}));

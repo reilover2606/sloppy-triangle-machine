@@ -80,6 +80,7 @@ static void check(const std::vector<Pixel>& a, const Golden& g, const Config& c,
 }
 
 static int run_random(int frames, unsigned seed) {
+  Verilated::randSeed(int(seed));          // each seed starts from other junk
   std::mt19937 rng(seed);
   auto R = [&](int lo, int hi) { return lo + int(rng() % unsigned(hi - lo + 1)); };
   // two triangles sharing an edge must add up to exactly one whole pixel

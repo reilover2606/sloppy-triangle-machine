@@ -46,7 +46,7 @@ struct Material {
   bool unlit = false;                   // the light doesn't change it
   bool fine = false;                    // always sharp, however sloppy the rest is
   bool ink = true;                      // outlines around it
-  // A program of your own works out its color, in place of the light, shine and bumps above: see Scene::add_recipe. Only the answer key has these so far.
+  // A program of your own works out its color, in place of the light, shine and bumps above: see Scene::add_recipe. The machine needs RECIPES=1 for these.
   int recipe = -1;
   int images[3] = {-1, -1, -1};         // its image1 to image3. -1 is all white, but bumps in the middle for image1
   float numbers[5][4] = {};             // its c3 to c7

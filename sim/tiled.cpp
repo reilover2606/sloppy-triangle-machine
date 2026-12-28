@@ -121,7 +121,7 @@ struct Cooks {
 };
 
 static int run_random(int frames, unsigned seed) {
-  Verilated::randSeed(int(seed));
+  Verilated::randSeed(int(seed));          // each seed starts from other junk
   std::mt19937 rng(seed);
   auto R = [&](int lo, int hi) { return lo + int(rng() % unsigned(hi - lo + 1)); };
   static const Textures* sets[2] = {TEXTURE ? new Textures(true, 1) : nullptr, TEXTURE ? new Textures(true, 2) : nullptr};

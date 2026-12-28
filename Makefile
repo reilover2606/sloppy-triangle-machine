@@ -53,7 +53,7 @@ build/textures-$(KIND)/bench: $(RTL) $(TILED)
 	mkdir -p $(dir $@) && $(call BUILD_TILED,200,136,4096,$(dir $@),1)
 textures: build/textures-$(KIND)/bench
 	$< random $(FRAMES) $(SEED)
-# and with recipes: few tickets, so that they run out. Needs LAYERS=2 or so, and at least two cooks
+# and with recipes: few tickets, so that they run out. Two pipes need at least two cooks
 build/recipes-$(KIND)/bench: $(RTL) $(TILED) sim/recipe.h sim/random_recipe.h engine/recipe.h
 	mkdir -p $(dir $@) && $(call BUILD_TILED,200,136,4096,$(dir $@),1,-GRECIPES=1 -GCOOKS_LOG=$(COOKS_LOG) -GTICKETS_LOG=$(TICKETS))
 TICKETS ?= 10

@@ -51,7 +51,8 @@ processor -> control (AXI4-Lite registers, interrupt) -> tiled_machine <-> memor
 | `shadows.v`, `shadow_place.v`, `recip16.v`, `shadow_lane.v`, `shadow_blur.v` | Shadows from a map, on the way out: where a pixel is on the map, a 16 KB cache for each pipe, and soft edges |
 | `color_table.v`, `root_pipe.v` | Color grades from a table, and square roots for blending light |
 | `ink_lines.v`, `ink_test.v`, `paper.v` | Outlines, and the paper's color and grain, on the way out |
-| `kitchen.v`, `cook_entrance.v`, `next_of.v` | Colors pixels by recipes, by itself so far: hands pixels to eight cooks, and puts the answers in order |
+| `kitchen.v`, `cook_entrance.v`, `next_of.v` | Colors pixels by recipes: hands pixels to eight cooks, and puts the answers in order |
+| `recipe_desk.v`, `pantry.v` | Between the kitchen and the machine: tickets for colors that aren't there yet; recipes, materials and corners from memory |
 | `cook.v`, `cook_math.v`, `cook_table.v` | A cook: a small processor that runs recipes for up to 32 pixels and blocks |
 | `cook_texture.v` | Reads textures for all cooks |
 | `sync_fifo.v`, `pixel_ram.v`, `delay.v`, `pixel_ring.v`, `clock_ring.v` | Queue, memory and delay lines |
@@ -890,8 +891,8 @@ takes those without a break, but a real port may allow fewer at a time, and then
 ## Recipes
 
 This branch, `shaders`, tries out what the machine could do if a small program worked out each pixel's color, in place of the fixed texture, light, shine and bumps.
-`main` stays with the fixed ones. The answer key (`sim/recipe.h`) runs the programs, one whole number at a time. **[A circuit](#the-kitchen) does the same, but only by itself so far**:
-it isn't connected to the rest of the machine, so `make glb` doesn't have recipes yet.
+`main` stays with the fixed ones. The answer key (`sim/recipe.h`) runs the programs, one whole number at a time. **[A circuit](#the-kitchen) does the same**,
+and a machine built with `RECIPES=1` [has it](#recipes-on-the-machine).
 
 A recipe is text, and [`engine/recipe.h`](engine/recipe.h) has all of the language: 16 kinds of steps, 8 registers of four numbers, up to four images. It can have two parts:
 
@@ -964,19 +965,52 @@ These are the times to color all of a frame's pixels, with a budget of 4 pixels,
 - **Sharing work between pixels makes coloring 1.8 to 1.9 times as fast,** though it saves 64 to 74% of the steps. With so few steps, the cooks mostly wait: for blocks to be done and for textures.
 - **It's slower than first estimated.** That was 10 and 3.5 ms for the toy car, for sixteen cooks that never wait. Eight cooks do up to 7.5 steps a clock on the bottle, but 5.7 on the toy car. Its small
   triangles use up the 64 places for triangles, and a fifth or more of its texture lookups miss the cache.
-- **These times are for colors alone.** The machine finds the pixels at the same time as it colors them, so a frame would take about as long as the slower of the two, but that's not measured.
+- **These times are for colors alone.** For whole frames see below.
 - **Size,** as Yosys counts for a Kria's chip: about 48,000 LUTs, 41,000 registers, 70 multipliers and 88 of its 144 memory blocks. That's as much again as the rest of the machine, so whether both fit is open.
   The kitchen would make the fixed light, shine and bumps unnecessary.
 - **Clock:** on a Lattice ECP5, a cook by itself reaches about 104 MHz and the texture reader 105. The machine's own texture unit reaches 101 there, and it's part of what Vivado says works at 173.7 on a Kria. The logic between them was only
   estimated, without placing it, and comes out about the same. It takes Vivado to know.
-
-What's missing: something that reads recipes, materials and corners from memory (the test puts them in), shadow maps, which don't need recipes, and the connection to the pixel pipes.
 
 `make test-kitchen` checks 100 rounds of random recipes, triangles, blocks and pauses against the answer key. A model is timed like this:
 
 ```bash
 make build/kitchen-3/bench && build/kitchen-3/bench build/models/ToyCar.glb build plain zoom 3 turn 60 tilt 25 color 1 budget 4 recipe sloppier
 ```
+
+### Recipes on the machine
+
+A pixel is in the kitchen for hundreds of clocks. If its pixel pipe waited, nothing else could be drawn at that place in the meantime. But the machine never looks at a color while it draws: it sorts
+layers by depth, and only mixes them when the picture goes out. So the pipe leaves a **ticket** where the color goes, a number, and goes on. On the way out, tickets are turned into colors.
+
+- **`pantry.v`** reads a triangle's corners, its material and its recipe before its first pixel needs them. Up to 64 triangles, 16 materials and 512 steps are there at once. It almost never holds
+  anybody up: on the water bottle, a pipe waited for it in about 1 of 6,000 clocks.
+- **Two kinds of pixels wait for their color after all:** those of a recipe with `kill`, because what's behind them depends on it, and those for which there's no ticket left.
+- **Shadow maps skip recipes,** they only need depth. So something that a recipe cuts holes into with `kill` throws a shadow without holes. Holes from a texture still work.
+- A machine without `RECIPES=1` is the same as before.
+
+Whole frames, 1008x672 at 150 MHz with a budget of 4 pixels, and every pixel is the same as the answer key's:
+
+| | Built-in, colors shared between pixels | Built-in, every pixel by itself | `everything` | `sloppier` | `hatched` |
+| --- | --- | --- | --- | --- | --- |
+| Toy car | 12.9 ms | 17.0 ms | 32.6 ms | 23.0 ms | 21.4 ms |
+| Damaged helmet | 5.1 | 6.0 | 11.9 | 7.9 | |
+| Corset | 4.5 | 5.4 | 9.8 | 6.9 | |
+| Water bottle | 4.2 | 4.7 | 9.6 | 6.6 | |
+
+- **What to compare:** `everything` works out every pixel by itself. `sloppier` shares the light and still reads the main texture for each pixel, so it looks sharper than the first column, where whole colors are shared.
+- **A program takes about twice as long as the same effects built in,** and 1.3 to 1.4 times as long when it shares the light between pixels.
+- **A frame takes longer than its colors.** The machine goes square by square. Where there's a model, it goes at the kitchen's speed, and where there's only paper, at the speed of writing the picture. While that's
+  going on, the kitchen has nothing to do: on the water bottle, a quarter to almost half of the time.
+- **Size:** counted for a Lattice ECP5, the machine goes from 90,300 to 149,600 registers, 55,700 to 127,800 logic cells, 315 to 388 multipliers and 347 to 738 memory blocks. That's twice as much, and
+  whether it fits on a Kria is open. `vivado/timing.tcl` with `-tclargs recipes 1` answers that, and how fast it is.
+
+```bash
+make glb RECIPES=1 MODEL=build/models/ToyCar.glb LOOK=plain RUN="recipe sloppier zoom 3 color 1 budget 4"
+make recipes FRAMES=20                    # random triangles, some of them with random recipes, on a small machine with few tickets
+make -B recipes FRAMES=20 COOKS_LOG=1     # and with two cooks: slow colors find other mistakes
+```
+
+`sloppy_has_recipes` in `software/sloppy.h` says whether a machine has them.
 
 ## How big, and how fast
 

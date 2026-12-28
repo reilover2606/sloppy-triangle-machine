@@ -102,7 +102,9 @@ module cook_entrance #(parameter CL = 3, parameter PW = 160) (
   delay #(.DW(72), .N(5)) hold_given (.clk(clk), .d(given), .q(given6));
   delay #(.DW(1), .N(5)) hold_kind (.clk(clk), .d(given1), .q(is_given6));
   delay #(.DW(1), .N(4)) hold_colors (.clk(clk), .d(colors1), .q(colors5));
-  delay #(.DW(2), .N(6)) hold_on (.clk(clk), .d(reset ? 2'd0 : on1), .q(on7));
+  reg  [11:0]  ons;                          // not a delay: reset has to stop what's on its way
+  assign       on7 = ons[11:10];
+  always @(posedge clk) ons <= reset ? 12'd0 : {ons[9:0], on1};
   assign       put = on7[0];
   always @(posedge clk) begin
     on1 <= reset ? 2'd0 : {ends, load_put || ((block_goes || self_goes) && left != 8'd0)};

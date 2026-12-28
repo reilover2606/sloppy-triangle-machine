@@ -117,6 +117,7 @@ module pantry (
 
   // --------------------------------------------------------------- materials
   reg  [25:0]  tags [0:15];
+  reg  [25:0]  wanted;
   reg  [15:0]  valid, may_wait, hit, unused;
   reg  [6:0]   users [0:15];
   reg  [3:0]   hand, slot;                   // whose turn it is to go, and the one that's being loaded
@@ -132,7 +133,7 @@ module pantry (
   always @* begin found = 3'd0; for (i = 0; i < 8; i = i + 1) if (same[i]) found = i[2:0]; end
 
   localparam S_LOOK = 4'd0, S_MATCH = 4'd1, S_MAKE_ROOM = 4'd2, S_IMAGES = 4'd3, S_NUMBERS = 4'd4, S_REST = 4'd5, S_HEAD = 4'd6, S_OWN = 4'd7,
-             S_PLACE = 4'd8, S_STEPS = 4'd9, S_SKIP = 4'd10, S_END = 4'd11, S_FORGET = 4'd12, S_WAIT = 4'd13;
+             S_PLACE = 4'd8, S_STEPS = 4'd9, S_SKIP = 4'd10, S_END = 4'd11, S_FORGET = 4'd12, S_WAIT = 4'd13, S_WAIT2 = 4'd14;
   reg  [3:0]   state;
   reg          forgets;                      // a new frame has begun
   reg  [2:0]   n;                            // of the four numbers, or of a beat's parts
@@ -169,18 +170,20 @@ module pantry (
   always @(posedge clk) begin
     // corners as they come, and the rest when there's a clock without any
     load_valid <= !reset && corner_beat; load_kind <= 3'd4; load_at <= {1'b0, filled, beat}; load <= rdata;
+    wanted <= m_block;
     if (rvalid) beat <= beat + 2'd1;
     if (corner_beat && beat == 2'd3) filled <= filled + 6'd1;
     if (asked && more) begin more_at <= more_at + 26'd1; more_left <= more_left - 2'd1; more <= more_left != 2'd1; end
     for (i = 0; i < 16; i = i + 1) begin
-      hit[i] <= valid[i] && tags[i] == m_block; unused[i] <= users[i] == 7'd0 && !(match_done && which == i[3:0]);
+      hit[i] <= valid[i] && tags[i] == wanted; unused[i] <= users[i] == 7'd0 && !(match_done && which == i[3:0]);
       users[i] <= reset ? 7'd0 : users[i] + {6'd0, match_done && which == i[3:0]} - {6'd0, frees && freed == i[3:0]};
     end
     for (i = 0; i < 8; i = i + 1) same[i] <= has[i] && books[i] == book;
     if (forget) forgets <= 1'b1;
     case (state)
-      S_LOOK: if (forgets) state <= S_FORGET; else if (!m_empty) state <= S_WAIT;       // two clocks, so that hit is right
-      S_WAIT: state <= S_MATCH;
+      S_LOOK: if (forgets) state <= S_FORGET; else if (!m_empty) state <= S_WAIT;       // some clocks, so that hit is right
+      S_WAIT: state <= S_WAIT2;
+      S_WAIT2: state <= S_MATCH;
       S_MATCH: state <= hit != 16'd0 ? S_LOOK : S_MAKE_ROOM;
       S_MAKE_ROOM: if (unused[hand]) begin
         slot <= hand; valid[hand] <= 1'b0; more <= 1'b1; more_at <= m_block; more_left <= 2'd3; state <= S_IMAGES; n <= 3'd0; hand <= hand + 4'd1;
