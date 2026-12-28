@@ -11,7 +11,7 @@ only saves work inside a visit. That made pictures blockier, but Doom hardly fas
 ## Try it
 
     make doom          # or quake, or quake3: three pictures, checked against the first machine's exact ones
-    make compare       # all three games: numbers, then videos side by side. Takes about ten minutes
+    make compare       # all three games: numbers, then videos side by side. Takes about twenty minutes
 
 The first time, this gets the games' code and free levels (Freedoom, LibreQuake, OpenArena). It needs a C and C++ compiler, and for videos ffmpeg and Python's Pillow.
 
