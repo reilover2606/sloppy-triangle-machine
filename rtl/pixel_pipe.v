@@ -66,7 +66,7 @@ module pixel_pipe #(
   output [164:0]         cook_pixel,
   input  [TICKETS_LOG:0] cook_done,     // how many of its tickets are finished,
   input                  cook_old,      // but still the last picture's
-  output [8:0]           late_at,
+  output reg [8:0]       late_at,
   input  [38:0]          late,          // two clocks later: {nothing, the sun's share or how much it hides, blue, green, red}
   input                  turn,          // tickets start over
   // textures: see texture_unit. Only used if TEXTURE is 1.
@@ -674,21 +674,38 @@ module pixel_pipe #(
       always @(posedge clk)
         if (reset || turn) begin ticket <= 0; over <= 1'b0; end
         else if (cook_valid && cook_ready) begin ticket <= ticket + 1'b1; over <= over || ticket[TICKETS_LOG]; end
-      // the other end: its answer is there when that many have come. Then it's read
-      wire [TICKETS_LOG:0] ahead = cook_done - q_along[TICKETS_LOG:0] - 1'b1;
-      reg  [3:0] read;
+      // The other end. Colors come in the same order as pixels, so up to 8 are fetched before their pixels get here: a pixel that has to wait
+      // for its color then only does when that isn't finished. Those that don't wait go past theirs, fetched or not.
+      reg  [TICKETS_LOG:0] f;                // the next to fetch
+      reg  [3:0]  first, got;                // the next pixel's, and the next to arrive. Just their last bits
+      reg  [38:0] some [0:7];
+      reg  [2:0]  going;
+      reg  [11:0] going_tag;
+      reg         there;
+      wire [TICKETS_LOG:0] ahead = cook_done - f - 1'b1;
+      wire [3:0]  second = first + 4'd1, room = f[3:0] - first;
+      wire        fetch = !ahead[TICKETS_LOG] && !cook_old && !room[3];
+      wire        gone = q_pop && q_cooks, came = going[2] && going_tag[11:8] == got;
       assign q_cooks = q_along[AL-1];
       assign q_ticket = q_along[TICKETS_LOG-1:0];
       assign q_waits = q_along[AL-1] && q_along[AL-2];
-      assign late_at = q_along[8:0];
-      assign q_there = read[3];
+      assign q_there = there;
       always @(posedge clk) begin
-        read <= reset || q_pop || !(q_valid && q_waits) ? 4'd0 : {read[2:0], !ahead[TICKETS_LOG] && !cook_old};
-        q_late <= late;
+        late_at <= f[8:0]; going_tag <= {going_tag[7:0], f[3:0]};
+        if (going[2]) some[going_tag[10:8]] <= late;
+        q_late <= gone ? some[second[2:0]] : some[first[2:0]];
+        if (reset || turn) begin f <= 0; first <= 4'd0; got <= 4'd0; going <= 3'd0; there <= 1'b0; end
+        else begin
+          going <= {going[1:0], fetch};
+          if (fetch || (gone && f[3:0] == first)) f <= f + 1'b1;
+          if (came || (gone && got == first)) got <= got + 4'd1;
+          if (gone) first <= second;
+          there <= got != first && !(gone && got == second);
+        end
       end
     end else begin : g_no_cooks
-      assign {m_cooks, m_along, m_go, look, look_next, cook_valid, cook_pixel, q_cooks, q_waits, q_there, late_at, q_ticket} = {1'b0, {AL{1'b0}}, 1'b1, {(191+TICKETS_LOG){1'b0}}};
-      always @(posedge clk) q_late <= 39'd0;
+      assign {m_cooks, m_along, m_go, look, look_next, cook_valid, cook_pixel, q_cooks, q_waits, q_there, q_ticket} = {1'b0, {AL{1'b0}}, 1'b1, {(182+TICKETS_LOG){1'b0}}};
+      always @(posedge clk) begin q_late <= 39'd0; late_at <= 9'd0; end
     end
   endgenerate
   generate

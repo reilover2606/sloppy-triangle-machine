@@ -6,8 +6,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <memory>
 #include <string>
 #include <vector>
+#include "fire.h"
 #include "glb.h"
 #include "grade.h"
 #include "looks.h"
@@ -28,6 +30,8 @@ struct Viewer {
   float exposure = 1;
   std::string recipe;                   // its name, or a file with one
   bool as_recipes = false;              // everything the circuit does by itself done by recipes
+  bool burns = false;                   // a fire at its foot, which needs recipes
+  std::unique_ptr<Fire> fire;
   sloppy::Grade grade;
   bool on_ground = false;               // stands on something, and has a shadow
   int shadows = -1;                     // from a map, and how soft; or -1 for just the one on the ground
@@ -40,7 +44,7 @@ struct Viewer {
     printf("usage: %s MODEL.glb OUTDIR [plain|outlines|pen|comic|chalk|blueprint] [frames N] [spin DEGREES] [turn DEGREES] [tilt DEGREES]\n"
            "       [zoom N] [animation N] [at SECONDS] [crease DEGREES] [budget PIXELS] [wobble N] [flatten N] [grain N] [fade N]\n"
            "       [ink RRGGBB] [paper RRGGBB] [backdrop RRGGBB] [ground RRGGBB] [shadows SOFTNESS] [shine 0|1] [bumps 0|1] [squeeze 0|1] [mhz N] [slower N]\n"
-           "       [recipe everything|sloppier|hatched|halftone|watercolor|dither|hatch|worn|FILE] [as-recipes 0|1]\n"
+           "       [recipe everything|sloppier|hatched|halftone|watercolor|dither|hatch|worn|FILE] [as-recipes 0|1] [fire 0|1]\n"
            "       [color 0|1|2|3] [exposure N] [table 17|33|0] [chroma N] [contrast N] [lift N] [turn-hue FROM,BY,WIDTH] [white N] [vivid N]\n"
            "Pictures go to OUTDIR as view_000.ppm and so on, 30 a second. spin turns the model that far each frame.\n"
            "ground: a square of that color to stand on, with a shadow. shadows, 0 to 7: of everything on everything, from a map.\n"
@@ -72,6 +76,7 @@ struct Viewer {
       else if (a == "shine") shiny = n != 0;
       else if (a == "squeeze") squeeze = n != 0;
       else if (a == "recipe") recipe = v;
+      else if (a == "fire") burns = n != 0;
       else if (a == "as-recipes") as_recipes = n != 0;
       else if (a == "ground") { on_ground = true; for (int k = 0; k < 3; k++) floor_color.color[k] = float(color >> (16 - 8 * k) & 255) / 255; }
       else if (a == "slower") slower = std::max(1, int(n)); else if (a == "mhz") mhz = std::max(50, int(n)); else usage(argv[0]);
@@ -92,6 +97,7 @@ struct Viewer {
       cook = scene.add_recipe(text, &wrong); around = scene.add_surroundings();
       if (cook < 0) { printf("FAILED: %s: %s\n", recipe.c_str(), wrong.c_str()); exit(1); }
     }
+    if (burns) fire = std::make_unique<Fire>(scene);
     const std::string problem = model.load(file, scene, crease, cook, around, pattern);
     if (!problem.empty()) { printf("FAILED: %s\n", problem.c_str()); exit(1); }
     printf("%s: %zu triangles, %d animations\n", file.c_str(), model.triangles(), model.animations());
@@ -131,6 +137,7 @@ struct Viewer {
       if (shadows < 0) model.shadow(scene, sloppy::identity(), ground);
     }
     model.draw(scene, sloppy::identity());
+    if (fire) { float low[3], high[3]; model.bounds(low, high); fire->draw(scene, low, high, t, 3 + seconds(frame)); }
     if (scene.dropped()) printf("note: %u triangles didn't fit in the list\n", scene.dropped());
   }
   template <class Pixels> void save(const Pixels& p, int w, int h, int frame) const {

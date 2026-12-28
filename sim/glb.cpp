@@ -18,7 +18,7 @@ int main(int argc, char** argv) {
   clk_half = 500000 / view.mhz;
   power_on(room + more, {"", (view.mhz * 250 + 999) / 1000, (view.mhz * 50 + 999) / 1000, view.slower}, nullptr);
   sloppy::Scene scene(ram->at(LISTS), LISTS, room, WIDTH, HEIGHT, MOST);
-  if (!RECIPES && (!view.recipe.empty() || view.as_recipes)) { printf("FAILED: this machine was built without recipes. Add RECIPES=1\n"); return 1; }
+  if (!RECIPES && (!view.recipe.empty() || view.as_recipes || view.burns)) { printf("FAILED: this machine was built without recipes. Add RECIPES=1\n"); return 1; }
   AsRecipes recipes(ram->at(0), uint32_t(LISTS + room));
   view.load(scene);
   sloppy_textures(dev, ART, 1);
@@ -65,6 +65,7 @@ int main(int argc, char** argv) {
     view.save(g.finish(), WIDTH, HEIGHT, i);
     printf("frame %3d: %6u triangles, %7u depth tests, %7u colors, %4.1f ms, %.2f MB of textures read\n", i, scene.count(), g.n.ztests, g.n.colors, ms, double(ram->beats_between) * 16e-6);
     if (g.n.steps) printf("           %u pixels from recipes, %.1f steps and %.1f lookups each\n", g.n.cooked, double(g.n.steps) / g.n.cooked, double(g.n.lookups) / g.n.cooked);
+    if (g.n.layers) printf("           %u see-through pixels, %u times two layers became one\n", g.n.layers, g.n.merged);
     fflush(stdout);
     total += ms; worst = std::max(worst, ms);
   }
