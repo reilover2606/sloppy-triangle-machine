@@ -7,6 +7,7 @@ struct Pictures {
   std::mt19937 dice;
   explicit Pictures(int seed) : dice{unsigned(seed)} {}
   int roll(int a, int b) { return a + int(dice() % unsigned(b - a + 1)); }
+  int wobbly() { return roll(0, 1) ? 0 : roll(1, 7); }
   std::vector<uint8_t> textures() {
     // Textures can begin anywhere in here, so they overlap, but every address has something else. Most texels are close to their neighbours, and in some places not
     std::vector<uint8_t> memory(16 << 20);

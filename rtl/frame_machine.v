@@ -17,6 +17,7 @@ module frame_machine #(
   input              clk, reset,
   input              single,           // see square_machine
   input              blend,
+  input      [2:0]   wobbly,           // how far a triangle's corners may be off, see corner_snap. Not for those with the lowest bit of the first corner's blue
   input      [7:0]   colors,
   // where things go in memory, multiples of 4096
   input      [31:0]  sort_base,        // CHUNKS * 64 bytes
@@ -127,9 +128,9 @@ module frame_machine #(
       table_mem[state == S_CLEAR ? clear_at : s_we ? s_waddr : q_raddr] <= s_we ? s_d : 40'd0;
   end
   sorter #(.COLS(COLS), .ROWS(ROWS), .SLOG(SLOG), .SIZE_LOG(SIZE_LOG), .CHUNKS(CHUNKS)) sort (
-    .clk(clk), .reset(reset), .start(t_start), 
+    .clk(clk), .reset(reset), .wobbly(wobbly), .start(t_start), 
     .x_last(XLAST[9:0]), .y_last(YLAST[9:0]), .base(sort_base),
-    .rec_valid(rec_valid && sorting), .rec_ready(s_ready), .rec_x(rec[47:0]), .rec_y(rec[95:48]), .rec_addr(rec_addr), .idle(s_idle),
+    .rec_valid(rec_valid && sorting), .rec_ready(s_ready), .rec_x(rec[47:0]), .rec_y(rec[95:48]), .rec_stays(rec[96]), .rec_addr(rec_addr), .idle(s_idle),
     .out_of_room(out_of_room), .ev_copy(ev_copy),
     .tab_raddr(s_raddr), .tab_q(tab_q), .tab_we(s_we), .tab_waddr(s_waddr), .tab_d(s_d),
     .look(!sorting), .look_at(look_at), .look_q(look_q),
@@ -160,7 +161,7 @@ module frame_machine #(
   wire [1:0]  ev_visit, ev_back;
   wire        ev_read;
   square_machine machine (
-    .clk(clk), .reset(reset), .single(single), .blend(blend), .colors(colors),
+    .clk(clk), .reset(reset), .single(single), .blend(blend), .wobbly(wobbly), .colors(colors),
     /* verilator lint_off CMPCONST */
     .x_first({col, 6'd0}), .x_last(x_far > XLAST[9:0] ? XLAST[9:0] : x_far), .y_first({row, 6'd0}), .y_last(y_far > YLAST[9:0] ? YLAST[9:0] : y_far),
     /* verilator lint_on CMPCONST */

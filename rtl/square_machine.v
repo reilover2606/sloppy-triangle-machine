@@ -8,6 +8,7 @@ module square_machine #(parameter LW = 10) (
   input              clk, reset,
   input              single,          // no budget: every pixel gets a color of its own
   input              blend,           // textures are blended between texels, and not the nearest one
+  input      [2:0]   wobbly,          // how far a triangle's corners may be off, see corner_snap
   input      [7:0]   colors,          // the budget: how far off a color may be, of 255, before the corrector goes there. From 1
   input      [9:0]   x_first, y_first,    // multiples of 64
   input      [9:0]   x_last, y_last,      // up to 63 more
@@ -55,7 +56,7 @@ module square_machine #(parameter LW = 10) (
   wire [BW-1:0] t;
   assign tri_ready = setup_ready && state == S_DRAW;
   triangle_setup #(.EW(EW), .DW(DW), .LW(LW), .BW(BW)) setup (
-    .clk(clk), .reset(reset), .x_first(x_first), .x_last(x_last), .y_first(y_first), .y_last(y_last),
+    .clk(clk), .reset(reset), .wobbly(wobbly), .x_first(x_first), .x_last(x_last), .y_first(y_first), .y_last(y_last),
     .in_valid(tri_valid && state == S_DRAW), .in_ready(setup_ready), .in_x(tri_x), .in_y(tri_y), .in_z(tri_z), .in_rgb(tri_rgb), .in_look(tri_look), .in_u(tri_u), .in_v(tri_v), .in_tex(tri_tex), .in_light(tri_light),
     .out_empty(q_empty), .out_pop(q_pop), .out_data(t), .idle(setup_idle));
   wire [9:0]      x0, x1, y0, y1;

@@ -212,6 +212,8 @@ static inline void sloppy_put_look(void *to, uint32_t bytes, const sloppy_corner
       t[56 + i] = (uint8_t)(look->light_u >> (8 * i)); t[60 + i] = (uint8_t)(look->light_v >> (8 * i));
     }
   }
+  /* Writing and the like never wobble, see rtl/corner_snap.v. That part of the machine sees only 16 bytes, so the lowest bit of the first corner's blue says it */
+  t[12] = (uint8_t)((t[12] & 254) | (look && (look->how & SLOPPY_FINE) ? 1 : 0));
   memcpy(to, t, bytes);
 }
 static inline void sloppy_put(void *to, uint32_t bytes, const sloppy_corner c[3]) { sloppy_put_look(to, bytes, c, 0); }

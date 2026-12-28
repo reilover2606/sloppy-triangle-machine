@@ -18,8 +18,8 @@ class Whole {
   Whole(std::vector<uint8_t>& memory, uint32_t spare, bool chaos = false) : ram(memory, DDR), spare(spare) { ram.chaos = chaos; reset(); }
   void reset() { m.clk = 0; m.reset = 1; m.draw_valid = m.end_frame = 0; for (int i = 0; i < 20; i++) tick(); m.reset = 0; for (int i = 0; !m.ready_for_frame; i++) { tick(); if (i > 100000) fail("it doesn't get ready"); } for (int i = 0; i < 5000; i++) tick(); }
   // colors: the budget, 0 for exact. The time is from handing over the list until the last pixel is in memory
-  std::vector<Pixel> draw(uint32_t list, uint32_t count, int W, int H, int colors, bool blend, Counted* n = nullptr) {
-    m.single = !colors; m.blend = blend; m.colors = uint8_t(colors ? colors : 24); m.sort_base = spare; m.picture_base = spare + SORT;
+  std::vector<Pixel> draw(uint32_t list, uint32_t count, int W, int H, int colors, bool blend, Counted* n = nullptr, int wobbly = 0) {
+    m.single = !colors; m.blend = blend; m.wobbly = uint8_t(wobbly); m.colors = uint8_t(colors ? colors : 24); m.sort_base = spare; m.picture_base = spare + SORT;
     const uint64_t from = clocks, read = ram.read_beats, wrote = ram.write_beats;
     m.draw_valid = 1; m.draw_addr = list; m.draw_count = count; m.eval();
     while (!m.draw_ready) tick();

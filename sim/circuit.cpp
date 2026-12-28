@@ -40,10 +40,10 @@ struct Circuit {
   void tick() { reader.before(m, time); m.eval(); reader.after(m, time); m.clk = 1; m.eval(); m.clk = 0; m.eval(); if (++time > 400000000) { printf("FAILED: it hangs\n"); exit(1); } }
   static int ones(int v) { return __builtin_popcount(unsigned(v)); }
   // All pieces, one after the other. The next one's triangles go in while the last one comes out
-  std::vector<Pixel> draw(const std::vector<Piece>& pieces, int W, int H, int colors, bool blend, std::mt19937* dice) {
+  std::vector<Pixel> draw(const std::vector<Piece>& pieces, int W, int H, int colors, bool blend, std::mt19937* dice, int wobbly = 0) {
     std::vector<Pixel> out(size_t(W * H)); std::vector<int> seen(size_t(W * H), 0);
     size_t in = 0, done = 0, next = 0; bool ended = false; int idle = 0;
-    m.single = !colors; m.blend = blend; m.colors = uint8_t(colors ? colors : 24);
+    m.single = !colors; m.blend = blend; m.wobbly = uint8_t(wobbly); m.colors = uint8_t(colors ? colors : 24);
     const uint64_t start = time;
     while (done < pieces.size()) {
       const Piece* p = in < pieces.size() ? &pieces[in] : nullptr;
@@ -88,20 +88,21 @@ struct Circuit {
 static void can_draw(const Tri& t) {
   if ((t.light & 31) == 15 || (t.light & 24) == 24) if ((t.light & 28) != 28 || !t.own_part || t.opacity != 255) { printf("FAILED: a triangle has a recipe or bumps, which the circuit doesn't know\n"); exit(1); }
 }
-static std::vector<Piece> cut(const std::vector<Tri>& list, int W, int H) {
+static std::vector<Piece> cut(const std::vector<Tri>& list, int W, int H, int wobbly = 0) {
   std::vector<Piece> out;
   for (int y = 0; y < H; y += 64) for (int x = 0; x < W; x += 64) {
     Piece p{x, y, std::min(W - 1, x + 63), std::min(H - 1, y + 63), {}};
-    for (const Tri& t : list) {
+    for (const Tri& whole : list) {
+      const Tri t = snapped(whole, wobbly);
       auto lo = [](const int* v) { return floordiv(*std::min_element(v, v + 3), 16); }; auto hi = [](const int* v) { return floordiv(*std::max_element(v, v + 3), 16); };
-      if (lo(t.x) <= p.x1 && hi(t.x) >= p.x && lo(t.y) <= p.y1 && hi(t.y) >= p.y) p.list.push_back(&t);
+      if (lo(t.x) <= p.x1 && hi(t.x) >= p.x && lo(t.y) <= p.y1 && hi(t.y) >= p.y) p.list.push_back(&whole);
     }
     out.push_back(p);
   }
   return out;
 }
-static std::vector<Pixel> model(const std::vector<Tri>& list, int W, int H, int colors, bool blend, const std::vector<uint8_t>& memory, Work* work = nullptr) {
-  Dial d; d.late = d.corner = d.slopes = d.places = d.own = true; d.blend = blend; d.colors = colors;
+static std::vector<Pixel> model(const std::vector<Tri>& list, int W, int H, int colors, bool blend, const std::vector<uint8_t>& memory, Work* work = nullptr, int wobbly = 0) {
+  Dial d; d.late = d.corner = d.slopes = d.places = d.own = true; d.blend = blend; d.colors = colors; d.wobbly = wobbly;
   Model m(W, H, memory.data());
   for (const Tri& t : list) m.draw(t, d);
   if (work) *work = m.work;
@@ -125,9 +126,9 @@ int main(int argc, char** argv) {
     Circuit c(memory, &dice); uint64_t skipped = 0;
     for (int n = 0; n < pictures; n++) {
       const std::vector<Tri> list = make.triangles(W, H);
-      const int colors = make.budget(); const bool blend = make.roll(0, 3) != 0;
+      const int colors = make.budget(); const bool blend = make.roll(0, 3) != 0; const int wobbly = make.wobbly();
       Work w;
-      compare(model(list, W, H, colors, blend, memory, &w), c.draw(cut(list, W, H), W, H, colors, blend, &dice), W, "seed " + std::to_string(seed) + ", picture " + std::to_string(n) + ", colors " + std::to_string(colors) + (blend ? ", blended" : ""));
+      compare(model(list, W, H, colors, blend, memory, &w, wobbly), c.draw(cut(list, W, H, wobbly), W, H, colors, blend, &dice, wobbly), W, "seed " + std::to_string(seed) + ", picture " + std::to_string(n) + ", colors " + std::to_string(colors) + (blend ? ", blended" : "") + ", wobbly " + std::to_string(wobbly));
       skipped += w.skipped;
     }
     printf("seed %d: %d pictures are right. %llu clocks, %llu visits, %llu blocks skipped (the model %llu), %llu merges, %llu clocks waited at the end, %llu pixels sent back, %llu clocks waited for those, %llu blocks of texels read\n", seed, pictures, (unsigned long long)c.n.clocks, (unsigned long long)c.n.visits,

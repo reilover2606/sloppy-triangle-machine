@@ -16,6 +16,7 @@ module sorter #(
   parameter CHUNKS = 65536                 // room for this many, at most 2^18
 ) (
   input              clk, reset,
+  input      [2:0]   wobbly,           // see corner_snap
   input              start,            // forget the last frame's lists
   input      [9:0]   x_last, y_last,
   input      [31:0]  base,             // where the chunks go, a multiple of 4096
@@ -23,6 +24,7 @@ module sorter #(
   input              rec_valid,
   output             rec_ready,
   input      [47:0]  rec_x, rec_y,
+  input              rec_stays,
   input      [31:0]  rec_addr,
   output             idle,
   output reg         out_of_room,      // some triangles were lost
@@ -53,7 +55,7 @@ module sorter #(
     .clk(clk), .reset(reset),
     .x_first(10'd0), .x_last(x_last), .y_first(10'd0), .y_last(y_last),
     .in_valid(rec_valid), .in_ready(rec_ready),
-    .in_x(rec_x), .in_y(rec_y), .in_corners(rec_addr[31:SIZE_LOG]),
+    .wobbly(wobbly), .in_stays(rec_stays), .in_x(rec_x), .in_y(rec_y), .in_corners(rec_addr[31:SIZE_LOG]),
     .out_valid(f_valid), .out_ready(f_ready), .out_x(), .out_y(), .out_corners(f_at),
     .out_ex(), .out_ey(), .out_area(), .out_box(fbox), .idle(f_idle));
 

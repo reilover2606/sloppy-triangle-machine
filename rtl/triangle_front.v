@@ -4,10 +4,12 @@
 // Positions are pixels with 4 fraction bits, y down. A triangle faces the viewer when E(a,b,c) > 0. Edge 0 is a-b, edge 1 is b-c, edge 2 is c-a.
 module triangle_front #(parameter EW = 36, parameter CW = 120) (
   input               clk, reset,
+  input      [2:0]    wobbly,             // how far corners may be off, see corner_snap
   input      [9:0]    x_first, x_last, y_first, y_last,   // the pixels that count
   input               in_valid,
   output              in_ready,
   input      [47:0]   in_x, in_y,         // {c, b, a}, 16 bits each, signed
+  input               in_stays,
   input      [CW-1:0] in_corners,         // depth, color and so on, passed along
   output              out_valid,
   input               out_ready,
@@ -20,11 +22,14 @@ module triangle_front #(parameter EW = 36, parameter CW = 120) (
 );
   // The stages never stop. The survivors go into a queue at the end, and when that is nearly full, nothing more comes in.
   wire full, empty, quiet;
-  reg  v0, v1, v2, v3, v4;
+  reg  vs, v0, v1, v2, v3, v4;
   reg  dead4;
   assign in_ready = !full;
-  reg  [47:0] x0, y0;
-  reg  [CW-1:0] corners0;
+  reg  [47:0] x_s, y_s;                // as they came
+  reg         stays_s;
+  wire [47:0] x0, y0;
+  reg  [CW-1:0] corners_s, corners0;
+  corner_snap snap (.clk(clk), .wobbly(wobbly), .stays(stays_s), .in({y_s, x_s}), .out({y0, x0}));
   wire [CW+95:0] corners4;
   delay #(.DW(CW+96), .N(4)) along (.clk(clk), .d({corners0, y0, x0}), .q(corners4));
 
@@ -52,7 +57,7 @@ module triangle_front #(parameter EW = 36, parameter CW = 120) (
   wire signed [17:0] xmin_x = {{2{x_min[15]}}, x_min}, xmax_x = {{2{x_max[15]}}, x_max}, ymin_x = {{2{y_min[15]}}, y_min}, ymax_x = {{2{y_max[15]}}, y_max};
   integer n;
   always @(posedge clk) begin
-    x0 <= in_x; y0 <= in_y; corners0 <= in_corners;
+    x_s <= in_x; y_s <= in_y; stays_s <= in_stays; corners_s <= in_corners; corners0 <= corners_s;
     x_min <= min3(x0[15:0], x0[31:16], x0[47:32]); x_max <= max3(x0[15:0], x0[31:16], x0[47:32]);
     y_min <= min3(y0[15:0], y0[31:16], y0[47:32]); y_max <= max3(y0[15:0], y0[31:16], y0[47:32]);
     for (n = 0; n < 3; n = n + 1) begin
@@ -69,13 +74,13 @@ module triangle_front #(parameter EW = 36, parameter CW = 120) (
     ex3 <= ex2; ey3 <= ey2;
     dead4 <= area3 <= 0 || empty3;
     area4 <= area3; box4 <= box3; ex4 <= ex3; ey4 <= ey3;
-    {v0, v1, v2, v3, v4} <= reset ? 5'd0 : {in_valid && in_ready, v0, v1, v2, v3};
+    {vs, v0, v1, v2, v3, v4} <= reset ? 6'd0 : {in_valid && in_ready, vs, v0, v1, v2, v3};
   end
-  // up to 6 more can arrive after in_ready goes low
-  sync_fifo #(.DW(CW+96+102+EW+40), .LOG(4), .ROOM(7)) way_out (
+  // up to 7 more can arrive after in_ready goes low
+  sync_fifo #(.DW(CW+96+102+EW+40), .LOG(4), .ROOM(8)) way_out (
     .clk(clk), .reset(reset), .push(v4 && !dead4), .pop(out_valid && out_ready),
     .din({corners4, ex4, ey4, area4, box4}), .head({out_corners, out_y, out_x, out_ex, out_ey, out_area, out_box}),
     .empty(empty), .quiet(quiet), .nearly_full(full));
   assign out_valid = !empty;
-  assign idle      = quiet && !(v0 || v1 || v2 || v3 || v4);
+  assign idle      = quiet && !(vs || v0 || v1 || v2 || v3 || v4);
 endmodule

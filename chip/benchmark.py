@@ -3,7 +3,7 @@
 
   chip/benchmark.py time OUT [JOBS [GAME]]    30 moments of each clip on the circuit, every pixel checked. Skips settings that OUT has already
   chip/benchmark.py film OUT [GAME [PAIR]]    every frame, two settings side by side, with frames a second as they were at the last of those moments. Needs the times, Pillow and ffmpeg.
-                                              PAIR: sloppiness, for exact and sloppy (what it does by itself), or textures, for whole and squeezed ones
+                                              PAIR: wobbly, for how far off corners may be, six at once and smaller, or sloppiness, for exact and sloppy (what it does by itself), or textures, for whole and squeezed ones
   chip/benchmark.py table OUT                 what came out
 
 Clips are 10 seconds at 30 frames a second, in 1024x768. The benches come from make: see `make benchmark`."""
@@ -17,10 +17,12 @@ GAMES = {  # name, what it needs, first frame, what the game is told
 }
 NEW = {  # name: setting, and what else the bench is told
     "whole, blended, exact": ("exact-blend", "unsqueezed"), "whole, blended, sloppy": ("mask-24-chip-blend", "unsqueezed"), "whole, nearest, sloppy": ("mask-24-chip", "unsqueezed"),
-    "squeezed, blended, exact": ("exact-blend", ""), "squeezed, blended, sloppy": ("mask-24-chip-blend", "")}
+    "squeezed, blended, exact": ("exact-blend", ""), "squeezed, blended, sloppy": ("mask-24-chip-blend", ""),
+    **{f"the same, corners up to {n} px off": (f"mask-24-chip-blend-wobbly{n}", "") for n in (1, 2, 4, 8, 16)}}
 ORANGE, GREEN = (255, 170, 90), (120, 230, 140)
 PAIRS = {  # for each side: name, what's under it, setting, color
     "sloppiness": [("exact", "nothing is left wrong. Blended, squeezed textures. 256 MHz", "squeezed, blended, exact", ORANGE), ("sloppy", "budget 24. Blended, squeezed textures. 256 MHz", "squeezed, blended, sloppy", GREEN)],
+    "wobbly": [("corners exact", "sloppy colors", "squeezed, blended, sloppy", GREEN)] + [(f"corners {n} px off", "sloppy colors", f"the same, corners up to {n} px off", ORANGE) for n in (1, 2, 4, 8, 16)],
     "textures": [("whole textures", "blended, sloppy, budget 24. 256 MHz", "whole, blended, sloppy", ORANGE), ("squeezed textures", "blended, sloppy, budget 24. 256 MHz", "squeezed, blended, sloppy", GREEN)],
 }
 FRAMES, MOMENTS, CHUNK = 300, 30, 5
@@ -66,22 +68,24 @@ def film(out, only, pair):
     times = json.load(open(f"{out}/new.json"))
     sides = PAIRS[pair]
     for game in [only] if only else GAMES:
-        w, h, top = 1024, 768, 64
-        made = subprocess.Popen(["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{2 * w + 8}x{h + top}", "-framerate", "30", "-i", "-", "-c:v", "libx264", "-preset", "medium",
+        w, h, top, wide = *((1024, 768) if len(sides) == 2 else (768, 576)), 64, 2 if len(sides) == 2 else 3
+        full = wide * (w + 8) - 8, (len(sides) + wide - 1) // wide * (h + top)
+        made = subprocess.Popen(["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "%dx%d" % full, "-framerate", "30", "-i", "-", "-c:v", "libx264", "-preset", "medium",
                                  "-crf", "20", "-pix_fmt", "yuv420p", "-movflags", "+faststart", f"{out}/{game}-{pair}.mp4"], stdin=subprocess.PIPE)
         for part in range(0, FRAMES, 50):                                 # a few at a time: they're large
             def draw(side):
                 setting, how = NEW[side[2]]
                 return run(out, f"film-{game}-{pair}-{setting}-{how}", f"{HERE}/build/{game}-bench", game, f"frames 50 skip {GAMES[game][2] + part} every 1 movie {how} try {setting}")[0]
-            with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            with concurrent.futures.ThreadPoolExecutor(4) as pool:
                 at = list(pool.map(draw, sides))
             for i in range(50):
-                sheet = Image.new("RGB", (2 * w + 8, h + top), (16, 16, 16)); d = ImageDraw.Draw(sheet)
+                sheet = Image.new("RGB", full, (16, 16, 16)); d = ImageDraw.Draw(sheet)
                 for k, (name, how, setting, color) in enumerate(sides):
-                    ms, x = times[game][setting][(part + i) * MOMENTS // FRAMES], k * (w + 8)
-                    sheet.paste(Image.open(f"{at[k]}/movie_{i:05d}.ppm"), (x, top))
-                    d.text((x + 14, 6), f"{GAMES[game][0]}, {name}", font=small, fill=(240, 240, 240)); d.text((x + 14, 33), how, font=small, fill=(150, 150, 150))
-                    d.text((x + w - 14, 8), f"{1000 / ms:.0f} FPS", font=big, fill=color, anchor="ra"); d.text((x + w - 240, 22), f"{ms:.1f} ms a frame", font=small, fill=(150, 150, 150), anchor="ra")
+                    ms, x, y = times[game][setting][(part + i) * MOMENTS // FRAMES], k % wide * (w + 8), k // wide * (h + top)
+                    one = Image.open(f"{at[k]}/movie_{i:05d}.ppm")
+                    sheet.paste(one if one.size == (w, h) else one.resize((w, h), Image.LANCZOS), (x, y + top))
+                    d.text((x + 14, y + 6), f"{GAMES[game][0]}, {name}", font=small, fill=(240, 240, 240)); d.text((x + 14, y + 33), how, font=small, fill=(150, 150, 150))
+                    d.text((x + w - 14, y + 8), f"{1000 / ms:.0f} FPS", font=big, fill=color, anchor="ra"); d.text((x + w - 240, y + 22), f"{ms:.1f} ms a frame", font=small, fill=(150, 150, 150), anchor="ra")
                 made.stdin.write(sheet.tobytes())
                 if part + i in (45, 145, 245):
                     sheet.save(f"{out}/{game}-{pair}_{part + i}.png")

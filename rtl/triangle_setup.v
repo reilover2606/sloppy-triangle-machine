@@ -11,6 +11,7 @@
 // What's ready goes straight into a queue. Each queue holds the same triangles, and the last one to get a triangle's numbers decides when it can leave.
 module triangle_setup #(parameter EW = 36, parameter DW = 21, parameter LW = 10, parameter BW = 1) (
   input              clk, reset,
+  input      [2:0]   wobbly,                              // see corner_snap
   input      [9:0]   x_first, x_last, y_first, y_last,    // the part of the picture being drawn. The firsts are multiples of 8
   input              in_valid,
   output             in_ready,
@@ -38,7 +39,7 @@ module triangle_setup #(parameter EW = 36, parameter DW = 21, parameter LW = 10,
   wire [39:0]  fbox;
   triangle_front #(.EW(EW), .CW(CW)) front (
     .clk(clk), .reset(reset), .x_first(x_first), .x_last(x_last), .y_first(y_first), .y_last(y_last),
-    .in_valid(in_valid), .in_ready(in_ready), .in_x(in_x), .in_y(in_y), .in_corners({in_light, in_tex, in_v, in_u, in_look, in_z, in_rgb}),
+    .in_valid(in_valid), .in_ready(in_ready), .wobbly(wobbly), .in_stays(in_rgb[0]), .in_x(in_x), .in_y(in_y), .in_corners({in_light, in_tex, in_v, in_u, in_look, in_z, in_rgb}),
     .out_valid(front_valid), .out_ready(phase == 2'd0 && !full), .out_x(fx), .out_y(fy), .out_corners(fc),
     .out_ex(fex), .out_ey(fey), .out_area(farea), .out_box(fbox), .idle(front_idle));
 

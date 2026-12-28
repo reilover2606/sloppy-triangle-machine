@@ -42,12 +42,18 @@ struct Game {
   // exact; mask-C, with colors up to C of 255 off; guess-E-C, and up to E pixels of a square wrong. With x4 or x8 at the end the squares are that large.
   // Before that, late, corner, slopes, places or own: see Dial. chip: all five, as the circuit has it. chip-shared: the first four, as it was before textures were blended
   // At the very end, blend: textures are blended, and same: see Dial
+  // After all that, wobblyN: corners may be up to N pixels off, 1, 2, 4, 8, 16 or 32. See snapped in model.h
   // Before that, one: see-through pixels are sorted in one by one, and all: hidden blocks get visits too
   // old-sloppy: the old machine's answer key, 4 pixels and 4x4 colors and light, as in the benchmark on the branch `shaders`
   static Dial dial(const std::string& s) {
     Dial d; if (s == "old-sloppy") return d;
     std::vector<std::string> part(1);
     for (char c : s) if (c == '-') part.emplace_back(); else part.back() += c;
+    if (part.size() > 1 && !part.back().compare(0, 6, "wobbly")) {
+      for (int w = 2; w < 8; w++) if (part.back() == "wobbly" + std::to_string(1 << (w - 2))) d.wobbly = w;
+      if (!d.wobbly) die("there is no setting " + s);
+      part.pop_back();
+    }
     if (part.size() > 1 && part.back() == "same") { d.same = true; part.pop_back(); }
     if (part.size() > 1 && part.back() == "blend") { d.blend = true; part.pop_back(); }
     if (part.back() == "x4" || part.back() == "x8") { d.side = part.back()[1] - '0'; part.pop_back(); }
@@ -143,7 +149,7 @@ struct Game {
       if (timed && tries[k] != "old-sloppy" && d.mask && d.side == 2 && !d.same && (!d.colors || (d.late && d.corner && d.slopes && d.places && d.own && d.colors < 256))) {
         Counted c;
         machine->reset();                                                // it remembers textures, and the game may have changed them
-        const std::string wrong = Whole::compare(p, machine->draw(list, uint32_t(n), WIDTH, HEIGHT, d.colors, d.blend, &c), WIDTH);
+        const std::string wrong = Whole::compare(p, machine->draw(list, uint32_t(n), WIDTH, HEIGHT, d.colors, d.blend, &c, d.wobbly), WIDTH);
         if (!wrong.empty()) die("frame " + std::to_string(seen) + ", " + tries[k] + ": " + wrong);
         printf("time %s %d %.3f ms, %u triangles, %u in pieces, %u visits, %u sent back, %u blocks of texels read, %.3f ms sorting, %llu beats read, %llu written\n", tries[k].c_str(), seen, c.ms, c.triangles, c.copies, c.visits, c.backs, c.reads,
                c.sorting / (MHZ * 1000.), (unsigned long long)c.read_beats, (unsigned long long)c.write_beats);
@@ -151,7 +157,7 @@ struct Game {
       }
 #endif
       const double off = exact.empty() ? 0 : apart(d.blend ? smooth : exact, p);
-      if (check && tries[k] != "old-sloppy" && !d.edges && !d.colors && !(p == (d.blend ? smooth : exact))) die(tries[k] + " should leave nothing wrong, but it isn't like exact in frame " + std::to_string(seen));
+      if (check && tries[k] != "old-sloppy" && !d.wobbly && !d.edges && !d.colors && !(p == (d.blend ? smooth : exact))) die(tries[k] + " should leave nothing wrong, but it isn't like exact in frame " + std::to_string(seen));
       char file[96];
       if (movie) snprintf(file, sizeof file, "movie_%05d.ppm", drawn); else snprintf(file, sizeof file, "%s_%03d_%s.ppm", name, drawn, tries[k].c_str());
       picture(file, p);

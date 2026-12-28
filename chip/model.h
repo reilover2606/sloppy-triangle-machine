@@ -35,7 +35,17 @@ struct Dial {
                              // at its own place. One that's outside of those blends them as if it were at the edge, and is corrected if they differ too much for how far outside it is
   bool same = false;         // not in the circuit: and then they all take the first one's color, and are judged by how far theirs would be off
   int colors = 0;            // colors may be so far off, of 255. 0: always corrected, 256: never. Of things marked SLOPPY_FINE, such as writing, only texels that are the same are shared
+  int wobbly = 0;            // corners may be off too: see snapped. 1: by half a pixel, 2: by one, 3: by 2, and so on to 7
 };
+// Sloppy triangles: each corner goes to the nearest place where both x and y are multiples of 2^wobbly pixels, so it moves by up to half of that each way. Corners
+// that were at the same place still are, so things that share them don't come apart, and small triangles end up with no area and are never drawn. Like rtl/corner_snap.v
+inline Tri snapped(Tri t, int wobbly) {
+  if (!wobbly || t.c[0][2] & 1) return t;                                // that bit: it stays, see sloppy_put_look
+  const int step = 16 << wobbly;
+  auto snap = [&](int v) { const int up = v + step / 2; return (up > 32767 ? v : up) & -step; };
+  for (int k = 0; k < 3; k++) { t.x[k] = snap(t.x[k]); t.y[k] = snap(t.y[k]); }
+  return t;
+}
 struct Work {
   uint64_t triangles = 0;
   uint64_t old_visits = 0;   // pixels covered by triangles: what the old machine visits
@@ -58,7 +68,7 @@ class Model {
   Model(int w, int h, const uint8_t* m) : W(w), H(h), memory(m), solid(size_t(w * h)), layers(size_t(w * h)), far(size_t((w + 7) / 8 * ((h + 7) / 8))), stale(far.size()) {}
 
   void draw(const Tri& tri, const Dial& dial) {
-    Triangle t(tri, *this);
+    Triangle t(snapped(tri, dial.wobbly), *this);
     t.blend = dial.blend;
     work.triangles++;
     if (t.area <= 0) return;
