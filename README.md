@@ -106,7 +106,7 @@ So a square of four at a time takes no more than one pixel at a time did. (The f
 extra: a line's half of a piece is 512 squares, and that's how deep the chip's memory blocks are when they're widest.
 
 **Clock speed:** `syn/speed.py` tries parts on a Lattice chip, with free tools. A whole pixel line reaches 108 MHz there. The first machine's slowest parts reached 101 to 105, and 173.7 on a Kria by
-Vivado, so 150 looks within reach. Only Vivado can say: `vivado -mode batch -source vivado/timing.tcl`. That script hasn't been run yet.
+Vivado, so 150 looks within reach. The whole machine was too much for those tools in 25 minutes, so how the parts do together is open. Only Vivado can say: `vivado -mode batch -source vivado/timing.tcl`. That script hasn't been run yet.
 
 ## What this doesn't say
 
