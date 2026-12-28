@@ -20,6 +20,9 @@ PIPES  ?= 2
 STORE  ?= 5
 # with recipes: 1 << COOKS_LOG small processors
 COOKS_LOG ?= 3
+# make glb, doom and quake: 1 for a machine with them
+RECIPES ?= 0
+WITH_RECIPES = $(if $(filter 1,$(RECIPES)),-GRECIPES=1 -GCOOKS_LOG=$(COOKS_LOG) -CFLAGS -DRECIPES=1)
 KIND   := $(LAYERS)$(if $(filter 1,$(PIPES)),-one)
 FRAMES ?= 600
 SEED   ?= 1
@@ -114,14 +117,15 @@ doom-objects: $(patsubst $(DOOM_CODE)/%.c,build/doom/%.o,$(DOOM_FILES))
 build/doom/r_main.o: DOOM_FLAGS += -DR_RenderPlayerView=R_NotThisOne
 build/doom/%.o: $(DOOM_CODE)/%.c
 	$(CC) $(DOOM_FLAGS) -w -c $< -o $@
-build/doom/bench: $(RTL) $(SYSTEM) sim/doom.cpp build/doom/doom.a
-	mkdir -p build/doom-circuit
+DOOM_AT := build/doom$(if $(filter 1,$(RECIPES)),-recipes)
+$(DOOM_AT)/bench: $(RTL) $(SYSTEM) sim/doom.cpp sim/restyle.h engine/recipe.h engine/recipes.h build/doom/doom.a
+	mkdir -p $(DOOM_AT)-circuit $(DOOM_AT)
 	# -W: link again when only doom.a is new, which Verilator doesn't look at
-	$(subst /sim/system.cpp,/sim/doom.cpp $(CURDIR)/build/doom/doom.a -MAKEFLAGS "-W $(CURDIR)/sim/doom.cpp",$(call BUILD_SYSTEM,1008,672,1,65536,$(REAL_SCREEN),build/doom-circuit))
-	cp build/doom-circuit/bench $@
+	$(subst /sim/system.cpp,/sim/doom.cpp $(CURDIR)/build/doom/doom.a -MAKEFLAGS "-W $(CURDIR)/sim/doom.cpp" $(WITH_RECIPES),$(call BUILD_SYSTEM,1008,672,1,65536,$(REAL_SCREEN),$(DOOM_AT)-circuit))
+	cp $(DOOM_AT)-circuit/bench $@
 .PHONY: doom
 DOOM_RUN ?= frames 3 skip 200 every 400
-doom: build/doom/bench | $(WAD)
+doom: $(DOOM_AT)/bench | $(WAD)
 	mkdir -p build/pictures-doom
 	$< $(WAD) build/pictures-doom $(DOOM_RUN) -- -playdemo demo1
 # Quake, the same way: its code, and LibreQuake's levels. To use your own, name them with
@@ -151,13 +155,14 @@ quake-objects: $(patsubst $(QUAKE_CODE)/%.c,build/quake/%.o,$(QUAKE_FILES))
 build/quake/r_main.o: QUAKE_FLAGS += -DR_RenderView=R_NotThisOne
 build/quake/%.o: $(QUAKE_CODE)/%.c
 	$(CC) $(QUAKE_FLAGS) -w -c $< -o $@
-build/quake/bench: $(RTL) $(SYSTEM) sim/quake.cpp build/quake/quake.a
-	mkdir -p build/quake-circuit
-	$(subst /sim/system.cpp,/sim/quake.cpp $(CURDIR)/build/quake/quake.a -MAKEFLAGS "-W $(CURDIR)/sim/quake.cpp",$(call BUILD_SYSTEM,1008,672,1,65536,$(REAL_SCREEN),build/quake-circuit))
-	cp build/quake-circuit/bench $@
+QUAKE_AT := build/quake$(if $(filter 1,$(RECIPES)),-recipes)
+$(QUAKE_AT)/bench: $(RTL) $(SYSTEM) sim/quake.cpp sim/restyle.h engine/recipe.h engine/recipes.h build/quake/quake.a
+	mkdir -p $(QUAKE_AT)-circuit $(QUAKE_AT)
+	$(subst /sim/system.cpp,/sim/quake.cpp $(CURDIR)/build/quake/quake.a -MAKEFLAGS "-W $(CURDIR)/sim/quake.cpp" $(WITH_RECIPES),$(call BUILD_SYSTEM,1008,672,1,65536,$(REAL_SCREEN),$(QUAKE_AT)-circuit))
+	cp $(QUAKE_AT)-circuit/bench $@
 .PHONY: quake
 QUAKE_RUN ?= frames 3 skip 30 every 300
-quake: build/quake/bench | $(QUAKE_DATA)
+quake: $(QUAKE_AT)/bench | $(QUAKE_DATA)
 	mkdir -p build/pictures-quake
 	$< $(QUAKE_DATA) build/pictures-quake $(QUAKE_RUN) -- playdemo demo1
 # Any GLB file: make view shows it at once, drawn by the answer key; make glb has the circuit draw it.
@@ -174,7 +179,7 @@ build/glb/cgltf.h:
 	mkdir -p build/glb && curl -fsSL -o $@ https://raw.githubusercontent.com/jkuhlmann/cgltf/v1.15/cgltf.h
 build/glb/stb_image.h:
 	mkdir -p build/glb && curl -fsSL -o $@ https://raw.githubusercontent.com/nothings/stb/21866938dc8288aec83f31bb02e655a0d3847cd7/stb_image.h
-build/glb/scene.o: engine/scene.cpp engine/scene.h engine/recipe.h engine/squeeze.h software/sloppy.h
+build/glb/scene.o: engine/scene.cpp engine/scene.h engine/recipe.h engine/recipes.h engine/squeeze.h software/sloppy.h
 	mkdir -p build/glb && $(CXX) $(ENGINE_FLAGS) -c $< -o $@
 build/glb/glb.o: engine/glb.cpp engine/glb.h engine/scene.h software/sloppy.h | build/glb/cgltf.h build/glb/stb_image.h
 	$(CXX) $(ENGINE_FLAGS) -isystem build/glb -c $< -o $@
@@ -183,11 +188,10 @@ build/glb/preview: engine/preview.cpp $(ENGINE) sim/golden.h sim/recipe.h sim/as
 build/glb/test: engine/test.cpp $(ENGINE) sim/golden.h sim/settings.h build/glb/scene.o
 	$(CXX) $(ENGINE_FLAGS) $< build/glb/scene.o -o $@
 # RECIPES=1: the machine has cooks, and a triangle's color can be a program
-RECIPES ?= 0
 GLB := build/glb$(if $(filter 1,$(RECIPES)),-recipes-$(COOKS_LOG))
 $(GLB)/bench: $(RTL) $(SYSTEM) sim/glb.cpp sim/recipe.h sim/as_recipes.h $(ENGINE) build/glb/scene.o build/glb/glb.o
 	mkdir -p $(GLB)-circuit $(GLB)
-	$(subst /sim/system.cpp,/sim/glb.cpp $(CURDIR)/build/glb/scene.o $(CURDIR)/build/glb/glb.o -MAKEFLAGS "-W $(CURDIR)/sim/glb.cpp" $(if $(filter 1,$(RECIPES)),-GRECIPES=1 -GCOOKS_LOG=$(COOKS_LOG) -CFLAGS -DRECIPES=1),$(call BUILD_SYSTEM,1008,672,1,65536,$(REAL_SCREEN),$(GLB)-circuit))
+	$(subst /sim/system.cpp,/sim/glb.cpp $(CURDIR)/build/glb/scene.o $(CURDIR)/build/glb/glb.o -MAKEFLAGS "-W $(CURDIR)/sim/glb.cpp" $(WITH_RECIPES),$(call BUILD_SYSTEM,1008,672,1,65536,$(REAL_SCREEN),$(GLB)-circuit))
 	cp $(GLB)-circuit/bench $@
 build/glb/test-recipes: sim/recipe.cpp sim/recipe.h sim/random_recipe.h sim/as_recipes.h sim/golden.h sim/settings.h engine/recipe.h engine/recipes.h software/sloppy.h
 	mkdir -p build/glb && $(CXX) $(ENGINE_FLAGS) $< -o $@

@@ -40,7 +40,7 @@ struct Viewer {
     printf("usage: %s MODEL.glb OUTDIR [plain|outlines|pen|comic|chalk|blueprint] [frames N] [spin DEGREES] [turn DEGREES] [tilt DEGREES]\n"
            "       [zoom N] [animation N] [at SECONDS] [crease DEGREES] [budget PIXELS] [wobble N] [flatten N] [grain N] [fade N]\n"
            "       [ink RRGGBB] [paper RRGGBB] [backdrop RRGGBB] [ground RRGGBB] [shadows SOFTNESS] [shine 0|1] [bumps 0|1] [squeeze 0|1] [mhz N] [slower N]\n"
-           "       [recipe everything|sloppier|hatched|FILE] [as-recipes 0|1]\n"
+           "       [recipe everything|sloppier|hatched|halftone|watercolor|dither|hatch|worn|FILE] [as-recipes 0|1]\n"
            "       [color 0|1|2|3] [exposure N] [table 17|33|0] [chroma N] [contrast N] [lift N] [turn-hue FROM,BY,WIDTH] [white N] [vivid N]\n"
            "Pictures go to OUTDIR as view_000.ppm and so on, 30 a second. spin turns the model that far each frame.\n"
            "ground: a square of that color to stand on, with a shadow. shadows, 0 to 7: of everything on everything, from a map.\n"
@@ -80,9 +80,10 @@ struct Viewer {
   void load(sloppy::Scene& scene) {
     scene.squeeze = squeeze; scene.light.exposure = exposure; scene.light.added_right = stage >= 2; scene.wide = stage >= 1;
     if (stage < 3) { grade.chroma = grade.contrast = 1; grade.lift = 0; grade.turns.clear(); }
-    int cook = -1, around = -1;
+    int cook = -1, around = -1, pattern = -1;
     if (!recipe.empty()) {
-      std::string text = recipe == "everything" ? sloppy::EVERYTHING : recipe == "sloppier" ? sloppy::EVERYTHING_SLOPPIER : recipe == "hatched" ? sloppy::HATCHED : "", wrong;
+      std::string text = recipe == "everything" ? sloppy::EVERYTHING : recipe == "sloppier" ? sloppy::EVERYTHING_SLOPPIER : recipe == "hatched" ? sloppy::HATCHED : sloppy::style_recipe(recipe, sloppy::Lighting::sun, true, false), wrong;
+      if (!sloppy::style_recipe(recipe, sloppy::Lighting::sun, true, false).empty()) pattern = scene.add_pattern();
       if (text.empty()) {
         std::ifstream in(recipe); text.assign(std::istreambuf_iterator<char>(in), {});
         if (text.empty()) { printf("FAILED: there's no recipe %s\n", recipe.c_str()); exit(1); }
@@ -90,7 +91,7 @@ struct Viewer {
       cook = scene.add_recipe(text, &wrong); around = scene.add_surroundings();
       if (cook < 0) { printf("FAILED: %s: %s\n", recipe.c_str(), wrong.c_str()); exit(1); }
     }
-    const std::string problem = model.load(file, scene, crease, cook, around);
+    const std::string problem = model.load(file, scene, crease, cook, around, pattern);
     if (!problem.empty()) { printf("FAILED: %s\n", problem.c_str()); exit(1); }
     printf("%s: %zu triangles, %d animations\n", file.c_str(), model.triangles(), model.animations());
     if (!model.left_out.empty()) printf("not shown: %s\n", model.left_out.c_str());

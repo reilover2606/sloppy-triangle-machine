@@ -944,6 +944,38 @@ reflections, and metal only for a whole triangle. `sloppier` is the same, but wo
 `make test-recipes` checks the text's mistakes, 140,000 random steps against floating point, blocks, and 240 triangles as the circuit does them and as recipes. It also
 checks on 20,000 random recipes that a better order of the steps never changes what comes out.
 
+### Styles for models and games
+
+The looks in `STYLES` in [`engine/recipes.h`](engine/recipes.h) don't care where the light comes from. `style_recipe` puts a beginning in front that works out a surface's color and the light on it: from the sun and
+bumps for a model, from the corners' colors for Doom, or from light maps for Quake. The style does the rest:
+
+- `halftone` prints dots in rows, larger where it's darker.
+- `watercolor` has a few washes on white paper, with more paint along their edges and in the paper's dents.
+- `dither` has only two colors, and patterns of dots between them.
+- `hatch` is `hatched`, but goes by all the light there is.
+- `worn` is paint that has come off, with rust around bare metal that reflects. It needs to know which way a surface faces, so it's only for models.
+- `plain` is just the light, to compare with.
+
+```bash
+make view MODEL=build/models/ToyCar.glb LOOK=outlines RUN="recipe worn zoom 3 color 1"
+make quake RECIPES=1 QUAKE_RUN="frames 2 every 170 smooth ink budget 0 style dither"
+make doom RECIPES=1 DOOM_RUN="frames 2 skip 210 every 450 style watercolor"
+```
+
+**The games' own code hasn't changed.** They still list triangles for the machine without recipes, and [`sim/restyle.h`](sim/restyle.h) turns that list into one with recipes before it's drawn. Status bars and messages stay as they are.
+`lit` and `brighter` are percentages for the light and the textures. In style `plain`, Quake looks as it does without recipes: 1.6 of 255 off on average, and 0.07% of the pixels by more than 8.
+
+Milliseconds for a frame, 1008x672 at 150 MHz with eight cooks. Every pixel gets its own color and is the same as the answer key's:
+
+| | without | `plain` | `hatch` | `halftone` | `dither` | `watercolor` | `worn` |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Quake | 5.2 | 10.4 | 12.8 | 13.9 | 15.7 | 21.3 | |
+| Doom, the slower of two | 5.0 | 8.6 | 11.4 | 12.2 | 12.0 | 17.9 | |
+| Lantern | | | 4.2 | 4.3 | 4.5 | 4.9 | 5.6 |
+| Toy car, close up | | | 21.8 | 22.4 | 25.0 | 31.9 | 42.9 |
+
+So both games stay above 45 pictures a second in all of them. `dither` and `watercolor` are held up by the texture reader: they look up three and four places for each pixel in Quake, and it does one a clock.
+
 ### The kitchen
 
 `rtl/kitchen.v` is the circuit: eight small processors, the cooks, and one texture reader for all of them.

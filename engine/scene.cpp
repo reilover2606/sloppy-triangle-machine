@@ -1,6 +1,6 @@
 #include "scene.h"
 #include "squeeze.h"
-#include "recipe.h"
+#include "recipes.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -297,6 +297,26 @@ int Scene::add_surroundings(const Surroundings& around) {
     }
   }
   images_.push_back({free_, smaller, false, false});
+  free_ += (sloppy_texture_bytes(smaller) + 4095) & ~4095u;
+  return int(images_.size()) - 2;
+}
+int Scene::add_pattern() {
+  const uint32_t smaller = 2;
+  if (free_ + uint64_t(sloppy_texture_bytes(smaller)) > end_) return -1;
+  std::vector<uint32_t> now(256 * 256);
+  for (int y = 0; y < 256; y++) for (int x = 0; x < 256; x++) now[size_t(y * 256 + x)] = pattern_texel(x, y);
+  for (uint32_t level = 0; level < 7; level++) {
+    const uint32_t side = 256u >> level;
+    for (uint32_t y = 0; y < side; y++) for (uint32_t x = 0; x < side; x++) memcpy(at(free_) + sloppy_texel(smaller, level, x, y), &now[y * side + x], 4);
+    std::vector<uint32_t> next(size_t(side) * side / 4);
+    for (uint32_t y = 0; y < side / 2; y++) for (uint32_t x = 0; x < side / 2; x++) {
+      uint32_t t = 0xff000000u;
+      for (int k = 0; k < 24; k += 8) t |= ((now[2 * y * side + 2 * x] >> k & 255) + (now[2 * y * side + 2 * x + 1] >> k & 255) + (now[(2 * y + 1) * side + 2 * x] >> k & 255) + (now[(2 * y + 1) * side + 2 * x + 1] >> k & 255) + 2) / 4 << k;
+      next[y * (side / 2) + x] = t;
+    }
+    now = next;
+  }
+  images_.push_back({free_, int(smaller), false, false});
   free_ += (sloppy_texture_bytes(smaller) + 4095) & ~4095u;
   return int(images_.size()) - 2;
 }

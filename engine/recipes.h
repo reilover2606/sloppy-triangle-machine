@@ -151,4 +151,155 @@ every pixel
   mov out.w, 0
 )";
 
+// Styles: looks that don't care where the light comes from. style_recipe puts one after a beginning that leaves
+//   r0 the surface's own color, r1.xyz the light on it, 1 for full, and r1.w how much it faces the eye; and for models r3 which way it faces.
+// The same styles then go on models with the sun and bumps, and on games that bring their own light.
+// image2 is the pattern from pattern_texel: x large blotches, y the grain of paper, z an even mix of thresholds, 8x8.
+//   sun:      as for EVERYTHING
+//   corners:  the light is in the corners' colors. c3.x: how much more of it there is, c3.y: how much brighter the surface's colors are
+//   map:      and in a light map, image1, at in0 + in1 / 512. The machine's 10 bits for in0 alone would only find whole texels of it
+enum class Lighting { sun, corners, map };
+struct Style { const char *name, *text; bool sun_only; };
+static const Style STYLES[] = {
+  // just the light
+  {"plain", "  mul out.xyz, r0, r1\n", false},
+  // dots in rows at 45 degrees, larger where it's darker, on flat color
+  {"halftone", R"(
+  mad.half r2.xyz, r0, r1, r1          ; half goes by the light alone, so that dark things have dots too
+  dp3 r2.w, r2, (.3 .55 .15)
+  frc.x2 r3.xy, pos                    ; or it would get past 32
+  mad.x2 r3.xy, r3.y, (1 -1 0), r3.x   ; 11 pixels from dot to dot
+  frc r3.xy, r3
+  add r3.xy, r3, -.5
+  mul r3.xy, r3, r3
+  add r3.x, r3.x, r3.y                 ; how far from the middle of one, squared
+  mad r3.y, r2.w, -.62, .46            ; how large they are
+  add.x4 r3.y, r3.y, -r3.x
+  mad.sat r3.y, r3.y, 3, .5            ; a soft edge
+  mad r4.xyz, r0, .95, .16
+  mul r5.xyz, r0, (.34 .22 .5)
+  mix out.xyz, r4, r5, r3.y
+)", false},
+  // a few washes on white paper: more paint where it's dark, along the edge of each wash, and in the paper's dents
+  {"watercolor", R"(
+  mul r2.xyz, pos, (.17 .17 0)
+  mul r4.xyz, pos, (.5 .5 0)
+  tex r2, r2, image2
+  tex r4, r4, image2
+  dp3 r3.w, r1, (.3 .55 .15)
+  mad r3.w, r2.x, .35, r3.w            ; washes don't end exactly where the light does
+  mad r5.x, r3.w, 3, -.5
+  frc r5.y, r5.x
+  add r5.z, r5.x, -r5.y
+  mad.sat r5.w, r5.y, 6, -2.5
+  add r5.z, r5.z, r5.w                 ; which wash, with a soft step to the next
+  add r5.y, r5.y, -.5
+  max r5.y, r5.y, -r5.y
+  mad.sat r4.x, r5.y, -6, 1            ; close to a step
+  mov r4.z, r2.y
+  dp3 r4.w, r4, (.22 .22 .22)
+  mad r4.w, r5.z, -.24, r4.w
+  mad.sat r5.x, r1.w, -2.5, 1          ; and where it turns away
+  mad r4.w, r5.x, .3, r4.w
+  add r4.w, r4.w, 1.05
+  mix out.xyz, (1 .98 .93), r0, r4.w   ; past 1 it gets darker than the color itself
+)", false},
+  // two colors, and nothing between them but patterns of dots
+  {"dither", R"(
+  mul r4.xyz, pos, (2 2 0)
+  frc r4.xyz, r4                       ; the same 32x32 again and again, so that it stays in the cache
+  mul r4.xyz, r4, .25                  ; a texel for every pixel
+  tex r4, r4, image2
+  mul r2.xyz, r0, r1
+  dp3 r2.w, r2, (.3 .55 .15)
+  mad r2.w, r2.w, 1.35, -.02
+  ge r2.w, r2.w, r4.z
+  mix out.xyz, (.2 .19 .13), (.9 1 .95), r2.w
+)", false},
+  // HATCHED, but by all the light
+  {"hatch", R"(
+  mad.half r0.xyz, r0, r1, r1          ; as for halftone
+  dp3 r0.w, r0, (.3 .55 .15)
+  mad r3.xy, r0.w, -.85, (.66 .36 0)   ; how wide the lines are
+  frc.x2 r4.xy, pos
+  mad.x4 r2.xy, r4.y, (1 -1 0), r4.x
+  frc r2.xy, r2
+  add r2.xy, r2, -.5
+  max.x2 r2.xy, r2, -r2
+  add.x4 r2.xy, r2, -r3
+  min.sat r2.x, r2.x, r2.y
+  mix r4.xyz, (.95 .91 .82), r0, .35
+  mix out.xyz, (.13 .1 .12), r4, r2.x
+)", false},
+  // paint that has come off in places, with rust around the bare metal
+  {"worn", R"(
+  tex r2, uv, image2
+  mul r4.xyz, uv, (9 9 0)
+  tex r4, r4, image2
+  mad r2.w, r4.y, .35, r2.x
+  mad r2.w, r4.x, .25, r2.w            ; how much it has suffered
+  mad.sat r6.x, r2.w, 14, -12.7        ; bare
+  add r2.w, r2.w, -.89
+  max r2.w, r2.w, -r2.w
+  mad.sat r6.y, r2.w, -11, 1.2         ; rusty
+  dp3 r3.w, r3, r3
+  rsq r3.w, r3.w
+  mul r3.xyz, r3, r3.w
+  dp3.x2 r3.w, r3, in3
+  mad r4.xyz, r3, r3.w, -in3
+  add.x2 r4.w, r4.y, 1
+  rsq r4.w, r4.w
+  mul r4.xy, r4.xzxx, r4.w
+  mad r4.z, r2.y, 3, 1                 ; scratched, so never like a mirror
+  tex r5, r4, image3
+  mul r2.xyz, r0, r1
+  mad r2.xyz, r5, .12, r2
+  mul r7.xyz, r1, (.42 .19 .08)
+  mix r2.xyz, r2, r7, r6.y
+  mul.x2 r5.xyz, r5, (.8 .78 .74)
+  mix out.xyz, r2, r5, r6.x
+)", true}};
+
+// Empty if there's no style with that name, or not for this light. glows: image0 has places that light doesn't change. holes: and see-through ones
+inline std::string style_recipe(const std::string& name, Lighting light, bool glows, bool holes) {
+  for (const Style& style : STYLES) if (name == style.name && (light == Lighting::sun || !style.sun_only)) {
+    std::string s = "every pixel\n  tex r0, uv, image0\n";
+    if (holes) s += "  kill r0.w, .25\n";
+    if (light == Lighting::sun) s += R"(
+  tex r1, uv, image1
+  add.x2 r1.xy, r1, -.502
+  mad r3.xyz, in1, r1.x, in0
+  mad r3.xyz, in2, r1.y, r3
+  dp3.sat r1.w, r3, in3
+  dp3.sat r2.w, r3, c0
+  mad r1.xyz, c1, r2.w, c2
+  mul r0.xyz, r0, color
+)";
+    else {
+      s += light == Lighting::map ? "  mad r1.xyz, in1, .001953125, in0\n  tex r1, r1, image1\n  mul.x2 r1.xyz, r1, color\n  mul r1.xyz, r1, c3.x\n" : "  mul r1.xyz, color, c3.x\n";
+      s += "  mov r1.w, 1\n  mul r0.xyz, r0, c3.y\n";
+    }
+    if (glows) s += "  ge r2.w, r0.w, .75\n  mix r1.xyz, 1, r1, r2.w\n";
+    return s + style.text;
+  }
+  return "";
+}
+
+// The pattern for styles, 256x256, which can be repeated. As a texture's texel: 0xffrrggbb
+inline uint32_t pattern_texel(int x, int y) {
+  auto random = [](int x, int y, int seed) { uint32_t v = uint32_t(x * 1619 + y * 31337 + seed * 6971); v = (v ^ v >> 13) * 0x5bd1e995u; v = (v ^ v >> 15) * 0x27d4eb2fu; return float((v ^ v >> 14) & 0xffff) / 65535; };
+  auto noise = [&](int cell, int seed) {                       // smooth between points this many texels apart
+    const int n = 256 / cell, i = x / cell, j = y / cell;
+    auto ease = [](float t) { return t * t * (3 - 2 * t); };
+    const float s = ease((float(x % cell) + .5f) / float(cell)), t = ease((float(y % cell) + .5f) / float(cell));
+    auto at = [&](int a, int b) { return random(a % n, b % n, seed); };
+    return (at(i, j) * (1 - s) + at(i + 1, j) * s) * (1 - t) + (at(i, j + 1) * (1 - s) + at(i + 1, j + 1) * s) * t;
+  };
+  const float blotch = .5f + 1.5f * (.5f * noise(64, 1) + .28f * noise(32, 2) + .14f * noise(16, 3) + .08f * noise(8, 4) - .5f), grain = .5f + 1.2f * (.6f * noise(4, 5) + .4f * noise(2, 6) - .5f);
+  int order = 0;
+  for (int b = 0; b < 3; b++) order = order * 4 + ((x >> b & 1) ^ (y >> b & 1)) * 2 + (y >> b & 1);
+  auto byte = [](float v) { return uint32_t(std::min(255.f, std::max(0.f, v * 255 + .5f))); };
+  return 0xff000000u | byte(blotch) << 16 | byte(grain) << 8 | byte((float(order) + .5f) / 64);
+}
+
 }  // namespace sloppy

@@ -88,7 +88,7 @@ Model::~Model() = default;
 
 static float shown(float linear) { return std::pow(std::max(0.f, linear), 1 / 2.2f); }      // glTF's numbers are amounts of light
 
-std::string Model::load(const std::string& name, Scene& scene, float crease, int recipe, int around) {
+std::string Model::load(const std::string& name, Scene& scene, float crease, int recipe, int around, int pattern) {
   in_.reset(new Inside); left_out.clear();
   Inside& in = *in_;
   std::set<std::string> missing;
@@ -253,14 +253,14 @@ std::string Model::load(const std::string& name, Scene& scene, float crease, int
   // for a recipe: all of a material is one, and its image says how rough and metal it is where
   std::map<const cgltf_image*, int> rough_images;
   auto with_recipe = [&](const cgltf_material* m, Material o, const Lean* lean) {
-    o.recipe = recipe; o.images[2] = around;
+    o.recipe = recipe; o.images[2] = around; o.images[1] = pattern;
     if (lean) o.images[0] = scene.image_of_bumps(lean->number);
     metal_numbers(o.numbers, 1, 0);
     if (!m || !m->has_pbr_metallic_roughness) return o;
     const cgltf_pbr_metallic_roughness& p = m->pbr_metallic_roughness;
     metal_numbers(o.numbers, p.roughness_factor, p.metallic_factor);
     const cgltf_image* image = p.metallic_roughness_texture.texture ? p.metallic_roughness_texture.texture->image : nullptr;
-    if (!image) return o;
+    if (!image || pattern >= 0) return o;
     if (!rough_images.count(image)) {
       int w = 0, h = 0;
       uint8_t* q = pixels(image, w, h);

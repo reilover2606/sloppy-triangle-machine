@@ -116,6 +116,7 @@ class Scene {
   // An image for it: what's in each direction, as in add_shine, but with every roughness. For something reflected in direction r it's at
   // r.xz / length(r + (0, 1, 0)), and size 6 is the roughest. A half is as bright as white.
   int add_surroundings(const Surroundings& around = Surroundings());
+  int add_pattern();                                  // blotches, grain and dots, for style_recipe in recipes.h
   int image_of_bumps(int bumps);                      // the image that add_bumps made: x to the right, y up, .502 for not at all; z times 2 is the light in the cracks
 
   void begin(const Camera& camera);

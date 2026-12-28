@@ -1,6 +1,6 @@
 // Doom on the whole system: Doom's game code and doom/card.c make the triangles, and
 // the circuit draws them through software/sloppy.h, as in system.cpp.
-//   doom WAD OUTDIR [frames N] [skip N] [every N] [mhz N] [sloppy] [quick] [compare] [movie N] [-- Doom's own arguments]
+//   doom WAD OUTDIR [frames N] [skip N] [every N] [mhz N] [sloppy] [style plain|halftone|watercolor|dither|hatch] [lit PERCENT] [brighter PERCENT] [quick] [compare] [movie N] [-- Doom's own arguments]
 // Of the frames after the first `skip`, the circuit draws one in `every`, `frames`
 // in all, each checked against the answer key and saved. quick: the answer key
 // draws them alone. compare: Doom draws them its own way as well. movie N: it also saves every Nth frame in between.
@@ -9,6 +9,7 @@
 #undef main
 #include <array>
 #include <unistd.h>
+#include "restyle.h"
 extern "C" {
 #include "../doom/card.h"
 void doomgeneric_Create(int argc, char** argv);
@@ -17,13 +18,15 @@ extern int singletics, wipegamestate, gamestate, screenblocks, gametic;
 void R_SetViewSize(int blocks, int detail);
 }
 
-static const uint32_t LIST = LISTS, PAINT = LIST + 0x400000, PAINT_BYTES = 128u << 20, ALL = PAINT + PAINT_BYTES;
+static const uint32_t LIST = LISTS, PAINT = LIST + 0x400000, PAINT_BYTES = 128u << 20, STYLE = PAINT + PAINT_BYTES, ALL = STYLE + Restyle::BYTES;
 extern "C" void* card_memory(uint32_t a) { return ram->at(a); }
 extern "C" void card_flush(uint32_t a, uint32_t n) { if (a + size_t(n) > ram->bytes.size()) die("Doom's side writes past the end of memory"); }
 
 static std::string out_dir;
 static int want = 3, skip = 100, every = 100, mhz = 150, movie = 0, seen_frames = 0, drawn = 0, movie_frames = 0, back = 0;
-static bool sloppy = false, quick = false;
+static std::unique_ptr<Restyle> style;        // recipes for its triangles, if one is asked for
+static std::string style_name; static int lit = 100, brighter = 160;       // percent
+static bool cheap = false, quick = false;
 static double total_ms = 0, worst_ms = 0;
 
 static void picture(const std::string& name, const std::vector<Pixel>& p) {
@@ -49,7 +52,7 @@ static double compare(const std::string& name, const std::vector<Pixel>& p) {
     off += std::abs(sum[i][k] / double(sum[i][3]) - (original[i] >> (16 - 8 * k) & 255));
   return n ? off / n / 2.55 : 0;
 }
-static Config config() { Config c; c.textures = 1; if (sloppy) { c.budget = 64; c.coarse = true; } return c; }
+static Config config() { Config c; c.textures = 1; if (cheap) { c.budget = 64; c.coarse = true; } return c; }
 
 extern "C" void DG_DrawFrame() {
   const int n = card_frame(), at = seen_frames++ - skip;
@@ -57,6 +60,7 @@ extern "C" void DG_DrawFrame() {
   const bool draw = at % every == 0, film = movie && at % movie == 0;
   if (!draw && !film) return;
   const Config c = config();
+  if (style) style->rewrite(LIST, uint32_t(n));
   Golden g(WIDTH, HEIGHT, LAYERS); g.memory = ram->at(0);
   for (int i = 0; i < n; i++) g.draw(get(LIST + uint32_t(i) * 64), c);
   char name[64];
@@ -64,6 +68,7 @@ extern "C" void DG_DrawFrame() {
   if (!draw) return;
   snprintf(name, sizeof name, "doom_%03d.ppm", drawn); picture(name, g.finish());
   if (card_original) { snprintf(name, sizeof name, "doom_%03d_original.ppm", drawn); printf("%.1f%% from Doom's own drawing. ", compare(name, g.finish())); }
+  if (g.n.cooked) printf("%u pixels from recipes, %.1f steps and %.1f lookups each. ", g.n.cooked, double(g.n.steps) / g.n.cooked, double(g.n.lookups) / g.n.cooked);
   if (quick) printf("frame %5d: %5d triangles, %7u depth tests, %7u colors\n", seen_frames, n, g.n.ztests, g.n.colors);
   else {
     sloppy_textures(dev, PAINT, 1); configure(c); sloppy_picture(dev, PICTURES[back]);
@@ -101,19 +106,23 @@ extern "C" int DG_GetKey(int*, unsigned char*) { return 0; }
 extern "C" void DG_SetWindowTitle(const char*) {}
 
 int main(int argc, char** argv) {
-  if (argc < 3) { printf("usage: doom WAD OUTDIR [frames N] [skip N] [every N] [mhz N] [sloppy] [quick] [compare] [movie N] [-- Doom's arguments]\n"); return 2; }
+  if (argc < 3) { printf("usage: doom WAD OUTDIR [frames N] [skip N] [every N] [mhz N] [sloppy] [style plain|halftone|watercolor|dither|hatch] [lit PERCENT] [brighter PERCENT] [quick] [compare] [movie N] [-- Doom's arguments]\n"); return 2; }
   out_dir = argv[2];
   int i = 3;
   for (; i < argc && std::string(argv[i]) != "--"; i++) {
     const std::string a = argv[i]; auto number = [&] { return i + 1 < argc ? std::max(0, atoi(argv[++i])) : 0; };
     if (a == "frames") want = std::max(1, number()); else if (a == "skip") skip = number(); else if (a == "every") every = std::max(1, number());
-    else if (a == "mhz") mhz = std::max(50, number()); else if (a == "movie") movie = number(); else if (a == "sloppy") sloppy = true; else if (a == "quick") quick = true; else if (a == "compare") card_original = original.data();
+    else if (a == "mhz") mhz = std::max(50, number()); else if (a == "movie") movie = number(); else if (a == "sloppy") cheap = true; else if (a == "quick") quick = true; else if (a == "style") { if (i + 1 < argc) style_name = argv[++i]; if (!Restyle::exists(style_name)) die("there is no style " + style_name); } else if (a == "lit") lit = number(); else if (a == "brighter") brighter = number(); else if (a == "compare") card_original = original.data();
     else die("don't know what " + a + " means");
   }
   Verilated::randReset(2);
   const Speed speed{"", (mhz * 250 + 999) / 1000, (mhz * 50 + 999) / 1000, 1};
   clk_half = 500000 / mhz;
   if (quick) ram = new Memory<DrawPort>(ALL, speed); else power_on(ALL - LISTS, speed, nullptr);
+  if (!style_name.empty()) {
+    if (!quick && !sloppy_has_recipes(dev)) die("styles need a machine with recipes: make with RECIPES=1");
+    style.reset(new Restyle(ram->at(0), STYLE, style_name, float(lit) / 100, float(brighter) / 100));
+  }
   card_setup(WIDTH, HEIGHT, LIST, PAINT, PAINT_BYTES);
   static std::vector<char*> args{argv[0], (char*)"-iwad", argv[1]};
   for (i++; i < argc; i++) args.push_back(argv[i]);
