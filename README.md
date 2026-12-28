@@ -1002,8 +1002,9 @@ Whole frames, 1008x672 at 150 MHz with a budget of 4 pixels, and every pixel is 
 - **A frame takes longer than its colors.** The machine goes square by square. Where there's a model, it goes at the kitchen's speed, and where there's only paper, at the speed of writing the picture. While that's
   going on, the kitchen has nothing to do: on the water bottle, a quarter to almost half of the time.
 - **Size:** counted for a Lattice ECP5, the machine goes from 90,300 to 149,600 registers, 55,700 to 127,800 logic cells, 315 to 388 multipliers and 347 to 738 memory blocks. That's twice as much, and
-  whether it fits on a Kria is open. The first try didn't: it needed 337 of the chip's 288 small memory blocks. Nothing else was over the limit, and the picture's memory
-  has since moved to the chip's large blocks, which should free about 84. `vivado/timing.tcl` with `-tclargs recipes 1` answers that, and how fast it is.
+  whether it fits on a Kria is open. The first two tries didn't, by Vivado's count: 319 of the chip's 288 small memory blocks at last.
+  The logic fits, at 87%. Since then the caches moved to the chip's large blocks, and tickets take half as many of those. That should make it 255 of 288 small and 52 of 64 large blocks, not yet tried.
+  With four cooks (`cooks 4`) the machine is smaller, and frames take 1.4 to 1.6 times as long. `vivado/timing.tcl` with `-tclargs recipes 1` answers that, and how fast it is.
 
 ```bash
 make glb RECIPES=1 MODEL=build/models/ToyCar.glb LOOK=plain RUN="recipe sloppier zoom 3 color 1 budget 4"

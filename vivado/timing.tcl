@@ -5,12 +5,13 @@
 #   vivado -mode batch -source vivado/timing.tcl -tclargs mhz 150 texture 0
 #
 # pipes is how many pixels it works on at once, 1 or 2; 1 is smaller.
-# recipes 1 adds the cooks, so that a triangle's color can be a program. How full the chip
-# gets is in build/vivado/timing/size.txt.
+# recipes 1 adds the cooks, so that a triangle's color can be a program. cooks is how many,
+# 8, 4 or 2; fewer are smaller and slower. How full the chip gets is in
+# build/vivado/timing/size.txt, and where each memory went in memories.txt, even if it doesn't fit.
 # mhz is the speed to aim for. Vivado stops trying once it gets there, so if the
 # answer is above it, aim higher to find the limit.
 source [file join [file dirname [file normalize [info script]]] common.tcl]
-set s [settings {mhz 150 texture 1 width 1008 height 672 layers 2 pipes 2 recipes 0 jobs 4}]
+set s [settings {mhz 150 texture 1 width 1008 height 672 layers 2 pipes 2 recipes 0 cooks 8 jobs 4}]
 need_part $part
 set out [file join $root build vivado timing]
 file mkdir $out
@@ -31,9 +32,11 @@ read_xdc [file join $out clocks.xdc]
 synth_design -top sloppy_system -part $part -mode out_of_context \
   -generic WIDTH=[dict get $s width] -generic HEIGHT=[dict get $s height] \
   -generic K=[dict get $s layers] -generic PIPES=[dict get $s pipes] -generic TEXTURE=[dict get $s texture] \
-  -generic RECIPES=[dict get $s recipes]
+  -generic RECIPES=[dict get $s recipes] \
+  -generic COOKS_LOG=[cooks_log $s]
 opt_design
 report_utilization -file [file join $out size.txt]
+catch {report_ram_utilization -file [file join $out memories.txt]}
 place_design
 phys_opt_design
 route_design

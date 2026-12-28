@@ -79,6 +79,9 @@ module shadow_lane #(parameter ROOM = 60) (
   sync_fifo #(.DW(31), .LOG(6), .ROOM(6)) lookups (
     .clk(clk), .reset(reset), .push(v3), .pop(l_pop), .din({known3, look3, miss3, spot3, texel3, depth3}),
     .head({l_known, l_look, l_miss, l_spot, l_texel, l_depth}), .empty(l_empty), .quiet(), .nearly_full(hold_l));
+`ifndef YOSYS                             // which doesn't know this for other chips
+  (* ram_style = "ultra" *)              // AMD chips' largest memory blocks: the small ones run out first
+`endif
   reg  [127:0] cache [0:1023];
   reg  [1:0]   beat;
   reg          filled;

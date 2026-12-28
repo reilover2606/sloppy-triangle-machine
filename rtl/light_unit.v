@@ -145,7 +145,14 @@ module light_unit #(parameter LINES_LOG = 8) (        // blocks in the cache: 25
     .clk(clk), .reset(reset), .push(a4), .pop(l_pop), .din({kind4, miss4, spot4, inner4}),
     .head({l_kind, l_miss, l_spot, l_inner}), .empty(l_empty), .quiet(), .nearly_full(hold_l));
   // a row of a block in each word. Any two rows next to each other can be read at once.
-  reg  [127:0] even [0:(2<<LINES_LOG)-1], odd [0:(2<<LINES_LOG)-1];
+`ifndef YOSYS                             // which doesn't know this for other chips
+  (* ram_style = "ultra" *)              // AMD chips' largest memory blocks: the small ones run out first
+`endif
+  reg  [127:0] even [0:(2<<LINES_LOG)-1];
+`ifndef YOSYS                             // which doesn't know this for other chips
+  (* ram_style = "ultra" *)              // AMD chips' largest memory blocks
+`endif
+  reg  [127:0] odd [0:(2<<LINES_LOG)-1];
   reg  [1:0]   beat;
   reg          filled;
   assign r_pop    = !l_empty && l_miss && !filled && !r_empty;

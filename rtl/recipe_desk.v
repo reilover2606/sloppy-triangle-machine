@@ -139,10 +139,16 @@ module recipe_desk #(
       assign          finished[g*TW +: TW] = done;
       assign          old[g] = closed[g];
       wire            answer = k_out && k_take && k_side == g[0];
-      reg             we, we_late;
+      reg             we, we_late, rest;     // rest: the picture's last ticket is the first of two
       reg  [TW-1:0]   at;
       reg  [36:0]     d;
+      reg  [35:0]     first;
+      // Two colors go into memory at a time, because that's how wide a large memory block is. They come in order, so the first just waits
+      wire            put = (we && at[0]) || rest;
+      wire [71:0]     pair = {d[35:0], first};
       always @(posedge clk) begin
+        if (we && !at[0]) first <= d[35:0];
+        rest <= !reset && ends[g] && !over && !done[TICKETS_LOG] && done[0];
         we <= answer && !over && !done[TICKETS_LOG]; we_late <= answer; at <= {half, done[TICKETS_LOG-1:0]}; d <= {k_answer[36:30], k_answer[9:0], k_answer[19:10], k_answer[29:20]};     // red on top, as in the pipes
         if (reset) begin given <= 0; total <= 0; done <= 0; half <= 1'b0; over <= 1'b0; closed[g] <= 1'b0; end
         else begin
@@ -167,15 +173,17 @@ module recipe_desk #(
 `ifndef YOSYS
         (* ram_style = "ultra" *)
 `endif
-        reg  [35:0]   colors [0:(2<<TICKETS_LOG)-1];
-        reg  [35:0]   q2;
+        reg  [71:0]   colors [0:(1<<TICKETS_LOG)-1];
+        reg  [71:0]   both2;
         reg  [TW-1:0] from;
+        reg           which2;
+        wire [35:0]   q2 = which2 ? both2[71:36] : both2[35:0];
         reg  [56:0]   one1, one2;
         reg  [55:0]   one3;
         always @(posedge clk) begin
-          if (we) colors[at] <= d[35:0];
+          if (put) colors[at[TW-1:1]] <= pair;
           from <= {page, one[TICKETS_LOG-1:0]}; one1 <= one;
-          q2 <= colors[from]; one2 <= one1;
+          both2 <= colors[from[TW-1:1]]; which2 <= from[0]; one2 <= one1;
           one3 <= !one2[56] ? one2[55:0] : h == K ? {q2[35:30], one2[49:30], q2[29:0]} : {one2[55:30], q2[29:0]};
         end
         if (h == K) begin : g_solid assign solid_out[g*56 +: 56] = one3; end

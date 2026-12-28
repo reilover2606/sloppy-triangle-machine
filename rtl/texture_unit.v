@@ -198,7 +198,14 @@ module texture_unit #(
     .clk(clk), .reset(reset), .push(v5), .pop(l_pop), .din({kind5, miss5, place5, inner5}),
     .head({l_kind, l_miss, l_place, l_inner}), .empty(l_empty), .quiet(l_quiet), .nearly_full(hold_l));
   // a row of a block in each word. Any two rows next to each other can be read at once.
-  reg  [127:0] even [0:(2<<LINES_LOG)-1], odd [0:(2<<LINES_LOG)-1];
+`ifndef YOSYS                             // which doesn't know this for other chips
+  (* ram_style = "ultra" *)              // AMD chips' largest memory blocks: the small ones run out first
+`endif
+  reg  [127:0] even [0:(2<<LINES_LOG)-1];
+`ifndef YOSYS                             // which doesn't know this for other chips
+  (* ram_style = "ultra" *)              // AMD chips' largest memory blocks
+`endif
+  reg  [127:0] odd [0:(2<<LINES_LOG)-1];
   reg  [1:0]   beat;
   reg          filled;
   assign r_pop        = !l_empty && l_miss && !filled && !r_empty;

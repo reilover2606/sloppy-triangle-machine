@@ -16,6 +16,12 @@ proc settings {defaults} {
   return $defaults
 }
 
+proc cooks_log {s} {
+  set i [lsearch -exact {2 4 8} [dict get $s cooks]]
+  if {$i < 0} { error "There can be 8, 4 or 2 cooks" }
+  return [expr {$i + 1}]
+}
+
 proc need_part {part} {
   if {[llength [get_parts -quiet $part]] == 0} {
     error "This Vivado doesn't have the Kria's chip ($part). Run \"Add Design Tools or Devices\" from Vivado's\

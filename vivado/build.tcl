@@ -10,7 +10,7 @@
 #   machine, drawing    ---> memory, HP1        machine, screen ---> memory, HP3
 #   video               ---> the chip's DisplayPort, which also feeds the HDMI socket
 source [file join [file dirname [file normalize [info script]]] common.tcl]
-set s [settings {mhz 100 texture 1 width 1008 height 672 layers 2 pipes 2 recipes 0 jobs 4}]
+set s [settings {mhz 100 texture 1 width 1008 height 672 layers 2 pipes 2 recipes 0 cooks 8 jobs 4}]
 need_part $part
 set out [file join $root build vivado]
 file mkdir $out
@@ -65,7 +65,7 @@ if {[get_property CONFIG.PSU__DISPLAYPORT__PERIPHERAL__ENABLE $ps] != 1} {
 set machine [create_bd_cell -type module -reference sloppy_system machine]
 set_property -dict [list CONFIG.WIDTH [dict get $s width] CONFIG.HEIGHT [dict get $s height] \
   CONFIG.K [dict get $s layers] CONFIG.PIPES [dict get $s pipes] CONFIG.TEXTURE [dict get $s texture] \
-  CONFIG.RECIPES [dict get $s recipes]] $machine
+  CONFIG.RECIPES [dict get $s recipes] CONFIG.COOKS_LOG [cooks_log $s]] $machine
 create_bd_cell -type module -reference kv260_glue glue
 
 # One clock generator each: together, they couldn't both hit their speed exactly.
