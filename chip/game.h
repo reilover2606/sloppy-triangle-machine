@@ -27,13 +27,17 @@ struct Game {
   uint8_t* at(uint32_t a) { return &memory[a]; }
   void flush(uint32_t a, uint32_t n) const { if (a + size_t(n) > memory.size()) die(std::string(name) + "'s side writes past the end of memory"); }
 
-  // exact; mask-C, with colors up to C of 255 off; guess-E-C, and up to E pixels of a square wrong. With x4 or x8 at the end the squares are that large
+  // exact; mask-C, with colors up to C of 255 off; guess-E-C, and up to E pixels of a square wrong. With x4 or x8 at the end the squares are that large.
+  // Before that, one: see-through pixels are sorted in one by one, and all: hidden blocks get visits too
   // old-sloppy: the old machine's answer key, 4 pixels and 4x4 colors and light, as in the benchmark on the branch `shaders`
   static Dial dial(const std::string& s) {
     Dial d; if (s == "old-sloppy") return d;
     std::vector<std::string> part(1);
     for (char c : s) if (c == '-') part.emplace_back(); else part.back() += c;
     if (part.back() == "x4" || part.back() == "x8") { d.side = part.back()[1] - '0'; part.pop_back(); }
+    if (part.back() == "all") { d.look = false; part.pop_back(); }
+    if (!part.empty() && part.back() == "one") { d.four = false; part.pop_back(); }
+    if (part.empty()) die("there is no setting " + s);
     if (part[0] == "exact" && part.size() == 1) return d;
     if (part[0] == "mask" && part.size() == 2) { d.colors = atoi(part[1].c_str()); return d; }
     if (part[0] == "guess" && part.size() == 3) { d.mask = false; d.edges = atoi(part[1].c_str()); d.colors = atoi(part[2].c_str()); return d; }
@@ -102,15 +106,15 @@ struct Game {
       if (movie) snprintf(file, sizeof file, "movie_%05d.ppm", drawn); else snprintf(file, sizeof file, "%s_%03d_%s.ppm", name, drawn, tries[k].c_str());
       picture(file, p);
       Total& t = total[k]; Work& w = t.work; const Work& v = m.work;
-      w.triangles += v.triangles; w.old_visits += v.old_visits; w.squares += v.squares; w.shapes += v.shapes; w.colors += v.colors; w.clocks += v.clocks; w.glass += v.glass; w.hidden += v.hidden;
+      w.triangles += v.triangles; w.old_visits += v.old_visits; w.squares += v.squares; w.shapes += v.shapes; w.colors += v.colors; w.clocks += v.clocks; w.glass += v.glass; w.hidden += v.hidden; w.merges += v.merges; w.blocks += v.blocks; w.skipped += v.skipped;
       t.off += off; t.worst = std::max(t.worst, off);
     }
     if (++drawn < want) return;
     printf("%s, %d frames%s. Averages, in thousands:\n", name, drawn, check ? ", and exact is the same as the old machine, every pixel" : "");
-    printf("%-16s %9s %9s %9s %9s %9s %9s %9s %9s %8s %8s\n", "", "triangles", "old", "clocks", "squares", "hidden", "shapes", "colors", "glass", "saved", "off");
+    printf("%-16s %9s %9s %9s %9s %9s %9s %9s %9s %9s %9s %9s %8s %8s\n", "", "triangles", "old", "clocks", "squares", "hidden", "shapes", "colors", "glass", "merges", "blocks", "skipped", "saved", "off");
     for (size_t k = 0; k < tries.size(); k++) {
       const Work& w = total[k].work; auto per = [&](uint64_t v) { return double(v) / drawn / 1000; };
-      printf("%-16s %9.1f %9.0f %9.0f %9.0f %9.0f %9.0f %9.0f %9.0f %7.2fx %7.2f%%\n", tries[k].c_str(), per(w.triangles), per(w.old_visits), per(w.clocks), per(w.squares), per(w.hidden), per(w.shapes), per(w.colors), per(w.glass),
+      printf("%-16s %9.1f %9.0f %9.0f %9.0f %9.0f %9.0f %9.0f %9.0f %9.0f %9.1f %9.1f %7.2fx %7.2f%%\n", tries[k].c_str(), per(w.triangles), per(w.old_visits), per(w.clocks), per(w.squares), per(w.hidden), per(w.shapes), per(w.colors), per(w.glass), per(w.merges), per(w.blocks), per(w.skipped),
              double(w.old_visits) / double(w.clocks), total[k].off / drawn);
     }
     fflush(stdout); _exit(0);

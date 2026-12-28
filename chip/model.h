@@ -22,6 +22,8 @@ struct Dial {
   bool mask = true;
   int side = 2;              // of a square: 2, or 4 or 8 to see what that would do
   int edges = 0;             // guess: a square may have so many pixels wrong before it's corrected
+  bool four = true;          // see-through pixels of a square are sorted in all at once. false: one by one
+  bool look = true;          // blocks of 8x8 that are hidden altogether get no visits. false: they do
   int colors = 0;            // colors may be so far off, of 255. 0: always corrected, 256: never. Of things marked SLOPPY_FINE, such as writing, only texels that are the same are shared
 };
 struct Work {
@@ -30,9 +32,12 @@ struct Work {
   uint64_t squares = 0;      // first visits
   uint64_t shapes = 0;       // corrections for edges, and where things cross
   uint64_t colors = 0;       // and for colors
-  uint64_t clocks = 0;       // of all pixel lines together: a clock a visit, but see-through layers are sorted in one pixel at a time, and memory takes 2x2
+  uint64_t clocks = 0;       // of all pixel lines together: a clock a visit, or more where memory (2x2 at a time) or see-through layers hold it up
   uint64_t hidden = 0;       // first visits that found everything hidden already
-  uint64_t glass = 0;        // see-through pixels, in the clocks that they took on top of visits
+  uint64_t glass = 0;        // the clocks that see-through layers took on top of visits
+  uint64_t merges = 0;       // see-through pixels that had a layer too many, so two became one. It takes multipliers, and a line has them for one a clock
+  uint64_t blocks = 0;       // of 8x8 pixels, that triangles touch: the tester's work, beside the visits
+  uint64_t skipped = 0;      // of those, hidden altogether
 };
 
 class Model {
@@ -40,14 +45,20 @@ class Model {
   struct Solid { int z = 0; uint8_t c[3] = {0, 0, 0}; };
   struct Layer { int z, hides; uint8_t c[3]; bool shadow; };              // c: what it adds, times its part already
   Work work;
-  Model(int w, int h, const uint8_t* m) : W(w), H(h), memory(m), solid(size_t(w * h)), layers(size_t(w * h)) {}
+  Model(int w, int h, const uint8_t* m) : W(w), H(h), memory(m), solid(size_t(w * h)), layers(size_t(w * h)), far(size_t((w + 7) / 8 * ((h + 7) / 8))), stale(far.size()) {}
 
   void draw(const Tri& tri, const Dial& dial) {
     Triangle t(tri, *this);
     work.triangles++;
     if (t.area <= 0) return;
     const int S = dial.side;
-    for (int by = t.y0 / S * S; by <= t.y1; by += S) for (int bx = t.x0 / S * S; bx <= t.x1; bx += S) square(t, bx, by, dial);
+    for (int Y = t.y0 / 8 * 8; Y <= t.y1; Y += 8) for (int X = t.x0 / 8 * 8; X <= t.x1; X += 8) {
+      int covered = 0;
+      for (int y = std::max(Y, t.y0); y <= std::min(Y + 7, t.y1); y++) for (int x = std::max(X, t.x0); x <= std::min(X + 7, t.x1); x++) covered += t.covers(x, y);
+      work.old_visits += uint64_t(covered); work.blocks += covered > 0;
+      if (dial.look && t.nearest(X, Y) <= farthest(X, Y)) { work.skipped += covered > 0; continue; }
+      for (int by = Y; by < Y + 8; by += S) for (int bx = X; bx < X + 8; bx += S) square(t, bx, by, dial);
+    }
   }
 
   std::vector<Pixel> finish() const {
@@ -89,6 +100,16 @@ class Model {
     bool covers(int x, int y) const {
       for (int k = 0; k < 3; k++) { const int64_t e = edge(k, (k + 1) % 3, x * 16 + 8, y * 16 + 8); if (e < 0 || (!e && !owns[k])) return false; }
       return true;
+    }
+    // of a block of 8x8, no pixel of the triangle is nearer than this. Depths are rounded, by up to 2
+    int nearest(int X, int Y) const {
+      int64_t best = 0;
+      for (int k = 0; k < 4; k++) {
+        const int px = (X + k % 2 * 7) * 16 + 8, py = (Y + k / 2 * 7) * 16 + 8;
+        const __int128 sum = __int128(edge(1, 2, px, py)) * t.z[0] + __int128(edge(2, 0, px, py)) * t.z[1] + __int128(edge(0, 1, px, py)) * t.z[2];
+        if (sum > 0) best = std::max(best, int64_t(sum / area) + 3);
+      }
+      return int(std::min<int64_t>(best, *std::max_element(t.z, t.z + 3)));
     }
     struct At { int x = 0, y = 0, z = 0; int64_t wa = 0, wb = 0, wc = 0; int u = 0, v = 0; uint64_t zs = 0; };
     // also for a pixel just outside, which gets what's nearest
@@ -205,9 +226,8 @@ class Model {
       covered += o.covered;
     }
     if (!covered) return;
-    work.old_visits += uint64_t(covered);
     const bool fine = t.t.fine;
-    uint64_t visits = 0, sorted = 0;
+    uint64_t visits = 0; merged = placed = 0;
     if (!dial.mask) {                                                    // one speaks for all, if the others would mostly say the same
       int all = 0, right = 0;                                            // right: that should be drawn
       for (int i = 0; i < S * S; i++) if (one[i].there) {
@@ -226,18 +246,18 @@ class Model {
             const One& o = one[i];
             const bool again = i != speaks && (dial.colors == 0 || t.differs(p, c, o.p) > dial.colors);
             if (again) { visits++; work.colors++; }                    // drawn even if it's outside: the triangle next to it counts on that, or there would be a hole
-            put(t, o.p, again ? t.shade(o.p) : c); sorted++;
+            put(t, o.p, again ? t.shade(o.p) : c);
           }
         }
-        spend(t, visits, sorted); return;
+        spend(t, visits, dial); return;
       }
       // the corrector does each by itself
       for (int i = 0; i < S * S; i++) if (one[i].covered) {
         const At q = t.at(bx + i % S, by + i / S);
         visits++; if (visits == 1) work.squares++; else work.shapes++;
-        if (q.z > solid[at(q)].z) { put(t, q, t.shade(q)); sorted++; }
+        if (q.z > solid[at(q)].z) { put(t, q, t.shade(q)); }
       }
-      spend(t, visits, sorted); return;
+      spend(t, visits, dial); return;
     }
     visits = 1; work.squares++;
     for (int i = 0; i < S * S; i++) if (one[i].covered) {
@@ -251,15 +271,24 @@ class Model {
       for (int i = first; i < S * S; i++) if (one[i].passes) {
         const bool again = i != first && (dial.colors == 0 || t.differs(p, c, one[i].p) > (fine ? 0 : dial.colors));
         if (again) { visits++; work.colors++; }
-        put(t, one[i].p, again ? t.shade(one[i].p) : c); sorted++;
+        put(t, one[i].p, again ? t.shade(one[i].p) : c);
       }
     }
-    spend(t, visits, sorted);
+    spend(t, visits, dial);
   }
-  void spend(const Triangle& t, uint64_t visits, uint64_t sorted) {
-    uint64_t clocks = visits;
-    if (t.t.opacity) { clocks = std::max(visits, sorted); work.glass += clocks - visits; } else clocks = std::max(visits, (sorted + 3) / 4);
-    work.clocks += clocks;
+  void spend(const Triangle& t, uint64_t visits, const Dial& dial) {
+    uint64_t clocks = std::max(visits, (placed + 3) / 4);
+    if (t.t.opacity) clocks = std::max(clocks, dial.four ? merged : placed);
+    work.glass += t.t.opacity ? clocks - visits : 0; work.merges += merged; work.clocks += clocks;
+  }
+  // the farthest solid thing in a block of 8x8. Solid things only ever get nearer, so a circuit may be late with this and still never hides too much
+  int farthest(int X, int Y) {
+    const size_t b = size_t(Y / 8 * ((W + 7) / 8) + X / 8);
+    if (stale[b]) {
+      stale[b] = false; far[b] = 65535;
+      for (int y = Y; y < std::min(Y + 8, H); y++) for (int x = X; x < std::min(X + 8, W); x++) far[b] = std::min(far[b], solid[size_t(y * W + x)].z);
+    }
+    return far[b];
   }
   size_t at(const Triangle::At& p) const { return size_t(p.y * W + p.x); }
 
@@ -267,17 +296,19 @@ class Model {
     const Tri& t = tr.t;
     if (c.none) return;
     Solid& s = solid[at(p)];
-    if (!t.opacity) { s.z = p.z; memcpy(s.c, c.c, 3); return; }
+    if (!t.opacity) { s.z = p.z; memcpy(s.c, c.c, 3); placed++; stale[size_t(p.y / 8 * ((W + 7) / 8) + p.x / 8)] = true; return; }
     const int part = t.opacity + (t.opacity >> 7);                       // 255 is all of it
     Layer it{p.z, t.opacity, {0, 0, 0}, t.shadow};
     if (tr.recipe && t.own_part) it.hides = c.hides * part >> 8; else if (t.adds) it.hides = 0;
     for (int i = 0; i < 3; i++) it.c[i] = uint8_t((c.c[i] * part + 128) >> 8);
-    if (!it.hides && !it.c[0] && !it.c[1] && !it.c[2]) return;
+    if (!it.hides && !it.c[0] && !it.c[1] && !it.c[2]) return;           // nothing to add: the empty corners of a puff
+    placed++;
     auto& l = layers[at(p)];
     l.erase(std::remove_if(l.begin(), l.end(), [&](const Layer& q) { return q.z <= s.z; }), l.end());
     if (it.shadow) for (Layer& q : l) if (q.shadow) { q.hides = std::max(q.hides, it.hides); return; }
     l.insert(std::find_if(l.begin(), l.end(), [&](const Layer& q) { return q.z < it.z; }), it);
     if (l.size() < 3) return;
+    merged++;
     const size_t j = l[1].z - l[2].z <= l[0].z - l[1].z ? 1 : 0;         // the two closest become one
     Layer &near = l[j], &far = l[j + 1];
     for (int i = 0; i < 3; i++) near.c[i] = uint8_t(std::min(255, near.c[i] + ((far.c[i] * (256 - near.hides) + 128) >> 8)));
@@ -288,4 +319,6 @@ class Model {
   int W, H; const uint8_t* memory;
   std::vector<Solid> solid;
   std::vector<std::vector<Layer>> layers;
+  std::vector<int> far; std::vector<bool> stale;
+  uint64_t placed = 0, merged = 0;                                       // pixels of the square at hand
 };

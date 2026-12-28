@@ -2,9 +2,16 @@
 CXXFLAGS := -std=c++17 -O2 -Wall -Wextra
 MODEL := chip/model.h chip/game.h chip/sloppy.h $(wildcard old/*.h)
 .PHONY: all
-all: doom quake quake3
+all: random doom quake quake3
 
-# Doom, drawn by the circuit. Doom's code and Freedoom's levels aren't part of this
+# Random triangles, against the first machine's answer key
+build/random: chip/random.cpp $(MODEL)
+	mkdir -p build && $(CXX) $(CXXFLAGS) -o $@ chip/random.cpp
+.PHONY: random
+random: build/random
+	seq 1 8 | xargs -P4 -n1 build/random
+
+# Doom, drawn by the model. Doom's code and Freedoom's levels aren't part of this
 # repository (see games/doom/card.c), so this gets them first. To use copies you already
 # have, name them with DOOM_CODE= and WAD=.
 DOOM_COMMIT := e257a09527062bfb986b6e5e0780839b6cbd5b71
@@ -118,5 +125,5 @@ quake3: build/quake3-bench | $(QUAKE3_DATA)
 # All three with the old and the new sloppiness: numbers, then videos
 .PHONY: compare
 compare: build/doom-bench build/quake-bench build/quake3-bench | $(WAD) $(QUAKE_DATA) $(QUAKE3_DATA)
-	python3 chip/compare.py numbers build/pictures-corrector exact mask-8 mask-24 mask-64 guess-1-24 old-sloppy
+	python3 chip/compare.py numbers build/pictures-corrector exact mask-24-one-all mask-24 mask-64 mask-24-x4 guess-0-24 guess-4-24 old-sloppy
 	python3 chip/compare.py film build/pictures-corrector old-sloppy mask-24

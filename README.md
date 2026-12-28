@@ -10,6 +10,7 @@ only saves work inside a visit. That made pictures blockier, but Doom hardly fas
 
 ## Try it
 
+    make random        # random triangles, checked against the first machine's exact answers
     make doom          # or quake, or quake3: three pictures, checked against the first machine's exact ones
     make compare       # all three games: numbers, then videos side by side. Takes about twenty minutes
 
@@ -28,35 +29,51 @@ first machine's exact picture, bit by bit.
 
 ## What came out
 
-Visits in thousands for one frame at 1008x672: averages over ten moments of ten seconds. "Off" is the average difference from the exact picture. In see-through things,
-each pixel is counted as a visit when it's sorted in, because that's one at a time here.
+Visits in thousands for one frame at 1008x672: averages over ten moments of ten seconds. "Off" is the average difference from the exact picture. Where see-through
+layers hold a visit up, the clocks that takes are counted as visits too.
 
 | | Doom | off | Quake | off | Quake III | off |
 |---|---|---|---|---|---|---|
 | First machine, exact | 1,149 | 0 | 1,495 | 0 | 3,861 | 0 |
 | First machine, sloppy (4x4 colors) | 1,149 | 3.9% | 1,495 | 5.9% | 3,861 | 1.7% |
-| New, exact | 932 | 0 | 1,219 | 0 | 2,454 | 0 |
-| guess, all edges corrected (`guess-0-24`) | 447 | 0.6% | 773 | 0.8% | 1,662 | 0.5% |
-| guess, no edges corrected (`guess-4-24`) | 413 | 1.0% | 739 | 1.1% | 1,548 | 0.7% |
-| **mask (`mask-24`)** | **349** | **0.6%** | **477** | **0.8%** | **1,617** | **0.7%** |
-| mask, colors hardly corrected (`mask-64`) | 335 | 0.9% | 431 | 1.5% | 1,602 | 0.8% |
-| mask with squares of 4x4 (`mask-24-x4`) | 313 | 1.5% | 435 | 1.7% | 1,230 | 1.4% |
+| New, exact | 866 | 0 | 1,123 | 0 | 1,963 | 0 |
+| guess, all edges corrected (`guess-0-24`) | 386 | 0.6% | 685 | 0.8% | 816 | 0.5% |
+| **mask (`mask-24`)** | **283** | **0.6%** | **380** | **0.8%** | **649** | **0.7%** |
+| mask, colors hardly corrected (`mask-64`) | 269 | 0.9% | 334 | 1.5% | 632 | 0.8% |
+| mask with squares of 4x4 (`mask-24-x4`) | 269 | 1.5% | 353 | 1.7% | 566 | 1.4% |
 
-- About three times fewer visits in Doom and Quake and 2.4 times in Quake III, with pictures that are closer to exact than the first machine's sloppy ones.
-- Exact gets faster too: a square that's hidden altogether takes one visit. In Quake III that's half of them.
-- In guess, edges take most of the corrections, and not correcting them frays them. Mask needs none.
-- Quake III's rest is mostly smoke, glass and glow: a third of its visits are see-through pixels being sorted in one by one.
-- Larger squares gain little more in Doom and Quake.
+- Four times fewer visits in Doom and Quake and six times in Quake III, with pictures that are closer to exact than the first machine's sloppy ones.
+- In guess, edges take most of the corrections, and not correcting them (`guess-4-24`) frays them. Mask needs none.
+- Larger squares gain little more.
+
+## Smoke
+
+See-through pixels were sorted into their places one by one at first, which was a third of Quake III's visits. Neither of the two things that changed that is sloppy: the
+picture is the same, bit by bit.
+
+| Quake III, `mask-24` | visits |
+|---|---|
+| One by one (`mask-24-one-all`) | 1,447 |
+| All four at once (`mask-24-all`) | 1,140 |
+| Hidden blocks get no visits (`mask-24-one`) | 956 |
+| Both (`mask-24`) | 649 |
+
+- **Four at once.** Finding a pixel's place among the layers takes comparing. Only when it has a layer too many must two become one, which takes multipliers, and that
+  happens to 8% of them. So all four are placed in one clock, and only those 8% wait in line for the multipliers.
+- **Hidden blocks.** More than half of the smoke's squares were behind something solid. The machine now remembers for each block of 8x8 pixels how far away its farthest
+  solid thing is. If nothing of a triangle is nearer than that, the block is done without a visit. This helps solid triangles just as much, and so Doom and Quake.
+
+Pixels that add nothing, a third of all smoke's, aren't sorted in either. The first line has that already; before that it was 1,617.
 
 ## What this doesn't say
 
 - These are visits, not milliseconds. Reading triangles, waiting for memory and showing the picture take time too, and aren't in the model.
-- Four pixels compared at once need a wider pixel memory, and the first machine already filled its chip nearly to the top. Whether this fits isn't known.
+- Four pixels at once need a wider memory for solid things and for layers, four places that sort instead of one, and a depth kept for each block. And the first machine already filled its chip nearly to the top. Whether this fits isn't known.
 - It has what the three games use. Soft edges, ink, paper, shadow maps and the other looks of the first machine aren't in it.
 
 ## What's where
 
-- `chip/model.h`: the machine. `chip/game.h`: options, checks and counting for all three games. `chip/compare.py`: the comparison
+- `chip/model.h`: the machine. `chip/game.h`: options, checks and counting for all three games. `chip/compare.py`: the comparison. `chip/random.cpp`: random triangles
 - `chip/sloppy.h`, `chip/recipe_text.h`: what a game or an engine writes for it. Triangles, textures and recipes (small programs for pixels) are the same as on `shaders`
 - `games/`: what makes triangles of each game, and a small OpenGL for Quake III
 - `old/`: the first machine's answer key, to check against, and the formats
