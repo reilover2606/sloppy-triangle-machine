@@ -128,13 +128,13 @@ build/doom/r_main.o: DOOM_FLAGS += -DR_RenderPlayerView=R_NotThisOne
 build/doom/%.o: $(DOOM_CODE)/%.c
 	$(CC) $(DOOM_FLAGS) -w -c $< -o $@
 DOOM_AT := build/doom$(if $(filter 1,$(RECIPES)),-recipes)
-$(DOOM_AT)/bench: $(RTL) $(SYSTEM) sim/doom.cpp sim/restyle.h engine/recipe.h engine/recipes.h build/doom/doom.a
+$(DOOM_AT)/bench: $(RTL) $(SYSTEM) sim/doom.cpp sim/game.h sim/restyle.h engine/recipe.h engine/recipes.h build/doom/doom.a
 	mkdir -p $(DOOM_AT)-circuit $(DOOM_AT)
 	# -W: link again when only doom.a is new, which Verilator doesn't look at
 	$(subst /sim/system.cpp,/sim/doom.cpp $(CURDIR)/build/doom/doom.a -MAKEFLAGS "-W $(CURDIR)/sim/doom.cpp" $(WITH_RECIPES),$(call BUILD_SYSTEM,1008,672,1,65536,$(REAL_SCREEN),$(DOOM_AT)-circuit))
 	cp $(DOOM_AT)-circuit/bench $@
 .PHONY: doom
-DOOM_RUN ?= frames 3 skip 200 every 400
+DOOM_RUN ?= screen frames 3 skip 200 every 400
 doom: $(DOOM_AT)/bench | $(WAD)
 	mkdir -p build/pictures-doom
 	$< $(WAD) build/pictures-doom $(DOOM_RUN) -- -playdemo demo1
@@ -166,7 +166,7 @@ build/quake/r_main.o: QUAKE_FLAGS += -DR_RenderView=R_NotThisOne
 build/quake/%.o: $(QUAKE_CODE)/%.c
 	$(CC) $(QUAKE_FLAGS) -w -c $< -o $@
 QUAKE_AT := build/quake$(if $(filter 1,$(RECIPES)),-recipes)
-$(QUAKE_AT)/bench: $(RTL) $(SYSTEM) sim/quake.cpp sim/restyle.h engine/recipe.h engine/recipes.h build/quake/quake.a
+$(QUAKE_AT)/bench: $(RTL) $(SYSTEM) sim/quake.cpp sim/game.h sim/restyle.h engine/recipe.h engine/recipes.h build/quake/quake.a
 	mkdir -p $(QUAKE_AT)-circuit $(QUAKE_AT)
 	$(subst /sim/system.cpp,/sim/quake.cpp $(CURDIR)/build/quake/quake.a -MAKEFLAGS "-W $(CURDIR)/sim/quake.cpp" $(WITH_RECIPES),$(call BUILD_SYSTEM,1008,672,1,65536,$(REAL_SCREEN),$(QUAKE_AT)-circuit))
 	cp $(QUAKE_AT)-circuit/bench $@
@@ -210,7 +210,7 @@ build/quake3/sys_unix.o: QUAKE3_FLAGS += -DSys_Milliseconds=Sys_NotThisOne -DSys
 build/quake3/%.o: %.c
 	$(CC) $(QUAKE3_FLAGS) -w -c $< -o $@
 QUAKE3_AT := build/quake3$(if $(filter 1,$(RECIPES)),-recipes)
-$(QUAKE3_AT)-bench/bench: $(RTL) $(SYSTEM) sim/quake3.cpp engine/recipe.h build/quake3/quake3.a
+$(QUAKE3_AT)-bench/bench: $(RTL) $(SYSTEM) sim/quake3.cpp sim/game.h sim/restyle.h engine/recipe.h engine/recipes.h build/quake3/quake3.a
 	mkdir -p $(QUAKE3_AT)-circuit $(QUAKE3_AT)-bench
 	$(subst /sim/system.cpp,/sim/quake3.cpp $(CURDIR)/build/quake3/quake3.a -MAKEFLAGS "-W $(CURDIR)/sim/quake3.cpp" $(WITH_RECIPES),$(call BUILD_SYSTEM,1008,672,1,65536,$(REAL_SCREEN),$(QUAKE3_AT)-circuit))
 	cp $(QUAKE3_AT)-circuit/bench $@
@@ -220,6 +220,14 @@ QUAKE3_RUN ?= frames 3 skip 300 every 300
 quake3: $(QUAKE3_AT)-bench/bench | $(QUAKE3_DATA)
 	mkdir -p build/pictures-quake3
 	$< $(QUAKE3_DATA) $(QUAKE3_GAME) build/pictures-quake3 $(QUAKE3_RUN) -- +demo demo088-test1
+# All three, exact and sloppy: how fast, how different, and side by side as videos. Needs Python with Pillow, and ffmpeg; takes about half an hour
+.PHONY: benchmark
+benchmark:
+	$(MAKE) RECIPES=1 build/doom-recipes/bench build/quake-recipes/bench build/quake3-recipes-bench/bench $(WAD) $(QUAKE_DATA) $(QUAKE3_DATA)
+	mkdir -p build/pictures-benchmark
+	python3 sim/benchmark.py time build/pictures-benchmark $(JOBS)
+	python3 sim/benchmark.py film build/pictures-benchmark $(JOBS)
+	python3 sim/benchmark.py table build/pictures-benchmark
 # Any GLB file: make view shows it at once, drawn by the answer key; make glb has the circuit draw it.
 #   make view MODEL=thing.glb LOOK=chalk RUN="frames 60 spin 3"
 MODEL ?= build/models/Fox.glb

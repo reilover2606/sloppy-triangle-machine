@@ -2,7 +2,7 @@
 // pictures. Doom, Quake and Quake III are timed in exactly the same way.
 //
 // Counting from when the game starts, 30 frames a second, and after the first `skip`, the circuit draws one frame in `every`, `frames` in all, each checked against
-// the answer key and saved. quick: the answer key draws them alone, which is much faster, and right just as well. movie N: it also saves every Nth frame in between.
+// the answer key and saved. screen: and once, that a monitor would show it. quick: the answer key draws them alone, which is much faster, and right just as well. movie N: it also saves every Nth frame in between.
 //   how sloppy   budget N, in 1/16 pixel, and what that's for: colors, light, soft edges; sharp: but not with the colors of monsters and things
 //                sloppy: colors with 4 pixels. share: 2x2 pixels have one color, the same as colors budget 16
 //   looks        smooth, flatten N, bands N, far N N N, ink, from N, thick N, pen RRGGBB, paper N, fade N, sheet RRGGBB, wobble N: see sloppy.h; pen is the ink's color, sheet the paper's
@@ -35,7 +35,7 @@ struct Game {
       auto number = [&] { return i + 1 < argc ? std::max(0, atoi(argv[++i])) : 0; };
       auto color = [&] { return i + 1 < argc ? int(strtol(argv[++i], nullptr, 16) & 0xffffff) : 0; };
       if (a == "frames") want = std::max(1, number()); else if (a == "skip") skip = number(); else if (a == "every") every = std::max(1, number());
-      else if (a == "mhz") mhz = std::max(50, number()); else if (a == "movie") movie = number(); else if (a == "quick") quick = true; else if (a == "compare") compare = true;
+      else if (a == "mhz") mhz = std::max(50, number()); else if (a == "movie") movie = number(); else if (a == "quick") quick = true; else if (a == "compare") compare = true; else if (a == "screen") screen_too = true;
       else if (a == "style") { if (i + 1 < argc) style_name = argv[++i]; if (!Restyle::exists(style_name)) die("there is no style " + style_name); }
       else if (a == "lit") lit = number(); else if (a == "brighter") brighter = number();
       else if (a == "budget") config.budget = std::min(127, number()); else if (a == "soft") config.soft = true;

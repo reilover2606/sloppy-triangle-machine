@@ -72,6 +72,8 @@ make texture-scale  # bigger scenes with textures, takes about 25 minutes
 make system         # everything together, run by software/sloppy.h
 make screen         # the rocks on a 1280x720 screen, with pictures of the screen
 make doom           # Doom, drawn by the circuit; gets the game and its levels first
+make quake3 RECIPES=1   # Quake III, the same way
+make benchmark       # all three games, exact and sloppy, with videos side by side
 make view           # a GLB file of yours, at once; make glb has the circuit draw it
 make lint
 make timing  # clock speed on a Lattice ECP5; needs Yosys and nextpnr, and is slow
@@ -419,6 +421,52 @@ Three moments of the same walk, one pixel per clock, every pixel checked:
 
 **Here sloppiness does save time**: smooth textures cost 29% when exact, and next to nothing when blocks share.
 An exact pixel often needs four new texels, one per clock. A block needs them once.
+
+## Quake III
+
+`make quake3 RECIPES=1` runs the real engine ([ioquake3](https://github.com/ioquake/ioq3)) with the free game [OpenArena](http://openarena.ws), and
+plays a recorded match. Neither is part of this repository. `quake3/host.c` is under the engine's license, the GPL.
+
+Doom and Quake each got a drawing program of their own. Quake III's renderer runs as it is: it asks for OpenGL, and [`gl/card.c`](gl/card.c) is a small one for this
+machine, as cards had in 1997. That file doesn't know about Quake III's code, so other old OpenGL programs could start from it. It has only the calls Quake III makes.
+
+- **It collects before it draws.** OpenGL draws a wall several times over: the picture, then the light, then a glow. The machine wants each pixel once. So the driver
+  waits until the same triangles stop coming, and works out what they come to: one solid triangle with a light map, and see-through layers in front.
+- **Smoke, blood and writing** are layers with a recipe of four steps. Lamps, flames and clouds only add light, and need none.
+- **It can be checked.** With `compare`, the driver also draws everything exactly as OpenGL says, slowly. The machine's pictures are 1.3% to 2.3% from that,
+  and 1.9% to 2.9% at the sloppiest.
+- **Not the same:** a wall's third texture, usually a fine grain, only counts with its average color. Things can't be multiplied by a color through glass, only made darker.
+  There are no mirrors, sound, keyboard or network.
+
+```bash
+make quake3 RECIPES=1 QUAKE3_RUN='frames 4 skip 200 every 100 quick compare'      # answer key only
+make quake3 RECIPES=1 QUAKE3_RUN='frames 1 skip 365 sloppy light'                 # the circuit; options are in sim/game.h
+```
+
+## Three games, exact and sloppy
+
+`make benchmark` plays ten seconds of each game at three settings, and puts videos side by side in `build/pictures-benchmark`: Doom's own recording, a scripted walk to a
+temple in Quake, and a fight on a bridge in Quake III. The circuit draws ten moments of each at 150 MHz, 1008x672, with two pixels per clock and recipes, and every pixel is checked. For the videos, the answer key draws all 300 frames.
+Times are the machine's alone, without the game's own work on a processor.
+
+| | | Average | Worst | A second | Colors looked up | Lights | Texture blocks read | Away from exact |
+|---|---|---|---|---|---|---|---|---|
+| Doom | Exact | 4.5 ms | 6.2 ms | 220 | 856,000 | 0 | 9,432 | 0.0% |
+| Doom | Gentle: 1 pixel, 2x2 colors | 4.3 ms | 6.1 ms | 230 | 317,000 | 0 | 2,664 | 2.6% |
+| Doom | Sloppy: 4 pixels, 4x4 colors | 4.3 ms | 6.1 ms | 234 | 179,000 | 0 | 1,262 | 3.7% |
+| Quake | Exact | 6.2 ms | 7.5 ms | 161 | 1,117,000 | 535,000 | 19,936 | 0.0% |
+| Quake | Gentle: 1 pixel, 2x2 colors | 5.8 ms | 7.0 ms | 172 | 596,000 | 141,000 | 7,676 | 3.8% |
+| Quake | Sloppy: 4 pixels, 4x4 colors | 5.7 ms | 6.9 ms | 175 | 460,000 | 39,000 | 5,208 | 5.5% |
+| Quake III | Exact | 21.1 ms | 28.3 ms | 47 | 1,939,000 | 846,000 | 87,037 | 0.0% |
+| Quake III | Gentle: 1 pixel, 2x2 colors | 20.0 ms | 27.3 ms | 50 | 640,000 | 242,000 | 46,476 | 1.2% |
+| Quake III | Sloppy: 4 pixels, 4x4 colors | 19.8 ms | 27.1 ms | 51 | 293,000 | 77,000 | 37,204 | 1.6% |
+
+- **Sloppiness saves 5% to 8% of the time here, not more.** Each look at a color is one the circuit has room for anyway: it visits every pixel at the same pace, whether it needs a new color or not.
+- **What it does save is memory traffic:** by 7.5 times in Doom, 3.8 in Quake and 2.3 in Quake III. That only becomes time where memory is what everything waits for: a slower
+  one, or more of these machines sharing one.
+- **In Quake III, smoke is what takes the time.** In the slowest moment, 28 ms, see-through recipes take 15 ms: without them it's 13. These pixels each run their recipe, at every setting. Sharing those between neighbours is
+  where sloppiness would pay.
+- **How it looks depends on the textures.** Doom's things are small pictures of few pixels, and turn into blocks (`sharp` keeps such things fine in Quake). Quake III, with soft textures and dark light, hardly changes. Status bars and writing are always exact.
 
 ## Your own models
 

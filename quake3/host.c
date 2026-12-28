@@ -111,7 +111,7 @@ void quake3_start(const char *directory, const char *game, int width, int height
   screen_width = width; screen_height = height;
   Sys_SetBinaryPath(directory); Sys_SetDefaultInstallPath(directory);
   /* No network, no mirrors (there's one depth for the whole picture), flat pictures instead of heads on the status bar, and nothing written into the game's files */
-  Com_sprintf(line, sizeof line, "+set fs_basepath \"%s\" +set fs_homepath /tmp/quake3-home +set com_standalone 1 +set com_basegame %s +set com_gamename OpenArena +set net_enabled 0 +set com_introplayed 1 +set com_maxfps 0 "
+  Com_sprintf(line, sizeof line, "+set fs_basepath \"%s\" +set com_standalone 1 +set com_basegame %s +set com_gamename OpenArena +set net_enabled 0 +set com_introplayed 1 +set com_maxfps 0 "
               "+set com_hunkMegs 256 +set r_noportals 1 +set r_flares 0 +set r_overBrightBits 1 +set r_fullscreen 1 +set cg_draw3dIcons 0 +set cg_drawFPS 0 +set cl_autoRecordDemo 0 +set vm_cgame 1 +set vm_game 1 +set vm_ui 1 %s", directory, game, commands);
   Com_Init(line);
   NET_Init();

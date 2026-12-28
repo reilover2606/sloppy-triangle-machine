@@ -26,7 +26,7 @@ int main(int argc, char** argv) {
   if (argc < 4) { printf("usage: quake3 DIRECTORY GAME OUTDIR [frames N] [skip N] [every N] ... [-- the game's own]: see sim/game.h\n"); return 2; }
   game.out = argv[3];
   int i = game.options(argc, argv, 4);
-  std::string commands;
+  std::string commands = "+set fs_homepath " + game.out + "/home ";      // where it writes its settings: not the same place for two at once
   for (i++; i < argc; i++) commands += std::string(argv[i]) + " ";
   game.power();
   if (!game.quick && !sloppy_has_recipes(dev)) die("Quake III needs a machine with recipes: make with RECIPES=1");

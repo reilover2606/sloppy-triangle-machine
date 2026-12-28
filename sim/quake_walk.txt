@@ -1,0 +1,1 @@
+skill 1 @1 map lq_e0m6 @10 god @14 +forward @45 +attack @75 -forward @76 +moveleft @110 -moveleft @111 +forward @205 -forward @206 +right @222 -right @223 +forward @262 -forward @263 +left @290 -left @291 +back
