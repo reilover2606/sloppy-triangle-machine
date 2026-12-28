@@ -2,6 +2,7 @@
 #pragma once
 #include <string>
 #include "recipe.h"
+#include "../software/pattern.h"
 
 namespace sloppy {
 
@@ -306,21 +307,7 @@ inline std::string style_recipe(const std::string& name, Lighting light, bool gl
   return "";
 }
 
-// The pattern for styles, 256x256, which can be repeated. As a texture's texel: 0xffrrggbb
-inline uint32_t pattern_texel(int x, int y) {
-  auto random = [](int x, int y, int seed) { uint32_t v = uint32_t(x * 1619 + y * 31337 + seed * 6971); v = (v ^ v >> 13) * 0x5bd1e995u; v = (v ^ v >> 15) * 0x27d4eb2fu; return float((v ^ v >> 14) & 0xffff) / 65535; };
-  auto noise = [&](int cell, int seed) {                       // smooth between points this many texels apart
-    const int n = 256 / cell, i = x / cell, j = y / cell;
-    auto ease = [](float t) { return t * t * (3 - 2 * t); };
-    const float s = ease((float(x % cell) + .5f) / float(cell)), t = ease((float(y % cell) + .5f) / float(cell));
-    auto at = [&](int a, int b) { return random(a % n, b % n, seed); };
-    return (at(i, j) * (1 - s) + at(i + 1, j) * s) * (1 - t) + (at(i, j + 1) * (1 - s) + at(i + 1, j + 1) * s) * t;
-  };
-  const float blotch = .5f + 1.5f * (.5f * noise(64, 1) + .28f * noise(32, 2) + .14f * noise(16, 3) + .08f * noise(8, 4) - .5f), grain = .5f + 1.2f * (.6f * noise(4, 5) + .4f * noise(2, 6) - .5f);
-  int order = 0;
-  for (int b = 0; b < 3; b++) order = order * 4 + ((x >> b & 1) ^ (y >> b & 1)) * 2 + (y >> b & 1);
-  auto byte = [](float v) { return uint32_t(std::min(255.f, std::max(0.f, v * 255 + .5f))); };
-  return 0xff000000u | byte(blotch) << 16 | byte(grain) << 8 | byte((float(order) + .5f) / 64);
-}
+// The pattern for styles. As a texture's texel: 0xffrrggbb
+inline uint32_t pattern_texel(int x, int y) { return sloppy_pattern(x, y); }
 
 }  // namespace sloppy

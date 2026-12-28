@@ -1,7 +1,8 @@
 /* The rocks on a KV260 board, without an operating system. It draws the scene
- * exactly and with each way of being sloppy, prints the real times next to the
+ * exactly, with each way of being sloppy, and in a few styles if the chip was
+ * built with recipes. It prints the real times next to the
  * simulated ones, and checks every pixel against the simulation. Then it keeps
- * drawing, switching between exact and sloppy every few seconds. */
+ * drawing, and goes on to the next every few seconds. */
 #include <stdio.h>
 #include "../demo.h"
 #include "display.h"
@@ -52,7 +53,8 @@ int main(void) {
 
   missed = SLOPPY_READ(MACHINE, SLOPPY_MISSED);
   printf("\r\n%-22s %9s %9s %9s %14s  %s\r\n", "setting", "triangles", "ms", "a second", "simulated ms", "picture");
-  for (k = 0; k < DEMO_SETTINGS; k++) {
+  if (scene.settings == DEMO_PLAIN) printf("(This chip was built without recipes, so it has no styles.)\r\n");
+  for (k = 0; k < scene.settings; k++) {
     uint64_t ns = 0, clocks = 0; int same = 1;
     for (i = 0; i < FRAMES; i++) {
       if ((wrong = demo_draw(&scene, k, &r))) return stop(wrong);
@@ -61,14 +63,14 @@ int main(void) {
     printf("%-22s %9u %9.1f %9.1f %14.1f  %s\r\n", demo_settings[k].name, (unsigned)r.triangles, ns / 1e6 / FRAMES, 1e9 * FRAMES / ns,
            demo_settings[k].ms, !scene.compare ? "not compared" : same ? "right" : "WRONG");
     right &= same;
-    if (k == DEMO_SETTINGS - 1) printf("The machine runs at %.1f MHz. The simulated times are for 150.\r\n", clocks * 1e3 / ns);
+    if (k == scene.settings - 1) printf("The machine runs at %.1f MHz. The simulated times are for 150, and eight cooks.\r\n", clocks * 1e3 / ns);
   }
   if (scene.compare) printf(right ? "Every pixel is the same as in the simulation.\r\n" : "Some pixels differ from the simulation.\r\n");
   printf("Screen frames that memory was too slow for: %u\r\n", (unsigned)(SLOPPY_READ(MACHINE, SLOPPY_MISSED) - missed));
 
-  printf("\r\nNow switching between exact and sloppy. The sky should be orange-yellow and the rocks purple.\r\n"
+  printf("\r\nNow switching between exact, sloppy and the styles. The sky should be orange-yellow and the rocks purple when it says exact.\r\n"
          "Keys: c for the next color order, d to set up the monitor again.\r\n");
-  for (k = 0;; k = k ? 0 : DEMO_SETTINGS - 1) {
+  for (k = 0;; k = k == 0 ? DEMO_PLAIN - 1 : k + 1 < scene.settings ? k + 1 : 0) {
     printf("%s\r\n", demo_settings[k].name);
     for (switched = demo_ns(); demo_ns() - switched < 4000000000u;) {
       if ((wrong = demo_draw(&scene, k, &r))) return stop(wrong);

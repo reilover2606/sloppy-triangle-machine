@@ -8,6 +8,7 @@
  * it build without a math library. */
 #pragma GCC optimize("O2,fp-contract=off,no-math-errno")
 #include "demo.h"
+#include "pattern.h"
 #ifdef __cplusplus
 #include <cmath>
 using std::sqrt;
@@ -236,5 +237,15 @@ void rocks_textures(uint8_t *to, void *scratch) {
       }
       start += w * w * 4;
     }
+  }
+}
+
+/* Only its full size: styles never ask for smaller ones here. */
+void rocks_pattern(uint8_t *to) {
+  uint32_t x, y;
+  memset(to, 0, sloppy_texture_bytes(2));
+  for (y = 0; y < 256; y++) for (x = 0; x < 256; x++) {
+    const uint32_t texel = sloppy_pattern((int)x, (int)y);
+    memcpy(to + sloppy_texel(2, 0, x, y), &texel, 4);
   }
 }

@@ -3,7 +3,8 @@
 // screen runs on a clock of its own, and every pixel sent to it is checked.
 //   system random [frames] [seed]     random triangles, clocks, memory speeds and delays
 //   system scene FILE OUTDIR [mhz]    the rocks at real speeds; saves what the screen shows
-//   system demo OUTDIR [mhz]          software/demo.c, the program for a board, at real speeds
+//   system demo OUTDIR [mhz] [print|check|look] [setting]   software/demo.c, the program for a board, at real speeds.
+//                                     print: only show the checksums. look: only what the answer key draws. setting: just that one, from 0
 #include <functional>
 #include <map>
 #include "Vsloppy_system.h"
@@ -18,6 +19,7 @@ static void reg_write(uint32_t r, uint32_t v);
 #define SLOPPY_WRITE(m, r, v) ((void)(m), reg_write(r, v))
 #include "../software/sloppy.h"
 #include "settings.h"
+#include "demo_style.h"
 #include "../software/demo.c"
 #include "../software/rocks.c"
 static const sloppy_t dev = nullptr;
@@ -370,11 +372,16 @@ void* demo_memory(uint32_t a) { return ram->at(a); }
 void demo_flush(uint32_t a, uint32_t n) { if (a + size_t(n) > ram->bytes.size()) die("the demo flushes past the end of memory"); }
 void demo_refresh(uint32_t a, uint32_t n) { demo_flush(a, n); }
 uint64_t demo_ns() { return now_ps / 1000; }
-static int run_demo(const std::string& dir, int mhz, bool print) {
+static int run_demo(const std::string& dir, int mhz, bool print, bool look, int only) {
   const uint32_t BASE = 0x100000, ROOM = 116 << 20;
   clk_half = 500000 / mhz;
   power_on(ROOM, {"", (mhz * 250 + 999) / 1000, (mhz * 50 + 999) / 1000, 1}, nullptr);
   static demo o; demo_result r;
+  for (const demo_recipe& it : demo_recipes) {
+    sloppy::Recipe now; sloppy::write_recipe(demo_style(it.name), now);
+    const auto b = now.bytes();
+    if (b.size() != it.bytes || memcmp(b.data(), it.words, it.bytes)) die("software/demo_recipes.h is out of date: make demo-recipes");
+  }
   if (const char* wrong = demo_prepare(&o, dev, BASE, ROOM)) die(wrong);
   sloppy_screen(dev, 1, DEMO_SKY);
   // the textures as the answer key keeps them, read back from memory
@@ -382,19 +389,27 @@ static int run_demo(const std::string& dir, int mhz, bool print) {
   for (int i = 0; i < 4; i++) for (int l = 0; l < 9; l++) { const int w = 1024 >> l;
     for (int y = 0; y < w; y++) for (int x = 0; x < w; x++) art.size[i][l][y * w + x] = texture_texel(ram->at(0), o.textures + (uint32_t(i) << 23), l, x, y); }
   printf("%-22s %9s %9s %9s  %s\n", "setting", "triangles", "ms", "a second", "checksum");
-  for (int k = 0; k < DEMO_SETTINGS; k++) {
+  int drawn = 0;
+  for (int k = 0; k < o.settings; k++) {
+    if (only >= 0 && k != only) continue;
     const uint32_t picture = o.pictures[o.back], missed = reg_read(SLOPPY_MISSED);
-    if (const char* wrong = demo_draw(&o, k, &r)) die(wrong);
-    if (reg_read(SLOPPY_MISSED) != missed && k) die("screen frames were missed");
+    if (look) demo_style_on(&o, k);
+    else if (const char* wrong = demo_draw(&o, k, &r)) die(wrong);
+    if (!look && reg_read(SLOPPY_MISSED) != missed && drawn++) die("screen frames were missed");
     Config c; c.budget = demo_settings[k].budget; c.lod = demo_settings[k].switches & SLOPPY_FEWER_TRIANGLES;
     c.coarse = demo_settings[k].switches & SLOPPY_COARSER_COLORS; c.textures = 4;
-    Golden g(WIDTH, HEIGHT, LAYERS, &art);
+    Golden g(WIDTH, HEIGHT, LAYERS, &art); g.memory = ram->at(0);
     for (int i = 0; i < o.rocks; i++) {
       Object ob; ob.err = {o.rock[i].errors[0], o.rock[i].errors[1], o.rock[i].errors[2]}; ob.scale = o.rock[i].scale; ob.dist = int(o.rock[i].distance);
       const int level = right_level(c, ob);
       for (uint32_t n = 0; n < o.rock[i].count[level]; n++) {
-        g.draw(get(o.rock[i].address[level] + n * REC), c);
+        g.draw(get(o.rock[i].address[level] + (k >= DEMO_PLAIN ? o.styled - o.lists : 0) + n * REC), c);
       }
+    }
+    if (look) {
+      std::ofstream f(dir + "/look_" + std::to_string(k) + ".ppm", std::ios::binary); f << "P6\n" << WIDTH << " " << HEIGHT << "\n255\n";
+      for (const Pixel& p : g.finish()) { f.put(char(p.r)); f.put(char(p.g)); f.put(char(p.b)); }
+      continue;
     }
     check(picture, g, demo_settings[k].name);
     printf("%-22s %9u %9.1f %9.0f  0x%08x\n", demo_settings[k].name, r.triangles, r.ns / 1e6, 1e9 / r.ns, r.checksum);
@@ -406,6 +421,8 @@ static int run_demo(const std::string& dir, int mhz, bool print) {
     std::ofstream f(dir + "/demo_" + std::to_string(k) + ".ppm", std::ios::binary); f << "P6\n" << H_SHOW << " " << V_SHOW << "\n255\n";
     for (uint32_t v : screen.last) { f.put(char(v >> 16)); f.put(char(v >> 8)); f.put(char(v)); }
   }
+  if (only >= o.settings) die("this machine can't do that setting");
+  if (look) return 0;
   printf("PASSED: every pixel of the board's program is right\n");
   return 0;
 }
@@ -414,7 +431,7 @@ int main(int argc, char** argv) {
   Verilated::commandArgs(argc, argv); Verilated::randReset(2);
   const std::string mode = argc > 1 ? argv[1] : "random";
   if (mode == "scene" && argc >= 4) return run_scene(argv[2], argv[3], argc > 4 ? std::max(50, atoi(argv[4])) : 100);
-  if (mode == "demo" && argc >= 3) return run_demo(argv[2], argc > 3 ? std::max(50, atoi(argv[3])) : 150, argc > 4);
+  if (mode == "demo" && argc >= 3) return run_demo(argv[2], argc > 3 ? std::max(50, atoi(argv[3])) : 150, argc > 4 && !strcmp(argv[4], "print"), argc > 4 && !strcmp(argv[4], "look"), argc > 5 ? atoi(argv[5]) : -1);
   if (mode == "random") return run_random(argc > 2 ? atoi(argv[2]) : 100, argc > 3 ? strtoul(argv[3], nullptr, 10) : 1);
-  printf("usage: system random [frames] [seed] | system scene FILE OUTDIR [mhz] | system demo OUTDIR [mhz]\n"); return 2;
+  printf("usage: system random [frames] [seed] | system scene FILE OUTDIR [mhz] | system demo OUTDIR [mhz] [print|check|look] [setting]\n"); return 2;
 }

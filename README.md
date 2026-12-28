@@ -141,7 +141,9 @@ vivado -mode batch -source vivado/build.tcl -tclargs mhz 100
 ```
 
 This needs the KV260 board files, from *Tools > Vivado Store > Boards*. It makes
-`build/vivado/sloppy.bit` for the chip and `sloppy.xsa` for software tools. The registers are at
+`build/vivado/sloppy.bit` for the chip and `sloppy.xsa` for software tools. How fast and how full it got is in
+`build/vivado/build.txt`, also when it didn't fit. With recipes the chip is nearly full: that's
+`-tclargs mhz 150 recipes 1`, and add `cooks 4` if it's too much. The registers are at
 `0x80000000`, and pictures, triangles and textures must be in the first 2 GB of memory. Video leaves
 through the chip's own DisplayPort circuit.
 
@@ -159,20 +161,29 @@ HDMI or DisplayPort socket, and open a serial terminal at 115200 baud on the boa
 xsdb software/kv260/run.tcl
 ```
 
-The program draws the rocks four ways, 20 frames each, and prints the real times next to the simulated
+The program draws the rocks four ways, and in four styles if the chip has recipes, 20 frames each. It prints the real times next to the simulated
 ones. It compares a checksum of every picture with the simulation, so it can tell whether the chip draws
-exactly the right pixels. After that it switches between exact and sloppy every 4 seconds. If the colors
-on the monitor are wrong, press `c` until the sky is orange-yellow and the rocks are purple. Nothing is
+exactly the right pixels. After that it switches between exact, sloppy and the styles every 4 seconds. If the colors
+on the monitor are wrong, press `c` until the sky is orange-yellow, and the rocks are purple when it says `exact`. Nothing is
 stored on the board.
 
-`make demo` runs the drawing part in simulation, at 150 MHz:
+`make demo` runs the drawing part in simulation, at 150 MHz, and `make demo RECIPES=1` with the styles too.
+`make demo-parts` does each picture by itself, four at a time:
 
 | Setting | Triangles | One frame | Frames a second |
 | --- | --- | --- | --- |
-| Exact | 65,280 | 30.1 ms | 33 |
-| Fewer triangles, 4 px | 38,400 | 25.9 ms | 39 |
-| Coarser colors, 4 px | 65,280 | 15.6 ms | 64 |
-| Both, 4 px | 38,400 | 11.1 ms | 90 |
+| Exact | 65,280 | 22.4 ms | 45 |
+| Fewer triangles, 4 px | 38,400 | 21.8 ms | 46 |
+| Coarser colors, 4 px | 65,280 | 5.9 ms | 170 |
+| Both, 4 px | 38,400 | 5.4 ms | 186 |
+| Style: dither | 65,280 | 9.7 ms | 103 |
+| Style: hatch | 65,280 | 8.7 ms | 116 |
+| Style: halftone | 65,280 | 9.1 ms | 110 |
+| Style: watercolor | 65,280 | 11.5 ms | 87 |
+
+The program is in C, so its recipes are in [`software/demo_recipes.h`](software/demo_recipes.h) the way the machine reads them.
+`make demo-recipes` makes that file again after a change in `engine/recipes.h`, and `make demo RECIPES=1` says if the file or a
+checksum is out of date.
 
 Step 3 works in Vitis 2025.2. **Step 4 has not been tried, because it needs a board.** The display setup
 has only been run against a pretend monitor.
@@ -1043,7 +1054,7 @@ Whole frames, 1008x672 at 150 MHz with a budget of 4 pixels, and every pixel is 
   the kitchen has nothing to do. With `sloppier` it's completely empty for about half of the time on the bottle, helmet and corset, so a faster kitchen wouldn't help those much.
 - **It fits on a Kria, and runs at up to 168.5 MHz** with eight cooks, says Vivado's `timing.tcl` with `-tclargs recipes 1` when it aims for 150. So the times above are within reach. It uses 82% of the
   logic, 94% of the small memory blocks, 81% of the large ones and 25% of the multipliers, and 99% of the chip's logic groups have something in them. So there's little room for more, and the design for the
-  whole board, with everything around the machine, still has to be built. The slowest path is a single wire across the chip, from where pixels enter the kitchen to a cook. Right behind it is the
+  whole board, with everything around the machine, hasn't been built with recipes yet: see [step 2](#vivado-and-the-kv260). The slowest path is a single wire across the chip, from where pixels enter the kitchen to a cook. Right behind it is the
   decision which cook gets the next block.
 - With four cooks (`cooks 4`) the machine is smaller. Frames take 1.3 to 1.5 times as long with `everything`, but only 1.2 times with `sloppier`.
 

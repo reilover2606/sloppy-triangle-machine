@@ -75,19 +75,29 @@ build/system-0/bench: $(RTL) $(SYSTEM)
 	mkdir -p $(dir $@) && $(call BUILD_SYSTEM,200,136,0,4096,$(SMALL_SCREEN),$(dir $@))
 build/system-1/bench: $(RTL) $(SYSTEM)
 	mkdir -p $(dir $@) && $(call BUILD_SYSTEM,200,136,1,4096,$(SMALL_SCREEN),$(dir $@))
-build/screen/bench: $(RTL) $(SYSTEM)
-	mkdir -p $(dir $@) && $(call BUILD_SYSTEM,1008,672,1,65536,$(REAL_SCREEN),$(dir $@))
+SCREEN := build/screen$(if $(filter 1,$(RECIPES)),-recipes-$(COOKS_LOG))
+$(SCREEN)/bench: $(RTL) $(SYSTEM) sim/demo_style.h engine/recipe.h engine/recipes.h
+	mkdir -p $(dir $@) && $(call BUILD_SYSTEM,1008,672,1,65536,$(REAL_SCREEN),$(dir $@)) $(WITH_RECIPES)
 SYSTEM_FRAMES ?= 100
-.PHONY: system system-0 system-1 screen demo
+.PHONY: system system-0 system-1 screen demo demo-parts demo-recipes
 system: system-0 system-1
 system-0 system-1: system-%: build/system-%/bench
 	$< random $(SYSTEM_FRAMES) $(SEED)
 MHZ := 100
-screen: build/screen/bench
+screen: $(SCREEN)/bench
 	mkdir -p build/pictures-screen && node sim/scene.js build/screen.bin --uv --size=2.8
 	$< scene build/screen.bin build/pictures-screen $(MHZ)
-demo: build/screen/bench
-	mkdir -p build/pictures-demo && $< demo build/pictures-demo
+demo: $(SCREEN)/bench
+	mkdir -p build/pictures-demo && $< demo build/pictures-demo $(DEMO_RUN)
+# the same in parts, four at a time
+demo-parts: $(SCREEN)/bench
+	mkdir -p build/pictures-demo
+	seq 0 $(if $(filter 1,$(RECIPES)),7,3) | xargs -P4 -I% sh -c '$< demo build/pictures-demo 150 $(or $(DEMO_RUN),check) % > build/pictures-demo/part%.txt 2>&1 || { cat build/pictures-demo/part%.txt; exit 1; }'
+	cat build/pictures-demo/part*.txt | grep -v "^setting"
+# the recipes in the board's program, which is in C and can't make them itself
+demo-recipes:
+	mkdir -p build && $(CXX) -std=c++17 -O2 -ffp-contract=off sim/demo_recipes.cpp -o build/demo_recipes
+	build/demo_recipes > build/demo_recipes.h && mv build/demo_recipes.h software/demo_recipes.h
 # Doom, drawn by the circuit. Doom's code and Freedoom's levels aren't part of this
 # repository (see doom/card.c), so this gets them first. To use copies you already
 # have, name them with DOOM_CODE= and WAD=.
@@ -171,7 +181,7 @@ MODEL ?= build/models/Fox.glb
 LOOK  ?= outlines
 RUN   ?=
 MODELS := https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models
-ENGINE := $(addprefix engine/,scene.h scene.cpp looks.h grade.h recipe.h recipes.h squeeze.h glb.h glb.cpp viewer.h) software/sloppy.h
+ENGINE := $(addprefix engine/,scene.h scene.cpp looks.h grade.h recipe.h recipes.h squeeze.h glb.h glb.cpp viewer.h) software/sloppy.h software/pattern.h
 ENGINE_FLAGS := -O2 -std=c++17 -Wall -Wextra
 build/models/%.glb:
 	mkdir -p build/models && curl -fsSL -o $@ $(MODELS)/$*/glTF-Binary/$*.glb
@@ -193,7 +203,7 @@ $(GLB)/bench: $(RTL) $(SYSTEM) sim/glb.cpp sim/recipe.h sim/as_recipes.h $(ENGIN
 	mkdir -p $(GLB)-circuit $(GLB)
 	$(subst /sim/system.cpp,/sim/glb.cpp $(CURDIR)/build/glb/scene.o $(CURDIR)/build/glb/glb.o -MAKEFLAGS "-W $(CURDIR)/sim/glb.cpp" $(WITH_RECIPES),$(call BUILD_SYSTEM,1008,672,1,65536,$(REAL_SCREEN),$(GLB)-circuit))
 	cp $(GLB)-circuit/bench $@
-build/glb/test-recipes: sim/recipe.cpp sim/recipe.h sim/random_recipe.h sim/as_recipes.h sim/golden.h sim/settings.h engine/recipe.h engine/recipes.h software/sloppy.h
+build/glb/test-recipes: sim/recipe.cpp software/pattern.h sim/recipe.h sim/random_recipe.h sim/as_recipes.h sim/golden.h sim/settings.h engine/recipe.h engine/recipes.h software/sloppy.h
 	mkdir -p build/glb && $(CXX) $(ENGINE_FLAGS) $< -o $@
 # the circuit for recipes by itself, with 1 << COOKS_LOG cooks
 

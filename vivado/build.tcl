@@ -3,8 +3,10 @@
 #
 #   vivado -mode batch -source vivado/build.tcl
 #   vivado -mode batch -source vivado/build.tcl -tclargs mhz 100 texture 1 jobs 4
+#   vivado -mode batch -source vivado/build.tcl -tclargs mhz 150 recipes 1
 #
-# Run timing.tcl first, and choose an mhz below what it finds.
+# Run timing.tcl first, and choose an mhz below what it finds. The settings are the same.
+# How it went, also when it didn't fit, is in build/vivado/build.txt.
 #
 #   processor, HPM0_LPD ---> registers, at 0x80000000
 #   machine, drawing    ---> memory, HP1        machine, screen ---> memory, HP3
@@ -14,6 +16,7 @@ set s [settings {mhz 100 texture 1 width 1008 height 672 layers 2 pipes 2 recipe
 need_part $part
 set out [file join $root build vivado]
 file mkdir $out
+file delete [file join $out build.txt]
 
 set board [lindex [get_board_parts -quiet "*:kv260_som:*" -latest_file_version] 0]
 if {$board eq ""} {
@@ -124,12 +127,40 @@ add_files -norecurse [make_wrapper -files [get_files board.bd] -top]
 set_property top board_wrapper [current_fileset]
 update_compile_order -fileset sources_1
 set jobs [expr {max(1, int([dict get $s jobs]))}]
+# one more try at the slowest paths once everything has its place
+set_property STEPS.PHYS_OPT_DESIGN.IS_ENABLED true [get_runs impl_1]
+set_property STEPS.POST_ROUTE_PHYS_OPT_DESIGN.IS_ENABLED true [get_runs impl_1]
+
+# Everything there is to know about the open design, in one file
+proc describe {lines} {
+  global out
+  set f [open [file join $out build.txt] w]
+  puts $f [join $lines \n]
+  catch {puts $f "\n[report_utilization -return_string]"}
+  catch {puts $f [report_utilization -hierarchical -hierarchical_depth 5 -return_string]}
+  catch {puts $f [report_timing -delay_type max -max_paths 10 -nworst 1 -unique_pins -return_string]}
+  close $f
+}
+set title "Vivado [version -short], $part, the whole board, settings: $s"
 foreach {run step} {synth_1 {} impl_1 {-to_step write_bitstream}} {
   launch_runs $run {*}$step -jobs $jobs
   wait_on_run $run
   if {[get_property PROGRESS [get_runs $run]] ne "100%"} {
-    error "$run stopped: [get_property STATUS [get_runs $run]]. The reason is in\
-           [file join [get_property DIRECTORY [get_runs $run]] runme.log]"
+    set stopped [get_property STATUS [get_runs $run]]
+    set log [file join [get_property DIRECTORY [get_runs $run]] runme.log]
+    set lines [list $title "$run stopped: $stopped"]
+    catch {
+      set f [open $log]
+      foreach line [split [read $f] \n] { if {[string match "ERROR:*" $line]} { lappend lines $line } }
+      close $f
+    }
+    # how full the chip would have been, and with what
+    if {$run eq "impl_1"} {
+      catch {open_run synth_1}
+      if {[dict get $s recipes] && [dict get $s cooks] > 4} { puts "If it didn't fit: cooks 4 makes it smaller." }
+    }
+    describe $lines
+    error "[join [lrange $lines 1 end] \n]\nMore is in [file join $out build.txt] and in $log"
   }
 }
 open_run impl_1
@@ -138,11 +169,18 @@ report_utilization -file [file join $out build_size.txt]
 file copy -force [file join [get_property DIRECTORY [get_runs impl_1]] board_wrapper.bit] [file join $out sloppy.bit]
 write_hw_platform -fixed -include_bit -force -file [file join $out sloppy.xsa]
 set slack [expr {min([get_property STATS.WNS [get_runs impl_1]], [get_property STATS.WHS [get_runs impl_1]])}]
-puts "\n=================================================="
+set machine [fastest [get_clocks -of_objects [get_pins board_i/machine/aclk]]]
+set screen  [fastest [get_clocks -of_objects [get_pins board_i/machine/pclk]]]
+set lines [list $title \
+  [format "Machine: up to %.1f MHz (runs at %s)" $machine [dict get $s mhz]] \
+  [format "Screen:  up to %.1f MHz (needs 74.25)" $screen]]
 if {$slack < 0} {
-  puts "Built, but it is too slow by $slack ns, so it may draw wrong pixels or hang. Build again with a smaller mhz."
+  lappend lines [format "Built, but it is too slow by %.3f ns, so it may draw wrong pixels or hang. Build again with a smaller mhz." [expr {-$slack}]]
+  if {$machine < [dict get $s mhz]} { lappend lines "mhz [expr {int($machine) / 5 * 5}] should work." }
 } else {
-  puts "Built, and every signal arrives in time at [dict get $s mhz] MHz."
+  lappend lines "Built, and every signal arrives in time at [dict get $s mhz] MHz."
 }
-puts "[file join $out sloppy.bit]\n[file join $out sloppy.xsa]"
+describe $lines
+puts "\n==================================================\n[join $lines \n]"
+puts "[file join $out sloppy.bit]\n[file join $out sloppy.xsa]\nDetails: [file join $out build.txt]"
 puts "=================================================="
