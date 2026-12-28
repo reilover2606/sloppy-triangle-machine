@@ -952,29 +952,34 @@ bumps for a model, from the corners' colors for Doom, or from light maps for Qua
 - `halftone` prints dots in rows, larger where it's darker.
 - `watercolor` has a few washes on white paper, with more paint along their edges and in the paper's dents.
 - `dither` has only two colors, and patterns of dots between them.
+- `etched` is the same, but the pattern is calculated instead of looked up, and its dots lie on slanted lines.
 - `hatch` is `hatched`, but goes by all the light there is.
 - `worn` is paint that has come off, with rust around bare metal that reflects. It needs to know which way a surface faces, so it's only for models.
 - `plain` is just the light, to compare with.
 
 ```bash
 make view MODEL=build/models/ToyCar.glb LOOK=outlines RUN="recipe worn zoom 3 color 1"
-make quake RECIPES=1 QUAKE_RUN="frames 2 every 170 smooth ink budget 0 style dither"
-make doom RECIPES=1 DOOM_RUN="frames 2 skip 210 every 450 style watercolor"
+make quake RECIPES=1 QUAKE_RUN="frames 2 every 170 smooth ink share style dither"
+make doom RECIPES=1 DOOM_RUN="frames 2 skip 210 every 450 share style watercolor"
 ```
 
 **The games' own code hasn't changed.** They still list triangles for the machine without recipes, and [`sim/restyle.h`](sim/restyle.h) turns that list into one with recipes before it's drawn. Status bars and messages stay as they are.
 `lit` and `brighter` are percentages for the light and the textures. In style `plain`, Quake looks as it does without recipes: 1.6 of 255 off on average, and 0.07% of the pixels by more than 8.
 
-Milliseconds for a frame, 1008x672 at 150 MHz with eight cooks. Every pixel gets its own color and is the same as the answer key's:
+**Neighbours can share the light.** What changes slowly from pixel to pixel is in a style's `every block` part: the light, watercolor's washes, and what `worn`'s bare metal reflects. 2x2 pixels do that once
+between them, and the surface itself stays as sharp as ever. That's `share` for the games, and a budget of 1 or more for a model. Doom's light needs no lookup, so there only watercolor shares anything:
+the others would get slower. In Quake that changes colors by 0.3 of 255 on average, and in watercolor by 1.3, where the edges of the washes get a bit jagged.
 
-| | without | `plain` | `hatch` | `halftone` | `dither` | `watercolor` | `worn` |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| Quake | 5.2 | 10.4 | 12.8 | 13.9 | 15.7 | 21.3 | |
-| Doom, the slower of two | 5.0 | 8.6 | 11.4 | 12.2 | 12.0 | 17.9 | |
-| Lantern | | | 4.2 | 4.3 | 4.5 | 4.9 | 5.6 |
-| Toy car, close up | | | 21.8 | 22.4 | 25.0 | 31.9 | 42.9 |
+Milliseconds for a frame, 1008x672 at 150 MHz with eight cooks, every pixel by itself and then with sharing. All pixels are the same as the answer key's:
 
-So both games stay above 45 pictures a second in all of them. `dither` and `watercolor` are held up by the texture reader: they look up three and four places for each pixel in Quake, and it does one a clock.
+| | without | `plain` | `etched` | `hatch` | `halftone` | `dither` | `watercolor` | `worn` |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Quake | 5.2 | 10.4, 7.9 | 10.7, 9.6 | 12.8, 11.6 | 13.9, 12.6 | 15.7, 12.8 | 21.5, 14.6 | |
+| Doom, the slower of two | 5.0 | 8.6 | 9.9 | 11.4 | 12.2 | 12.0 | 17.8, 15.3 | |
+| Lantern | | | 4.2, 4.0 | 4.2, 4.1 | 4.3, 4.2 | 4.4, 4.2 | 4.8, 4.4 | 5.5, 5.1 |
+| Toy car, close up | | | not measured, 18.8 | 21.8, 20.5 | 22.4, 21.2 | 25.0, 22.1 | 31.7, 26.0 | 41.8, 36.8 |
+
+So with sharing, both games stay above 65 pictures a second in all of them.
 
 ### The kitchen
 
