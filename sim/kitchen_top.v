@@ -4,7 +4,7 @@ module kitchen_top #(parameter COOKS_LOG = 3, parameter LINES_LOG = 8, parameter
   input load_valid, output load_ready, input [2:0] load_kind, input [8:0] load_at, input [127:0] load, input color_we, input [5:0] color_at, input [86:0] color,
   input in_valid, output in_ready, input in_side, input in_new, input [3:0] in_block, input [5:0] in_triangle, input [3:0] in_material, input [16:0] in_a, in_b, in_pa, in_pb, input [31:0] in_uv,
   input [3:0] in_smaller, in_level, in_block_level, input in_glows, in_wide, input [9:0] in_x, in_y, input [15:0] in_z,
-  output out_valid, input out_ready, output out_side, output [5:0] out_triangle, output [36:0] out, output [3:0] ev_steps, output ev_look, ev_miss, output [2:0] ev_wait,
+  output out_valid, input out_ready, output out_side, output [5:0] out_triangle, output [38:0] out, output [3:0] ev_steps, output ev_look, ev_miss, output [2:0] ev_wait,
   output m_ask, input m_ask_ready, output [31:0] m_addr, input m_rvalid, input [127:0] m_rdata
 );
   wire         ask, ask_ready, rvalid;

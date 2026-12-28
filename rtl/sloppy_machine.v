@@ -80,7 +80,7 @@ module sloppy_machine #(
   output reg [31:0]  n_triangles, n_tiles, n_ztests, n_colors,
                      n_solid, n_layers, n_merged, n_misses, n_clocks
 );
-  localparam EW = 36, DW = 21, E = 56 + RECIPES;     // E: bits of a solid and of a layer, see pixel_pipe
+  localparam EW = 36, DW = 21, ES = 56 + RECIPES, E = 57 + RECIPES;     // bits of a solid and of a layer, see pixel_pipe
   // with two pipes, each has a memory for its half of the tiles
   localparam STRIDE = PIPES == 2 ? (WIDTH + 15) / 16 * 8 : WIDTH;
   localparam BANK = STRIDE*HEIGHT, BAW = $clog2(BANK);
@@ -175,8 +175,8 @@ module sloppy_machine #(
   wire [PIPES*32-1:0] p_ask_addr;
   wire [PIPES*56-1:0] b_solid;
   wire [PIPES*K*56-1:0] b_layers;
-  wire [PIPES*E-1:0] b_solid_t;              // with tickets
-  wire [PIPES*K*E-1:0] b_layers_t;
+  wire [PIPES*ES-1:0] b_solid_t;              // with tickets
+  wire [PIPES*K*ES-1:0] b_layers_t;          // without {shadow}, which only matters until here
   wire         go_out;
   wire [9:0]   out_x, out_y;
   // the way out is scan_out's, or map_out's if this is a shadow map
@@ -207,9 +207,10 @@ module sloppy_machine #(
   wire [PIPES*6-1:0]   k_know;
   wire [PIPES*(TICKETS_LOG+1)-1:0] k_done;
   wire [PIPES*9-1:0]   k_late_at;
-  wire [PIPES*37-1:0]  k_late;
+  wire [PIPES*39-1:0]  k_late;
   wire [5:0]     shelf;
   wire           cooks = RECIPES != 0 && !map && light[4:0] == 5'd15;      // this triangle's color is a recipe's
+  wire           solid = tex[47:40] == 8'd0;           // not glass, which has something else in place of the sun's share
   wire           scan_start;
   generate
     if (TEXTURE != 0 && STORE_LOG != 0) begin : g_store
@@ -243,7 +244,7 @@ module sloppy_machine #(
       assign p_idle[g] = idle && mine_quiet;
 
       wire [BAW-1:0]  p_raddr, p_waddr;
-      wire [E-1:0]    p_solid_d;
+      wire [ES-1:0]   p_solid_d;
       wire [K*E-1:0]  p_layers_d;
       pixel_pipe #(.SL(SL), .EW(EW), .DW(DW), .AW(BAW), .STRIDE(STRIDE), .PIPES(PIPES), .K(K), .MEM(MEM), .TEXTURE(TEXTURE), .RECIPES(RECIPES), .TICKETS_LOG(TICKETS_LOG)) pipe (
         .clk(clk), .reset(reset), .soft_on(soft_on), .coarse_log(rate_log), .light_log(light_log), .style(style[53:0]), .wide(TEXTURE != 0 && tone[0]), .squares(TEXTURE != 0 && tone[1]), .shade_clocks(shade_clocks),
@@ -251,7 +252,7 @@ module sloppy_machine #(
         .u(tex_u), .v_tex(tex_v), .level(level), .lod(lod), .tex(tex), .light(RECIPES != 0 && light[4:0] == 5'd15 ? 92'd0 : light),
         .cooks(cooks), .shelf(shelf), .square({y_first[9:6], x_first[9:6]}), .look(k_look[g*12 +: 12]), .look_next(k_look_next[g]), .know(k_know[g*6 +: 6]),
         .cook_valid(k_valid[g]), .cook_ready(k_ready[g]), .cook_pixel(k_pixel[g*165 +: 165]), .cook_done(k_done[g*(TICKETS_LOG+1) +: TICKETS_LOG+1]), .cook_old(k_old[g]),
-        .late_at(k_late_at[g*9 +: 9]), .late(k_late[g*37 +: 37]), .turn(scan_start),
+        .late_at(k_late_at[g*9 +: 9]), .late(k_late[g*39 +: 39]), .turn(scan_start),
         .tex_base(tex_base), .tex_count_log(tex_count_log),
         .tex_ask(p_ask[g]), .tex_ask_ready(p_ask_ready[g]), .tex_addr(p_ask_addr[g*32 +: 32]), .tex_rvalid(p_rvalid[g]), .tex_rdata(i_rdata),
         .tile_valid(mine_valid), .tile_ready(mine_ready), .tile_mask(mine_mask),
@@ -263,18 +264,22 @@ module sloppy_machine #(
 
       // The memory: a picture being drawn, and with two of them also one coming out.
       // Its inputs come from registers, which takes one of MEM's clocks.
-      wire [E-1:0]     m_solid [0:BUFFERS-1];       // {how much light is the sun's, surface number, depth, rgb}
+      wire [ES-1:0]    m_solid [0:BUFFERS-1];       // {how much light is the sun's, surface number, depth, rgb}
       wire [K*E-1:0] m_layers [0:BUFFERS-1];
-      wire [E-1:0]     d_solid = m_solid[BUFFERS == 2 && front];
+      wire [ES-1:0]    d_solid = m_solid[BUFFERS == 2 && front];
       wire [K*E-1:0] d_layers = m_layers[BUFFERS == 2 && front];
-      assign b_solid_t[g*E +: E] = m_solid[BUFFERS == 2 && !front];
-      assign b_layers_t[g*K*E +: K*E] = m_layers[BUFFERS == 2 && !front];
+      assign b_solid_t[g*ES +: ES] = m_solid[BUFFERS == 2 && !front];
+      wire [K*E-1:0]   out_layers = m_layers[BUFFERS == 2 && !front];
+      for (h = 0; h < K; h = h + 1) begin : g_out
+        assign b_layers_t[(g*K+h)*ES +: 56] = out_layers[h*E +: 56];
+        if (RECIPES != 0) begin : g_ticket assign b_layers_t[(g*K+h)*ES+ES-1] = out_layers[h*E+E-1]; end
+      end
       wire [31:0]     m_two [0:BUFFERS-1];         // for a map: the depths of two neighbours
       assign m_depths[g*32 +: 32] = m_two[BUFFERS == 2 && !front];
       for (h = 0; h < BUFFERS; h = h + 1) begin : g_picture
         reg             solid_we, layer_we;
         reg  [BAW-1:0]  waddr, raddr;
-        reg  [E-1:0]     solid_d;
+        reg  [ES-1:0]    solid_d;
         reg  [K*E-1:0] layers_d;
         wire            drawing = BUFFERS == 1 || front == h[0], out = BUFFERS == 1 || !drawing;
         wire            wipe = state == S_CLEAR || (s_we && out);
@@ -282,24 +287,24 @@ module sloppy_machine #(
           solid_we <= wipe || (p_swe[g] && drawing);
           layer_we <= wipe || (p_lwe[g] && drawing);
           waddr    <= state == S_CLEAR ? clear_addr : wipe ? s_waddr : p_waddr;
-          solid_d  <= wipe ? {E{1'b0}} : p_solid_d;
+          solid_d  <= wipe ? {ES{1'b0}} : p_solid_d;
           layers_d <= wipe ? {(K*E){1'b0}} : p_layers_d;
           raddr    <= out && (s_busy || BUFFERS == 2) ? s_raddr : p_raddr;
         end
         if (MAPS) begin : g_halves
           // even and odd columns apart, so that a map can read and clear two at once
           reg         both, odd1, odd2;
-          reg  [E-1:0] q;
-          wire [E-1:0] even_q, odd_q;
+          reg  [ES-1:0] q;
+          wire [ES-1:0] even_q, odd_q;
           always @(posedge clk) begin both <= m_we && out; odd1 <= raddr[0]; odd2 <= odd1; q <= odd2 ? odd_q : even_q; end
-          pixel_ram #(.DW(E), .AW(BAW-1), .DEPTH(BANK/2), .DELAY(MEM-2)) even_ram (
+          pixel_ram #(.DW(ES), .AW(BAW-1), .DEPTH(BANK/2), .DELAY(MEM-2)) even_ram (
             .clk(clk), .we(solid_we && (both || !waddr[0])), .waddr(waddr[BAW-1:1]), .wdata(solid_d), .raddr(raddr[BAW-1:1]), .rdata(even_q));
-          pixel_ram #(.DW(E), .AW(BAW-1), .DEPTH(BANK/2), .DELAY(MEM-2)) odd_ram (
+          pixel_ram #(.DW(ES), .AW(BAW-1), .DEPTH(BANK/2), .DELAY(MEM-2)) odd_ram (
             .clk(clk), .we(solid_we && (both || waddr[0])), .waddr(waddr[BAW-1:1]), .wdata(solid_d), .raddr(raddr[BAW-1:1]), .rdata(odd_q));
           assign m_solid[h] = q;
           assign m_two[h] = {odd_q[45:30], even_q[45:30]};
         end else begin : g_whole
-          pixel_ram #(.DW(E), .AW(BAW), .DEPTH(BANK), .DELAY(MEM-1)) solid_ram (
+          pixel_ram #(.DW(ES), .AW(BAW), .DEPTH(BANK), .DELAY(MEM-1)) solid_ram (
             .clk(clk), .we(solid_we), .waddr(waddr), .wdata(solid_d), .raddr(raddr), .rdata(m_solid[h]));
           assign m_two[h] = 32'd0;
         end
@@ -323,7 +328,7 @@ module sloppy_machine #(
       wire [31:0]  k_tri_addr, k_tex_addr;
       recipe_desk #(.PIPES(PIPES), .K(K), .COOKS_LOG(COOKS_LOG), .TICKETS_LOG(TICKETS_LOG)) desk (
         .clk(clk), .reset(reset), .forget(sun_fresh), .tri_we(slot_we), .tri_cooks(cooks), .tri_slot(slot_filled), .tri_extras(light[31:6]),
-        .tri_colors({tex[63:59], rgb[55:48], rgb[63:56], rgb[71:64], tex[58:54], rgb[31:24], rgb[39:32], rgb[47:40], tex[53:49], rgb[7:0], rgb[15:8], rgb[23:16]}), .shelf(shelf), .room(room),
+        .tri_colors({tex[63:59] & {5{solid}}, rgb[55:48], rgb[63:56], rgb[71:64], tex[58:54] & {5{solid}}, rgb[31:24], rgb[39:32], rgb[47:40], tex[53:49] & {5{solid}}, rgb[7:0], rgb[15:8], rgb[23:16]}), .shelf(shelf), .room(room),
         .walking(walking), .walking_slot(walking_slot), .slot_empty(slot_empty), .look(k_look), .look_next(k_look_next), .know(k_know),
         .in_valid(k_valid), .in_ready(k_ready), .in(k_pixel), .finished(k_done), .old(k_old), .late_at(k_late_at), .late(k_late),
         .turn(scan_start), .waiting(waiting), .all_there(all_there), .solid_in(b_solid_t), .layers_in(b_layers_t), .solid_out(b_solid), .layers_out(b_layers),

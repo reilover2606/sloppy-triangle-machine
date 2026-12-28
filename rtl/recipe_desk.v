@@ -9,7 +9,7 @@
 //       '-> pixel memory, with tickets ----------'-> scan_out
 //
 // Each pipe has 2^TICKETS_LOG tickets for each picture (a square of 64x64). Where they run out, its pixels wait for their colors after all. So do
-// those of recipes that can say there's nothing, because what's behind them counts then. The 512 last answers are kept for these.
+// those of recipes that can say there's nothing, because what's behind them counts then, and glass, whose colors are multiplied and added up. The 512 last answers are kept for these.
 module recipe_desk #(
   parameter PIPES = 2, parameter K = 2, parameter COOKS_LOG = 3, parameter TICKETS_LOG = 13,
   parameter PW = 165                         // a pixel, see below
@@ -37,7 +37,7 @@ module recipe_desk #(
   output     [PIPES*(TICKETS_LOG+1)-1:0] finished,
   output     [PIPES-1:0]    old,             // that's still the last picture's
   input      [PIPES*9-1:0]  late_at,
-  output     [PIPES*37-1:0] late,
+  output     [PIPES*39-1:0] late,
   // the picture turns: another one is drawn from now on, and this one can go out when its last color is there
   input                 turn,
   output reg            waiting,
@@ -63,7 +63,7 @@ module recipe_desk #(
   wire [127:0] load;
   wire         k_ready, k_out, k_side, k_take;
   wire [5:0]   k_shelf;
-  wire [36:0]  k_answer;
+  wire [38:0]  k_answer;
 
   // ------------------------------------------------- pixels wait here, and take turns
   wire [1:0]      f_valid, f_pop;
@@ -141,15 +141,16 @@ module recipe_desk #(
       wire            answer = k_out && k_take && k_side == g[0];
       reg             we, we_late, rest;     // rest: the picture's last ticket is the first of two
       reg  [TW-1:0]   at;
-      reg  [36:0]     d;
+      reg  [38:0]     d;
       reg  [35:0]     first;
       // Two colors go into memory at a time, because that's how wide a large memory block is. They come in order, so the first just waits
       wire            put = (we && at[0]) || rest;
-      wire [71:0]     pair = {d[35:0], first};
+      wire [35:0]     mine = {d[37:32], d[29:0]};        // how much it hides only matters to those that wait
+      wire [71:0]     pair = {mine, first};
       always @(posedge clk) begin
-        if (we && !at[0]) first <= d[35:0];
+        if (we && !at[0]) first <= mine;
         rest <= !reset && ends[g] && !over && !done[TICKETS_LOG] && done[0];
-        we <= answer && !over && !done[TICKETS_LOG]; we_late <= answer; at <= {half, done[TICKETS_LOG-1:0]}; d <= {k_answer[36:30], k_answer[9:0], k_answer[19:10], k_answer[29:20]};     // red on top, as in the pipes
+        we <= answer && !over && !done[TICKETS_LOG]; we_late <= answer; at <= {half, done[TICKETS_LOG-1:0]}; d <= {k_answer[38:30], k_answer[9:0], k_answer[19:10], k_answer[29:20]};     // red on top, as in the pipes
         if (reset) begin given <= 0; total <= 0; done <= 0; half <= 1'b0; over <= 1'b0; closed[g] <= 1'b0; end
         else begin
           given <= turn ? 0 : given + {{TICKETS_LOG{1'b0}}, came[g]};
@@ -158,9 +159,9 @@ module recipe_desk #(
           else if (answer) begin done <= done + 1'b1; over <= over || done[TICKETS_LOG]; end
         end
       end
-      reg  [36:0]     last_ones [0:511];
-      reg  [36:0]     late1, late2;
-      assign          late[g*37 +: 37] = late2;
+      reg  [38:0]     last_ones [0:511];
+      reg  [38:0]     late1, late2;
+      assign          late[g*39 +: 39] = late2;
       reg  [8:0]      late_to;
       always @(posedge clk) begin
         late_to <= done[8:0];

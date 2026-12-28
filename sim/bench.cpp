@@ -33,7 +33,7 @@ static void send(const Tri& t) {
     x |= uint64_t(uint16_t(t.x[i])) << (16 * i); y |= uint64_t(uint16_t(t.y[i])) << (16 * i);
     z |= uint64_t(uint16_t(t.z[i])) << (16 * i);
   }
-  m->tri_x = x; m->tri_y = y; m->tri_z = z; m->tri_tex = uint64_t(t.opacity) << 40 | uint64_t(t.shadow) << 48; for (int i = 0; i < 3; i++) m->tri_light[i] = 0;
+  m->tri_x = x; m->tri_y = y; m->tri_z = z; m->tri_tex = uint64_t(t.opacity) << 40 | uint64_t(t.shadow | t.adds << 1 | t.own_part << 2) << 48; for (int i = 0; i < 3; i++) m->tri_light[i] = 0;
   uint32_t w[3] = {0, 0, 0};                    // {c, b, a}, each {r, g, b}
   for (int i = 0; i < 3; i++) for (int k = 0; k < 3; k++) {
     const int bit = 24 * i + 8 * (2 - k);
@@ -108,7 +108,7 @@ static int run_random(int frames, unsigned seed) {
     const int style = f % 6;
     auto shade = [&](Tri& t) { for (int i = 0; i < 3; i++) { t.z[i] = style == 1 ? 1000 + R(0, 2) : R(1, 65535);
                                                             for (int k = 0; k < 3; k++) t.c[i][k] = R(0, 255); }
-                                 t.opacity = R(0, 2) ? 0 : R(1, 255); t.shadow = R(0, 1); };
+                                 t.opacity = R(0, 2) ? 0 : R(1, 255); t.shadow = R(0, 1); t.adds = t.opacity && R(0, 2) == 0; t.own_part = t.opacity && R(0, 7) == 0; };
     if (style == 5) {
       // a jittered sheet of triangles: hard edges must cover every pixel exactly once. Glass has those even with soft edges on
       const int N = R(3, 9), pane = R(0, 1) ? R(1, 255) : 0; std::vector<int> px, py;

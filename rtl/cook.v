@@ -44,9 +44,9 @@ module cook (
   input              back_valid,     // never refused
   input      [6:0]   back_thread,    // {thread, image}
   input      [51:0]  back,           // four numbers from 0 to 1
-  // answers: {number, there's nothing, the sun's share, blue, green, red}
+  // answers: {number, there's nothing, the sun's share or how much it hides (8 bits), blue, green, red}
   output             done_valid,
-  output reg [45:0]  done,
+  output reg [47:0]  done,
   input              done_pop,
   output reg         ev_step
 );
@@ -273,9 +273,9 @@ module cook (
   assign      done_valid = x3;
   reg  [71:0] raw1;
   reg  [17:0] with1, with2;
-  reg  [5:0]  sun2;
+  reg  [7:0]  sun2;
   reg  [17:0] sums2 [0:2];                   // rounded
-  reg  [45:0] full;
+  reg  [47:0] full;
   wire [25:0] times255 [0:2];
   generate for (g = 0; g < 3; g = g + 1) begin : g_scale
     assign times255[g] = {raw1[18*g +: 18], 8'd0} - {{8{raw1[18*g+17]}}, raw1[18*g +: 18]};
@@ -298,7 +298,7 @@ module cook (
     end
     if (go2) begin
       with2 <= with1;
-      sun2 <= !with1[6] ? with1[5:0] : raw1[71] ? 6'd0 : raw1[70:60] > 11'd63 ? 6'd63 : raw1[65:60];
+      sun2 <= !with1[6] ? {with1[5:0], 2'd0} : raw1[71] ? 8'd0 : raw1[70:66] != 5'd0 ? 8'd255 : raw1[65:58];
       for (i = 0; i < 3; i = i + 1) sums2[i] <= with1[7] ? {{3{times255[i][25]}}, times255[i][25:11]} + {17'd0, times255[i][10]} : {{4{times255[i][25]}}, times255[i][25:12]} + {17'd0, times255[i][11]};
     end
     if (go3) done <= full;

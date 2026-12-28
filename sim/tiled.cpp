@@ -37,7 +37,7 @@ static void put(uint32_t a, const Tri& t) {
     if (TEXTURE) { const uint16_t u = t.u[i], v = t.v[i]; memcpy(p + 32 + 2 * i, &u, 2); memcpy(p + 38 + 2 * i, &v, 2); }
     for (int k = 0; k < 3; k++) p[12 + 3 * i + k] = t.c[i][2 - k];
   }
-  if (TEXTURE) { memcpy(p + 44, &t.texture, 4); p[48] = uint8_t(t.perspective | t.holes << 1 | t.fine << 2 | t.glow << 3 | t.surface << 4); p[49] = uint8_t(t.opacity); { const uint16_t s = uint16_t(t.shadow | t.sun[0] << 1 | t.sun[1] << 6 | t.sun[2] << 11); memcpy(p + 50, &s, 2); }
+  if (TEXTURE) { memcpy(p + 44, &t.texture, 4); p[48] = uint8_t(t.perspective | t.holes << 1 | t.fine << 2 | t.glow << 3 | t.surface << 4); p[49] = uint8_t(t.opacity); { const uint16_t s = sun_bits(t); memcpy(p + 50, &s, 2); }
     memcpy(p + 52, &t.light, 4); memcpy(p + 56, &t.lu, 4); memcpy(p + 60, &t.lv, 4); }
 }
 static void draw(uint32_t a, uint32_t count) {

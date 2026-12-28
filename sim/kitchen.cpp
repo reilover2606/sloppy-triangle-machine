@@ -129,7 +129,7 @@ class Bench {
         const Golden::Job& j = work[w].jobs[size_t(came - first[w])];
         const uint64_t got = m.out;
         if (m.out_triangle != w % 64 || m.out_side != (j.tile * 7 / 3 & 1)) return "a color came out for something else";
-        if (j.want >> 36 ? !(got >> 36) : got != j.want) {
+        if (j.want >> 38 ? !(got >> 38) : got != j.want) {
           char b[300]; snprintf(b, sizeof b, "triangle %zu, pixel %d, %d: got %09llx and not %09llx {nothing, sun, blue, green, red}", w, j.x, j.y, (unsigned long long)got, (unsigned long long)j.want);
           return b;
         }
@@ -154,7 +154,7 @@ static void add(std::vector<Work>& work, Golden& g, const Tri& t, const Config& 
   g.jobs = &w.jobs; g.draw(t, config); g.jobs = nullptr;
   if (w.jobs.empty()) return;
   std::stable_sort(w.jobs.begin(), w.jobs.end(), [](const Golden::Job& a, const Golden::Job& b) { return a.tile < b.tile; });
-  w.extras = t.light & ~63u; w.glow = t.glow; memcpy(w.c, t.c, sizeof w.c); for (int q = 0; q < 3; q++) w.sun[q] = t.sun[q];
+  w.extras = t.light & ~63u; w.glow = t.glow; memcpy(w.c, t.c, sizeof w.c); for (int q = 0; q < 3; q++) w.sun[q] = t.opacity ? 0 : t.sun[q];
   work.push_back(std::move(w));
 }
 

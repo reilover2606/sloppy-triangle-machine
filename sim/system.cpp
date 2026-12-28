@@ -157,7 +157,9 @@ static void put(uint32_t a, const Tri& t) {
   if (t.holes) look.how |= SLOPPY_SEE_THROUGH;
   if (t.fine) look.how |= SLOPPY_FINE;
   if (t.glow) look.how |= SLOPPY_GLOW;
-  look.how |= SLOPPY_SUNLIT(t.sun[0], t.sun[1], t.sun[2]) | SLOPPY_SURFACE(t.surface) | (t.shadow ? SLOPPY_SHADOW(t.opacity) : SLOPPY_GLASS(t.opacity));
+  look.how |= SLOPPY_SURFACE(t.surface) | (t.shadow ? SLOPPY_SHADOW(t.opacity) : SLOPPY_GLASS(t.opacity));
+  if (!t.opacity) look.how |= SLOPPY_SUNLIT(t.sun[0], t.sun[1], t.sun[2]);
+  else look.how |= (t.adds ? SLOPPY_ADD(t.opacity) : 0) | (t.own_part ? SLOPPY_MIX(t.opacity) : 0);
   sloppy_put_look(ram->at(a), REC, c, &look);
 }
 static Tri get(uint32_t a) { return triangle_at(ram->at(a), TEXTURE); }      // and back, for triangles that software wrote

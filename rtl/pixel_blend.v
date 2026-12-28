@@ -10,12 +10,12 @@ module pixel_blend #(parameter K = 2, parameter COLORS = 0) (
   input              clk,
   input              squares,
   input  [45:0]      solid_in,             // {depth, rgb}
-  input  [K*56-1:0]  layers,
+  input  [K*56-1:0]  layers,               // {mixed, glass, depth, coverage, rgb}: see layer_insert
   output [29:0]      out_rgb,
   output [8:0]       out_back,
-  output             out_bare              // no layer covers any of it
+  output             out_bare              // no layer covers any of it or adds light
 );
-  localparam VW = COLORS != 0 ? 17 : 10, SW = VW + 9;
+  localparam VW = COLORS != 0 ? 17 : 10, SW = VW + (K > 3 ? 12 : 10);    // each layer can add as much as all of a color
   integer i, j;
   // with COLORS, a clock for the squares first
   wire [45:0]            solid0;
@@ -51,14 +51,14 @@ module pixel_blend #(parameter K = 2, parameter COLORS = 0) (
     end
   endgenerate
 
-  // Hidden layers can't be shown, and neither can empty places.
+  // Hidden layers can't be shown, and neither can empty places: their depth is 0.
   reg [K-1:0]           shown;
-  reg [K*(3*VW+9)-1:0]  list;              // {glass, coverage, rgb}
+  reg [K*(3*VW+10)-1:0] list;              // {mixed, glass, coverage, rgb}
   reg [3*VW:0]          solid;             // {is there one, rgb}
   always @(posedge clk) begin
     for (i = 0; i < K; i = i + 1) begin
-      shown[i] <= layers0[i*56+30 +: 8] != 0 && layers0[i*56+38 +: 16] > solid0[45:30];
-      list[i*(3*VW+9) +: 3*VW+9] <= {layers0[i*56+54], layers0[i*56+30 +: 8], value0[i*3*VW +: 3*VW]};
+      shown[i] <= layers0[i*56+38 +: 16] > solid0[45:30];
+      list[i*(3*VW+10) +: 3*VW+10] <= {layers0[i*56+55], layers0[i*56+54], layers0[i*56+30 +: 8], value0[i*3*VW +: 3*VW]};
     end
     solid <= {solid0[45:30] != 0, value0[K*3*VW +: 3*VW]};
   end
@@ -73,11 +73,11 @@ module pixel_blend #(parameter K = 2, parameter COLORS = 0) (
   genvar g;
   generate
     for (g = 0; g < K; g = g + 1) begin : g_layer
-      wire [3*VW+9:0] mine;
-      if (g == 0) begin : g_now assign mine = {shown[0], list[3*VW+8:0]}; end
-      else begin : g_wait delay #(.DW(3*VW+10), .N(3*g)) turn (.clk(clk), .d({shown[g], list[g*(3*VW+9) +: 3*VW+9]}), .q(mine)); end
-      blend_layer #(.VW(VW)) step (
-        .clk(clk), .shown(mine[3*VW+9]), .glass(mine[3*VW+8]), .amount(mine[3*VW +: 8]), .rgb(mine[3*VW-1:0]),
+      wire [3*VW+10:0] mine;
+      if (g == 0) begin : g_now assign mine = {shown[0], list[3*VW+9:0]}; end
+      else begin : g_wait delay #(.DW(3*VW+11), .N(3*g)) turn (.clk(clk), .d({shown[g], list[g*(3*VW+10) +: 3*VW+10]}), .q(mine)); end
+      blend_layer #(.VW(VW), .SW(SW)) step (
+        .clk(clk), .shown(mine[3*VW+10]), .mixed(mine[3*VW+9]), .glass(mine[3*VW+8]), .amount(mine[3*VW +: 8]), .rgb(mine[3*VW-1:0]),
         .left_in(left[g]), .sum_in(sum[g]), .more_in(more[g]),
         .left_out(left[g+1]), .sum_out(sum[g+1]), .more_out(more[g+1]));
     end
@@ -93,12 +93,12 @@ module pixel_blend #(parameter K = 2, parameter COLORS = 0) (
   always @(posedge clk) begin
     fill1 <= under[3*VW] ? left[K] : 9'd0;
     back1 <= under[3*VW] ? 9'd0 : left[K];
-    bare1 <= left[K][8]; bare2 <= bare1; bare3 <= bare2;
+    bare1 <= left[K][8] && (sum[K] | more[K]) == 0; bare2 <= bare1; bare3 <= bare2;
     rgb1  <= under[3*VW-1:0];
     back2 <= back1; back3 <= back2; sum2 <= sum1;
     for (j = 0; j < 3; j = j + 1) begin
       sum1[j*SW +: SW]  <= sum[K][j*SW +: SW] + more[K][j*SW +: SW];
-      more2[j*SW +: SW] <= {{VW{1'b0}}, fill1} * {9'd0, rgb1[j*VW +: VW]};
+      more2[j*SW +: SW] <= {{(SW-9){1'b0}}, fill1} * {{(SW-VW){1'b0}}, rgb1[j*VW +: VW]};
       sum3[j*SW +: SW]  <= sum2[j*SW +: SW] + more2[j*SW +: SW];
     end
   end
@@ -108,13 +108,17 @@ module pixel_blend #(parameter K = 2, parameter COLORS = 0) (
       wire [29:0] same;
       for (c = 0; c < 3; c = c + 1) begin : g_color
         wire [9:0] root;
+        // light that was added can be more than fits
+        wire       over2;
+        wire       over = sum3[c*SW+25 +: SW-25] != 0 || (!squares && sum3[c*SW+18 +: 7] != 0);
+        delay #(.DW(1), .N(10)) wait_over (.clk(clk), .d(over), .q(over2));
         root_pipe roots (.clk(clk), .d({sum3[c*SW+8 +: 17], 3'd0}), .q(root));
         delay #(.DW(10), .N(10)) wait_same (.clk(clk), .d(sum3[c*SW+8 +: 10]), .q(same[c*10 +: 10]));
-        assign out_rgb[c*10 +: 10] = squares ? root : same[c*10 +: 10];
+        assign out_rgb[c*10 +: 10] = over2 ? 10'd1023 : squares ? root : same[c*10 +: 10];
       end
       delay #(.DW(10), .N(10)) wait_back (.clk(clk), .d({bare3, back3}), .q({out_bare, out_back}));
     end else begin : g_no_root
-      for (c = 0; c < 3; c = c + 1) begin : g_color assign out_rgb[c*10 +: 10] = sum3[c*SW+8 +: 10]; end
+      for (c = 0; c < 3; c = c + 1) begin : g_color assign out_rgb[c*10 +: 10] = sum3[c*SW+16 +: SW-16] != 0 ? 10'd255 : {2'd0, sum3[c*SW+8 +: 8]}; end
       assign {out_bare, out_back} = {bare3, back3};
     end
   endgenerate

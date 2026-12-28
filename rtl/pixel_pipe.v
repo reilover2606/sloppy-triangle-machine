@@ -26,7 +26,8 @@ module pixel_pipe #(
   parameter TEXTURE = 0,
   parameter RECIPES = 0,                // 1: triangles can have a recipe, see recipe_desk
   parameter TICKETS_LOG = 13,
-  parameter E = 56 + RECIPES,           // a solid or a layer in memory. With recipes there's a bit on top: its color is a ticket
+  parameter ES = 56 + RECIPES,          // a solid in memory, and a layer. With recipes there's a bit on top: its color is a ticket
+  parameter E = 57 + RECIPES,
   parameter SL = 5,                     // 2^SL triangles can be in here at once
   parameter TL = 4,                     // and 2^TL tiles
   parameter MEM = 4                     // clocks from mem_raddr to solid_q and layers_q
@@ -66,7 +67,7 @@ module pixel_pipe #(
   input  [TICKETS_LOG:0] cook_done,     // how many of its tickets are finished,
   input                  cook_old,      // but still the last picture's
   output [8:0]           late_at,
-  input  [36:0]          late,          // two clocks later: {nothing, the sun's share, blue, green, red}
+  input  [38:0]          late,          // two clocks later: {nothing, the sun's share or how much it hides, blue, green, red}
   input                  turn,          // tickets start over
   // textures: see texture_unit. Only used if TEXTURE is 1.
   input  [31:0]          tex_base,
@@ -91,7 +92,7 @@ module pixel_pipe #(
   input  [45:0]          solid_q,       // {z, rgb}
   input  [K*E-1:0]      layers_q,
   output                 solid_we,
-  output [E-1:0]         solid_d,       // {how much light is the sun's, surface number, z, rgb}
+  output [ES-1:0]        solid_d,       // {how much light is the sun's, surface number, z, rgb}
   input                  solid_only,        // a shadow map: glass and soft edges leave nothing
   output                 layers_we,
   output [K*E-1:0]      layers_d,
@@ -251,13 +252,14 @@ module pixel_pipe #(
   wire [2:0]       owns3;
   wire [7:0]       opacity11;          // of glass; 0 is a solid triangle
   wire             shadow11;
+  wire [1:0]       kind11;             // {its recipe says how much it hides, it only adds light}
   tri_field #(.SL(SL), .DW(6*DW)) f_step  (.clk(clk), .we(tri_we), .waddr(tri_slot), .d({dey, dex}),        .raddr(r_who[SL-1:0]),   .now(), .q(step0));
   tri_field #(.SL(SL), .DW(EW))   f_area  (.clk(clk), .we(tri_we), .waddr(tri_slot), .d(area),              .raddr(who[2][SL-1:0]),  .now(), .q(area3));
   tri_field #(.SL(SL), .DW(113))  f_size  (.clk(clk), .we(tri_we), .waddr(tri_slot), .d({band, recip}),     .raddr(who[3][SL-1:0]),  .now(), .q(size4));
   tri_field #(.SL(SL), .DW(99))   f_rband (.clk(clk), .we(tri_we), .waddr(tri_slot), .d(rband),             .raddr(who[4][SL-1:0]),  .now(), .q(rband5));
   tri_field #(.SL(SL), .DW(120))  f_blend (.clk(clk), .we(tri_we), .waddr(tri_slot), .d({rgb, z}),          .raddr(who[12][SL-1:0]), .now(), .q(blend13));
   tri_field #(.SL(SL), .DW(1))    f_fine  (.clk(clk), .we(tri_we), .waddr(tri_slot), .d(tex[34]),           .raddr(who[16][SL-1:0]), .now(), .q(fine17));
-  tri_field #(.SL(SL), .DW(9))    f_glass (.clk(clk), .we(tri_we), .waddr(tri_slot), .d(tex[48:40]),        .raddr(who[10][SL-1:0]), .now(), .q({shadow11, opacity11}));
+  tri_field #(.SL(SL), .DW(11))   f_glass (.clk(clk), .we(tri_we), .waddr(tri_slot), .d(tex[50:40]),        .raddr(who[10][SL-1:0]), .now(), .q({kind11, shadow11, opacity11}));
   // which edges own the pixels right on them, as in triangle_setup
   reg              owns_we;
   reg  [SL-1:0]    owns_slot;
@@ -361,6 +363,9 @@ module pixel_pipe #(
   wire [8:0] cov16;
   delay #(.DW(12), .N(3)) hold_cov (.clk(clk), .d(cov13), .q({shadow16, glass16, opaque16, cov16}));
 
+  wire [1:0] kind16;
+  delay #(.DW(2), .N(5)) hold_kind (.clk(clk), .d(kind11), .q(kind16));
+
   // 1 to 2: where the pixel is in memory. Reading is timed to finish at 16.
   reg  [9:0]    x1;
   reg  [31:0]   line1, addr2;
@@ -384,7 +389,7 @@ module pixel_pipe #(
   reg [AW-1:0]   addr17;
   reg [15:0]     z17, solid_z17;
   reg [9:0]      cov17;               // {shadow, glass, coverage}
-  reg [5:0]      sun17;
+  reg [5:0]      sun17;               // glass gets no shadows, so there it's what kind it is
   reg [23:0]     rgb17;
   reg [K*E-1:0] layers17;
   always @(posedge clk) begin
@@ -396,7 +401,7 @@ module pixel_pipe #(
     else if (visible) new_tile <= 1'b0;
     for (i = 0; i < 3; i = i + 1) far17[i] <= z16 <= style[6+i*16 +: 16];
     at17 <= at16; addr17 <= addr16; z17 <= z16; solid_z17 <= solid_q[45:30];
-    cov17 <= {shadow16, glass16, cov16[7:0]}; sun17 <= sun16; opaque17 <= opaque16; rgb17 <= rgb16; layers17 <= layers_q;
+    cov17 <= {shadow16, glass16, cov16[7:0]}; sun17 <= glass16 ? {4'd0, kind16} : sun16; opaque17 <= opaque16; rgb17 <= rgb16; layers17 <= layers_q;
   end
 
   // 18: how large blocks are in this tile, and which one the pixel is in
@@ -641,7 +646,8 @@ module pixel_pipe #(
     end
     if (reset) m_valid <= 1'b0; else if (!m_valid || m_ready) m_valid <= !n_empty && !uv_empty;
   end
-  // A recipe's pixel gets a ticket and goes to the desk. Its color is waited for, further on, if it may turn out to be nothing, or there are no more tickets
+  // A recipe's pixel gets a ticket and goes to the desk. Its color is waited for, further on, if it may turn out to be nothing,
+  // if it's glass, whose color is multiplied, or if there are no more tickets
   localparam AL = RECIPES != 0 ? TICKETS_LOG+4 : 1;     // {it has a recipe, its color is waited for, the first of its block, ticket}
   wire [AL-1:0] m_along, q_along;
   wire [TICKETS_LOG-1:0] q_ticket;
@@ -649,7 +655,7 @@ module pixel_pipe #(
   assign        q_fresh = RECIPES != 0 && q_cooks ? q_along[AL > 3 ? AL-3 : 0] : x_fresh;
   wire          x_ready_l;                   // both of the units below take one
   wire          m_cooks, q_cooks, q_waits, q_there;
-  reg  [36:0]   q_late;
+  reg  [38:0]   q_late;
   generate
     if (RECIPES != 0) begin : g_cooks
       reg  [TICKETS_LOG:0] ticket;
@@ -660,7 +666,7 @@ module pixel_pipe #(
       assign look = {n_cook[CW-2 -: 6], m_cook[CW-2 -: 6]};
       assign look_next = n_take;
       assign cook_valid = m_valid && m_cooks && known && x_ready_l;
-      assign m_along = {m_cooks, know[4] || over || ticket[TICKETS_LOG], m_fresh, ticket};
+      assign m_along = {m_cooks, know[4] || m_data[K*E+8] || over || ticket[TICKETS_LOG], m_fresh, ticket};
       wire [3:0] own = m_own + m_look[31:28];
       assign cook_pixel = {m_cook[CW-2 -: 6], know[3:0], m_look[33], wide, m_new, m_data[PW-TL-2 -: 4], m_look[31:28], own, m_level + m_look[31:28],
                            square[3:0], m_cook[CW-9 -: 6], square[7:4], m_cook[CW-15 -: 6], m_data[K*E+32 +: 16], m_uv,
@@ -682,7 +688,7 @@ module pixel_pipe #(
       end
     end else begin : g_no_cooks
       assign {m_cooks, m_along, m_go, look, look_next, cook_valid, cook_pixel, q_cooks, q_waits, q_there, late_at, q_ticket} = {1'b0, {AL{1'b0}}, 1'b1, {(191+TICKETS_LOG){1'b0}}};
-      always @(posedge clk) q_late <= 37'd0;
+      always @(posedge clk) q_late <= 39'd0;
     end
   endgenerate
   generate
@@ -747,19 +753,19 @@ module pixel_pipe #(
 
   reg            s_valid, s_opaque, s_hole, s_glow, s_any, s_add;
   reg [TL-1:0]   s_tile;
-  assign         leave = s_valid;
-  assign         leave_tile = s_tile;
   reg [23:0]     s_light;
   reg [AW-1:0]   s_addr;
   reg [15:0]     s_z, s_solid_z;
   reg [3:0]      s_surface;
   wire [3:0]     t_surface4;
-  delay #(.DW(4), .N(TEXTURE != 0 ? 6 : 1)) hold_surface (.clk(clk), .d(TEXTURE != 0 ? s_surface : in_surface[q_tile]), .q(t_surface4));
+  delay #(.DW(4), .N(LIGHT)) hold_surface (.clk(clk), .d(s_surface), .q(t_surface4));
   reg [9:0]      s_cov;
   reg [5:0]      s_sun;
   reg [29:0]     s_rgb;
   reg            s_ticket;                   // the color is one
   reg [K*E-1:0] s_layers;
+  reg            s_own, s_adds;              // glass: its recipe says how much it hides; it hides nothing
+  reg [7:0]      s_hides;
   always @(posedge clk) begin
     s_valid <= !reset && q_pop;
     s_opaque <= q_opaque; s_tile <= q_tile; s_any <= q_any; s_add <= q_add; s_addr <= q_addr; s_z <= q_z; s_solid_z <= q_solid_z; s_cov <= q_cov; s_sun <= q_sun;
@@ -768,8 +774,9 @@ module pixel_pipe #(
     s_ticket <= q_cooks && !q_waits;
     if (q_cooks) begin
       s_any <= 1'b0; s_add <= 1'b0; s_glow <= 1'b0;
-      {s_hole, s_sun, s_rgb} <= q_waits ? q_late : {7'd0, {(30-TICKETS_LOG){1'b0}}, q_ticket};
+      {s_hole, s_sun, s_rgb} <= q_waits ? {q_late[38], q_late[37:32], q_late[29:0]} : {7'd0, {(30-TICKETS_LOG){1'b0}}, q_ticket};
     end
+    s_own <= q_cooks && q_sun[1]; s_adds <= q_sun[0]; s_hides <= q_late[37:30];
     ev_color <= q_pop && fresh;
     if (q_pop && fresh) kept[q_block] <= {q_glow, q_hole, q_rgb};
     extra <= shade_clocks == 0 ? 8'd0 : shade_clocks - 8'd1; any_extra <= shade_clocks > 8'd1;
@@ -783,14 +790,14 @@ module pixel_pipe #(
   //
   // With wide, colors come here with 510 for white, and are only kept within 1023. With squares, adding should be the root of
   // both squares together. That's close to the most of: either of them, and 7/8 of either with half of the other.
-  localparam LW = 1+30+1+AW+16+16+6+10+K*E;         // what goes along
+  localparam LIGHT = TEXTURE != 0 ? 6 : 3;          // clocks. Without light it only waits for how much glass hides, below
+  localparam LW = 1+30+1+AW+16+6+2;                 // what goes along
   wire            t_valid4, t_opaque4, t_ticket4;
   wire [AW-1:0]   t_addr4;
-  wire [15:0]     t_z4, t_solid_z4;
-  wire [9:0]      t_cov4;
+  wire [15:0]     t_z4;
+  wire            t_shadow4, t_glass4;
   wire [5:0]      t_sun4;
   wire [29:0]     t_rgb4;
-  wire [K*E-1:0] t_layers4;
   wire            lighting;
   generate
     if (TEXTURE != 0) begin : g_light
@@ -837,36 +844,79 @@ module pixel_pipe #(
       wire [29:0] kept4;
       assign t_rgb4   = t_ticket4 ? kept4 : rgb4;         // tickets go around the light
       assign lighting = on != 0;
-      delay #(.DW(LW), .N(6)) along (.clk(clk), .d({s_ticket, RECIPES != 0 ? s_rgb : 30'd0, s_opaque, s_addr, s_z, s_solid_z, s_glow ? 6'd0 : s_sun, s_cov, s_layers}),
-        .q({t_ticket4, kept4, t_opaque4, t_addr4, t_z4, t_solid_z4, t_sun4, t_cov4, t_layers4}));
+      delay #(.DW(LW), .N(LIGHT)) along (.clk(clk), .d({s_ticket, RECIPES != 0 ? s_rgb : 30'd0, s_opaque, s_addr, s_z, s_glow ? 6'd0 : s_sun, s_cov[9:8]}),
+        .q({t_ticket4, kept4, t_opaque4, t_addr4, t_z4, t_sun4, t_shadow4, t_glass4}));
     end else begin : g_no_light
-      assign t_valid4 = s_valid && !s_hole;
-      assign t_rgb4   = s_rgb;
-      assign t_ticket4 = 1'b0;
-      assign lighting = 1'b0;
-      assign {t_opaque4, t_addr4, t_z4, t_solid_z4, t_sun4, t_cov4, t_layers4} = {s_opaque, s_addr, s_z, s_solid_z, s_sun, s_cov, s_layers};
+      reg  [LIGHT:1] on;
+      always @(posedge clk) on <= reset ? {LIGHT{1'b0}} : {on[LIGHT-1:1], s_valid && !s_hole};
+      assign t_valid4 = on[LIGHT];
+      assign lighting = on != 0;
+      delay #(.DW(LW), .N(LIGHT)) along (.clk(clk), .d({1'b0, s_rgb, s_opaque, s_addr, s_z, s_sun, s_cov[9:8]}),
+        .q({t_ticket4, t_rgb4, t_opaque4, t_addr4, t_z4, t_sun4, t_shadow4, t_glass4}));
     end
   endgenerate
 
+  // ----------------------------------------------------------------- how much
+  // How much a see-through pixel hides, during the light. And after that, glass's color times its part: that's what it adds. Then a part of
+  // it may be hidden, or something may come out on top of it, without the machine having to know what was multiplied by what.
+  //   glass          adds its color times its opacity          hides that much
+  //   added light    adds its color times its strength         hides nothing
+  //   with a recipe  adds what the recipe says, times that     hides what the recipe says, times that
+  // Something that adds and hides nothing isn't there.
+  wire [8:0]      share1, share4;
+  reg  [8:0]      part1;
+  reg  [7:0]      hides1, cov1, cov2, cov3;
+  reg             own1, own2, adds1, adds2;
+  reg  [16:0]     hides2;
+  share_of part_of_color (.clk(clk), .squares(squares), .amount(s_cov[7:0]), .share(share1));
+  delay #(.DW(9), .N(LIGHT-1)) hold_share (.clk(clk), .d(share1), .q(share4));
+  always @(posedge clk) begin
+    part1 <= {1'b0, s_cov[7:0]} + {8'd0, s_cov[7]}; hides1 <= s_hides; cov1 <= s_cov[7:0]; own1 <= s_own && s_cov[8]; adds1 <= s_adds && s_cov[8];
+    hides2 <= {9'd0, hides1} * {8'd0, part1}; cov2 <= cov1; own2 <= own1; adds2 <= adds1;
+    cov3 <= own2 ? hides2[15:8] : adds2 ? 8'd0 : cov2;
+  end
+  reg  [2:1]      on6;
+  reg  [29:0]     rgb5, rgb6;
+  reg  [56:0]     product5;
+  wire [56:0]     rounded5 = product5 + {3{19'd128}};
+  reg             glass5;
+  wire            ticket6, shadow6, glass6;
+  wire [15:0]     z6, solid_z6;
+  wire [7:0]      cov6;
+  wire [K*E-1:0]  layers6;
+  always @(posedge clk) begin
+    on6 <= reset ? 2'd0 : {on6[1], t_valid4};
+    rgb5 <= t_rgb4; glass5 <= t_glass4; rgb6 <= rgb5;
+    for (i = 0; i < 3; i = i + 1) begin
+      product5[i*19 +: 19] <= {9'd0, t_rgb4[i*10 +: 10]} * {10'd0, share4};
+      if (glass5) rgb6[i*10 +: 10] <= rounded5[i*19+8 +: 10];
+    end
+  end
+  delay #(.DW(8), .N(LIGHT-1)) hold_hides (.clk(clk), .d(cov3), .q(cov6));
+  delay #(.DW(19), .N(2)) hold_z (.clk(clk), .d({t_ticket4, t_shadow4, t_glass4, t_z4}), .q({ticket6, shadow6, glass6, z6}));
+  delay #(.DW(16+K*E), .N(LIGHT+2)) hold_layers (.clk(clk), .d({s_solid_z, s_layers}), .q({solid_z6, layers6}));
+
   // ----------------------------------------------------------- layers and write
-  localparam INSERT = 5;    // layer_insert's delay
+  localparam INSERT = 11;   // layer_insert's delay
+  // a tile's pixels are done for a while before they are written: see above
+  delay #(.DW(1+TL), .N(LIGHT+2+INSERT-11)) hold_leave (.clk(clk), .d({s_valid, s_tile}), .q({leave, leave_tile}));
   reg  [INSERT:1] w;
   reg             w_opaque;
   wire            opaque_near;
   wire            merged;
-  always @(posedge clk) w <= reset ? {INSERT{1'b0}} : {w[INSERT-1:1], t_valid4};
-  wire [56:0]     item = { t_ticket4, t_cov4[9:8], t_z4, t_cov4[7:0], t_rgb4};
+  always @(posedge clk) w <= reset ? {INSERT{1'b0}} : {w[INSERT-1:1], on6[2] && !(glass6 && cov6 == 0 && rgb6 == 0)};
+  wire [57:0]     item = { ticket6, shadow6, glass6, glass6, z6, cov6, rgb6};
   wire [56:0]     solid = { t_ticket4, t_sun4, t_surface4, t_z4, t_rgb4};
   layer_insert #(.K(K), .E(E)) insert (
-    .clk(clk), .old_list(t_layers4), .solid_z(t_solid_z4),
+    .clk(clk), .wide(wide), .squares(squares), .old_list(layers6), .solid_z(solid_z6),
     .item(item[E-1:0]), .new_list(layers_d), .merged(merged));
-  delay #(.DW(1), .N(INSERT-1)) hold_opaque (.clk(clk), .d(t_opaque4), .q(opaque_near));
+  delay #(.DW(1), .N(INSERT+1)) hold_opaque (.clk(clk), .d(t_opaque4), .q(opaque_near));
   always @(posedge clk) w_opaque <= opaque_near;
-  delay #(.DW(AW+E), .N(INSERT)) hold_write (
-    .clk(clk), .d({t_addr4, solid[E-1:0]}), .q({mem_waddr, solid_d}));
+  delay #(.DW(AW+ES), .N(INSERT+2)) hold_write (
+    .clk(clk), .d({t_addr4, solid[ES-1:0]}), .q({mem_waddr, solid_d}));
   assign solid_we  = w[INSERT] && w_opaque;
   assign layers_we = w[INSERT] && !w_opaque && !solid_only;
   assign ev_merged = layers_we && merged;
 
-  assign idle = !(c_valid || t_valid || r_valid || p_valid || v != 0 || !n_quiet || m_valid || !q_quiet || s_valid || lighting || w != 0);
+  assign idle = !(c_valid || t_valid || r_valid || p_valid || v != 0 || !n_quiet || m_valid || !q_quiet || s_valid || lighting || on6 != 0 || w != 0);
 endmodule

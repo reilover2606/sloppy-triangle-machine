@@ -50,7 +50,7 @@ module kitchen #(
   input              out_ready,
   output             out_side,
   output     [5:0]   out_triangle,
-  output     [36:0]  out,            // {there's nothing, the sun's share, blue, green, red}
+  output     [38:0]  out,            // {there's nothing, the sun's share or how much it hides (8 bits), blue, green, red}
   output reg [3:0]   ev_steps,       // steps done in this clock
   output             ev_look, ev_miss,
   output reg [2:0]   ev_wait,        // why no pixel started: {no thread for any, too many on their way already; and whether there's no number left}
@@ -106,7 +106,7 @@ module kitchen #(
   wire [4:0]   c_thread [0:N-1];
   wire [31:0]  c_soon [0:N-1];
   wire [5:0]   c_count [0:N-1];
-  wire [45:0]  c_answer [0:N-1];
+  wire [47:0]  c_answer [0:N-1];
   wire [65:0]  c_asked [0:N-1];
   // The one with the fewest pixels, in threads and in line, gets the next block, or pixel without one
   // It's a tournament: a round each clock. So it's a few clocks old, which only makes the choice a bit worse
@@ -318,13 +318,13 @@ module kitchen #(
 
   // -------------------------------------------------------------- in order again
   // Each number's answer has a bit that changes with every round, so an old one isn't taken for a new one
-  reg  [36:0]  answers [0:511];
+  reg  [38:0]  answers [0:511];
   (* ram_style = "distributed" *) reg rounds [0:511];
   reg  [CL-1:0] from;
   wire [CL-1:0] from_next;
   wire         any_done;
   reg          a_valid;
-  reg  [45:0]  a_answer;
+  reg  [47:0]  a_answer;
   reg          clearing;
   reg  [8:0]   clear_at;
   next_of #(.N(N), .W(CL)) next_done (.wants(c_done), .last(from), .turn(from_next), .any(any_done));
@@ -332,9 +332,9 @@ module kitchen #(
     assign c_pop[g] = any_done && !clearing && from_next == g[CL-1:0];
   end endgenerate
   // a number belongs to this round if it isn't before the first one that's still inside
-  wire         round = a_answer[45:37] >= first_out[8:0] ? !first_out[9] : first_out[9];
+  wire         round = a_answer[47:39] >= first_out[8:0] ? !first_out[9] : first_out[9];
   reg          o_valid;
-  reg  [36:0]  o_answer;
+  reg  [38:0]  o_answer;
   reg  [6:0]   o_whose;
   wire         o_go = !o_valid || out_ready;
   wire         there = !clearing && first_out != number && rounds[first_out[8:0]] == !first_out[9];
@@ -343,8 +343,8 @@ module kitchen #(
   assign       {out_side, out_triangle} = o_whose;
   always @(posedge clk) begin
     a_answer <= c_answer[from_next]; if (any_done) from <= from_next;
-    if (a_valid) answers[a_answer[45:37]] <= a_answer[36:0];
-    if (clearing || a_valid) rounds[clearing ? clear_at : a_answer[45:37]] <= clearing ? 1'b0 : round;
+    if (a_valid) answers[a_answer[47:39]] <= a_answer[38:0];
+    if (clearing || a_valid) rounds[clearing ? clear_at : a_answer[47:39]] <= clearing ? 1'b0 : round;
     if (o_go) begin o_answer <= answers[first_out[8:0]]; o_whose <= whose[first_out[8:0]]; end
     if (reset) begin a_valid <= 1'b0; from <= {CL{1'b0}}; o_valid <= 1'b0; first_out <= 10'd0; clearing <= 1'b1; clear_at <= 9'd0; end
     else begin
