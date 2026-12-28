@@ -14,7 +14,7 @@ module square_writer #(parameter L = 49, parameter BITS = 12) (
   input               in_see,          // it's see-through
   input               in_shadow,
   input      [7:0]    in_hides,
-  input      [23:0]   in_rgb,          // for all four
+  input      [95:0]   in_rgb,
   input      [63:0]   in_z,
   input      [3:0]    in_mask,
   input      [8:0]    in_at,
@@ -40,7 +40,7 @@ module square_writer #(parameter L = 49, parameter BITS = 12) (
 );
   integer i;
   genvar  g;
-  localparam IW = 32 + 64;
+  localparam IW = 8 + 96 + 64;
   reg  [5:1]     v;                    // something's at this stage
   reg            see1, see2, see3;
   reg            shadow1, shadow2;
@@ -51,7 +51,7 @@ module square_writer #(parameter L = 49, parameter BITS = 12) (
   // ------------------------------------------------ 0: does it have to wait?
   // That's found out when a square gets here, by comparing it with all that are ahead of it, and after that the answers move along with those.
   reg            c_valid, c_see, c_shadow;
-  reg  [31:0]    c_look;
+  reg  [103:0]   c_look;
   reg  [63:0]    c_z;
   reg  [3:0]     c_mask, mask3;
   reg  [8:0]     c_at;
@@ -108,7 +108,7 @@ module square_writer #(parameter L = 49, parameter BITS = 12) (
   assign solid_we = solid3 ? pass3 : 4'd0;
   assign solid_addr = at3;
   assign solid_z = what3[63:0];
-  assign solid_rgb = {4{what3[87:64]}};
+  assign solid_rgb = what3[159:64];
 
   // ------------------------------------------------ 3 to 5: places among the layers
   wire [8*L-1:0] list5;
@@ -117,7 +117,7 @@ module square_writer #(parameter L = 49, parameter BITS = 12) (
   generate
     for (g = 0; g < 4; g = g + 1) begin : g_place
       layer_place #(.L(L)) place (.clk(clk), .step(step), .old(layers[g*2*L +: 2*L]), .solid(depths[16*g +: 16]),
-        .item({shadow2, what2[16*g +: 16], what2[95:88], what2[87:64]}),
+        .item({shadow2, what2[16*g +: 16], what2[167:160], what2[64+24*g +: 24]}),
         .list(list5[g*2*L +: 2*L]), .full_soon(full4[g]), .full(full5[g]), .far_pair(far_pair5[g]), .near(near5[g*L +: L]), .far(far5[g*L +: L]));
     end
   endgenerate

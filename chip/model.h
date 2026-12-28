@@ -30,7 +30,10 @@ struct Dial {
   bool slopes = false;       // pixels that share a color get their depth from the first one's, by how the triangle slopes, and not by dividing
   bool places = false;       // where the others of a square are on the texture goes by the first one's place and how the triangle slopes, and not by dividing for each. And only
                              // four texels are at hand: the first one's, and those next to it on one side, above or below, and between. A pixel that's on none of them is corrected
-  bool own = false;          // not in the circuit: a pixel whose texel is at hand isn't visited again but takes that texel, with the first one's light
+  bool own = false;          // each pixel takes its own texel with the first one's light, if it's at hand. Only the others are visited again. false: those whose texel is too different are
+  bool blend = false;        // textures are blended between the four texels around a place, and don't show their texels as squares. All pixels of a square blend the first one's four, each
+                             // at its own place. One that's outside of those blends them as if it were at the edge, and is corrected if they differ too much for how far outside it is
+  bool same = false;         // not in the circuit: and then they all take the first one's color, and are judged by how far theirs would be off
   int colors = 0;            // colors may be so far off, of 255. 0: always corrected, 256: never. Of things marked SLOPPY_FINE, such as writing, only texels that are the same are shared
 };
 struct Work {
@@ -56,6 +59,7 @@ class Model {
 
   void draw(const Tri& tri, const Dial& dial) {
     Triangle t(tri, *this);
+    t.blend = dial.blend;
     work.triangles++;
     if (t.area <= 0) return;
     const int S = dial.side;
@@ -91,6 +95,7 @@ class Model {
     Tri t; const Model& m;
     int64_t area, recip, flat; int x0, y0, x1, y1, smaller, even, steps; bool owns[3];
     std::unique_ptr<Shaded> recipe;
+    bool blend = false;
     bool veil = false;                                                    // its light is a picture of how much it hides, see hiding
     int ux = 0, uy = 0, vx = 0, vy = 0, zu = 0, zv = 0, up = 0;           // the same for its place on the texture, see beside_on
     int zx = 0, zy = 0, low = 0, high = 0;                                // depth for a pixel to the right and one down, in 1/16, and what it's between
@@ -170,7 +175,7 @@ class Model {
     uint32_t texel(int shrink, int x, int y) const { return (t.texture & 16 ? squeezed_texel : texture_texel)(m.memory, t.texture & ~63u, shrink + smaller, x, y); }
 
     Color shade(const At& p) const {
-      return recipe ? cook(p) : with(p, t.texture ? point(p) : 0xff808080u);
+      return recipe ? cook(p) : with(p, !t.texture ? 0xff808080u : blend ? smooth(cell_of(p), middle(p.u, p), middle(p.v, p)) : point(p));
     }
     Color with(const At& p, uint32_t s) const {
       Color out;
@@ -185,6 +190,52 @@ class Model {
         out.c[i] = uint8_t(c);
       }
       return out;
+    }
+    // Blended textures. A place in 1/256 texel of the size that's read, from the middle of a texel
+    int middle(int u, const At& p) const { return ((u * 16 + 8) >> size(p)) - 128; }
+    struct Cell { uint32_t s[4]; int x, y; };                             // four texels, and where the first one is
+    Cell cell_of(const At& p) const {
+      Cell c; const int shrink = size(p), side = 1024 >> (shrink + smaller);
+      c.x = middle(p.u, p) >> 8; c.y = middle(p.v, p) >> 8;
+      for (int k = 0; k < 4; k++) c.s[k] = texel(shrink, (c.x + k % 2) & (side - 1), (c.y + k / 2) & (side - 1));
+      return c;
+    }
+    // What's there. Whether it's a hole, or glows, is up to the nearest texel, and holes don't bring their color into others
+    uint32_t smooth(const Cell& c, int u, int v) const {
+      const int fu = std::min(255, std::max(0, u - c.x * 256)), fv = std::min(255, std::max(0, v - c.y * 256));
+      const uint32_t near = c.s[(fv >> 7) * 2 + (fu >> 7)]; uint32_t out = near & 0xff000000u;
+      for (int k = 0; k < 24; k += 8) {
+        auto of = [&](int i) { return int((c.s[i] >> 31 || !t.holes ? c.s[i] : near) >> k & 255); };
+        out |= uint32_t(((of(0) * (256 - fu) + of(1) * fu) * (256 - fv) + (of(2) * (256 - fu) + of(3) * fu) * fv) >> 16) << k;
+      }
+      return out;
+    }
+    // how far off that may be for a place outside of the cell, as in apart
+    int stretched(const Cell& cell, uint32_t s, const Color& c, int u, int v) const {
+      auto over = [](int w) { return std::min(256, std::max(0, std::max(-w, w - 256))); };
+      const int out = std::max(over(u - cell.x * 256), over(v - cell.y * 256));
+      if (!out) return 0;
+      // Then the nearest texel isn't one of them. It may be a hole, or glow, if some of these four are, or do, and others not
+      uint32_t all = 0xffffffffu, any = 0; for (uint32_t q : cell.s) { all &= q; any |= q; }
+      if (out > 128 && ((t.holes && (all ^ any) >> 31) || (t.glow && ((all ^ any) >> 24 & 1)))) return 256;
+      return scaled(spread(cell) * out >> 8, s, c);
+    }
+    static int spread(const Cell& cell) {
+      int far = 0;
+      for (int k = 0; k < 24; k += 8) { int lo = 255, hi = 0; for (uint32_t s : cell.s) { lo = std::min(lo, int(s >> k & 255)); hi = std::max(hi, int(s >> k & 255)); } far = std::max(far, hi - lo); }
+      return far;
+    }
+    static int scaled(int far, uint32_t s, const Color& c) {              // from texels to colors: a dark thing's differ less
+      int top = 1; for (int k = 0; k < 24; k += 8) top = std::max(top, int(s >> k & 255));
+      return c.none ? far : std::min(255, far * std::max({int(c.c[0]), int(c.c[1]), int(c.c[2]), 1}) / top);
+    }
+    // where the others of a square are, by the first one's place and how the triangle slopes
+    void beside_on(const At& p, int ox, int oy, int& u, int& v) const {
+      const int shrink = size(p);
+      auto of = [&](int at, int a, int b) { return ((at * 16 + 8 + ox * (a >> 17 ? a - 0x40000 : a) + oy * (b >> 17 ? b - 0x40000 : b)) >> shrink) - 128; };
+      // from the first one's cell, and only what's left of whole textures of 1024 texels
+      auto near = [&](int at, int from) { const int all = 1 << (18 - shrink), d = (at - from * 256) & (all - 1); return from * 256 + (d >= all / 2 ? d - all : d); };
+      u = near(of(p.u, on_texture(p, p.u, ux, zu), on_texture(p, p.u, uy, zv)), middle(p.u, p) >> 8); v = near(of(p.v, on_texture(p, p.v, vx, zu), on_texture(p, p.v, vy, zv)), middle(p.v, p) >> 8);
     }
     uint32_t point(const At& p) const { const int shrink = size(p); int x, y; place(p, shrink, x, y); return texel(shrink, x, y); }
     // light, from its own picture: at the texture's place, at a place of its own, or by which way a bump leans. Always blended between four of its texels
@@ -343,14 +394,38 @@ class Model {
       if (o.passes || dial.late) { passing++; if (first < 0) first = i; }
     }
     work.hidden += !passing;
-    if (passing) {
+    if (passing && dial.blend && t.t.texture && S == 2 && !t.recipe) {
+      const At p = one[first].p; const Triangle::Cell cell = t.cell_of(p);
+      const uint32_t mine = t.smooth(cell, t.middle(p.u, p), t.middle(p.v, p)); const Color c = t.with(p, mine);
+      for (int i = first; i < 4; i++) if (one[i].passes || (dial.late && one[i].covered)) {
+        Color its = c; bool again = false;
+        if (i != first) {
+          int u, v; t.beside_on(p, i % 2 - first % 2, i / 2 - first / 2, u, v);
+          const uint32_t s = t.smooth(cell, u, v);
+          int off = t.stretched(cell, mine, c, u, v);
+          if (dial.same) {
+            if ((t.t.holes && (s ^ mine) >> 31) || (t.t.glow && ((s ^ mine) >> 24 & 1))) off = 256;
+            int far = 0; for (int k = 0; k < 24; k += 8) far = std::max(far, std::abs(int(s >> k & 255) - int(mine >> k & 255)));
+            off += t.scaled(far, mine, c);
+          } else its = t.with(p, s);
+          again = dial.colors == 0 || off > (fine ? 0 : dial.colors);
+        }
+        if (again) { visits++; work.colors++; }
+        if (dial.slopes && i != first && !again) one[i].p.z = t.beside(p.z, i % 2 - first % 2, i / 2 - first / 2);
+        if ((dial.late || dial.slopes) && one[i].p.z <= solid[at(one[i].p)].z) continue;
+        put(t, one[i].p, again ? t.shade(one[i].p) : its);
+      }
+    } else if (passing) {
       const At p = one[first].p; const Color c = t.shade(p);
       const bool near = dial.places && S == 2 && t.t.texture; Triangle::Steps steps; const int shrink = near ? t.size(p) : 0; int x = 0, y = 0;
       if (near) { const bool there[4] = {one[0].covered, one[1].covered, one[2].covered, one[3].covered}; steps = t.steps_from(p, first, there); t.place(p, shrink, x, y); }
       auto off = [&](int i) { return !near ? t.differs(p, c, one[i].p) : steps.far[i] ? 256 : t.apart(c, shrink, x, y, steps.x[i], steps.y[i]); };
       for (int i = first; i < S * S; i++) if (one[i].passes || (dial.late && one[i].covered)) {
-        const bool again = i != first && (dial.colors == 0 || off(i) > (fine ? 0 : dial.colors));
-        if (again && dial.own && near && !steps.far[i] && !t.recipe) { put(t, one[i].p, t.with(p, t.texel(shrink, (x + steps.x[i]) & ((1024 >> (shrink + t.smaller)) - 1), (y + steps.y[i]) & ((1024 >> (shrink + t.smaller)) - 1)))); continue; }
+        const bool own = dial.own && near && !t.recipe, again = i != first && (dial.colors == 0 || (own ? steps.far[i] : off(i) > (fine ? 0 : dial.colors)));
+        if (own && !again && i != first) {
+          if (dial.slopes) one[i].p.z = t.beside(p.z, i % 2 - first % 2, i / 2 - first / 2);
+          if (one[i].p.z <= solid[at(one[i].p)].z) continue;
+          put(t, one[i].p, t.with(p, t.texel(shrink, (x + steps.x[i]) & ((1024 >> (shrink + t.smaller)) - 1), (y + steps.y[i]) & ((1024 >> (shrink + t.smaller)) - 1)))); continue; }
         if (again) { visits++; work.colors++; }
         if (dial.slopes && !again) one[i].p.z = t.beside(p.z, i % S - first % S, i / S - first / S);
         if (dial.late || dial.slopes) { if (one[i].p.z <= solid[at(one[i].p)].z) continue; }

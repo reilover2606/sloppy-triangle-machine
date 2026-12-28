@@ -6,11 +6,11 @@ for those that would look wrong.** How wrong they may be is the budget.
 There is a model in whole numbers that draws real games and counts what a circuit would have to do, and [a circuit](#the-circuit) that draws Doom, Quake and Quake III
 completely, in simulation: from triangles in memory to a picture in memory, every pixel checked against the model.
 
-| Frames a second, both sloppy | First machine | New machine |
+| Frames a second in 1024x768, blended textures | Exact | Sloppy |
 |---|---|---|
-| Doom | 234 | 509 |
-| Quake | 175 | 357 |
-| Quake III | 60 | 140 |
+| Doom | 237 | 465 |
+| Quake | 162 | 314 |
+| Quake III | 80 | 132 |
 
 That's simulated, at an assumed 150 MHz: see [how fast](#how-fast).
 
@@ -24,7 +24,7 @@ only saves work inside a visit. That made pictures blockier, but Doom hardly fas
     make circuit       # the circuit, in simulation, against the model: random triangles. Needs Verilator
     make circuit-games # the same with frames of the three games
     make whole         # and with everything around it: triangles and pictures in memory
-    make benchmark     # how long frames of the three games take on the circuit. About ten minutes
+    make benchmark     # how long frames of the three games take on the circuit. About fifteen minutes
     make compare       # all three games: numbers, then videos side by side. Takes about twenty minutes
 
 The first time, this gets the games' code and free levels (Freedoom, LibreQuake, OpenArena). It needs a C and C++ compiler, and for videos ffmpeg and Python's Pillow.
@@ -98,7 +98,7 @@ the square, blended between four texels. Bumps aren't in the circuit.
 small processors. This one has a fixed part for it instead, `light_blend.v`, which light maps share. So models with recipes of their own can't be drawn by the circuit; the model still can. A veil's picture is like
 the recipe's but for the color, which comes from the nearest texel and isn't blended: 0.1 to 0.5% off, over five moments.
 
-Four things were left out to keep it small. The model tried each one first, and `mask-24-chip` has them all:
+Four things were left out to keep it small. The model tried each one first, and `mask-24-chip-shared` has them all:
 
 - **It decides what's hidden once, where it writes.** Looking earlier as well would take a second memory for depths, and squares would have to wait for each other.
 - **A block is judged by the triangle's nearest corner,** not by how near it gets in that block.
@@ -106,47 +106,62 @@ Four things were left out to keep it small. The model tried each one first, and 
 - **The same goes for places on the texture,** where it would be three more divisions. And only four texels are at hand: the first pixel's, and those next to it on one side,
   above or below, and between. A pixel that's on none of them goes back.
 
-What that costs, in thousands of visits for a frame (averages over five moments):
+What that costs, in thousands of visits for a frame in 1008x672, without blended textures (averages over five moments):
 
 | | Doom | off | Quake | off | Quake III | off |
 |---|---|---|---|---|---|---|
 | Without those (`mask-24`) | 271 | 0.57% | 385 | 0.78% | 718 | 0.64% |
 | The first three | 277 | 0.58% | 395 | 0.78% | 750 | 0.64% |
-| All four (`mask-24-chip`) | 281 | 0.58% | 406 | 0.77% | 786 | 0.62% |
+| All four (`mask-24-chip-shared`) | 281 | 0.58% | 406 | 0.77% | 786 | 0.62% |
 | No corrector (`mask-256-chip`) | 250 | 0.95% | 337 | 2.02% | 717 | 0.82% |
-| Own texel (`mask-24-chip-own`) | 232 | 0.66% | 327 | 1.10% | 758 | 0.93% |
+| Own texel (`mask-24-chip`) | 232 | 0.66% | 327 | 1.10% | 758 | 0.93% |
 
-The last one isn't in the circuit. There a pixel with a different texel isn't visited again, but takes its own texel with the first one's light. That saves a fifth of the visits in Doom and
-Quake, and is further off, though still closer than with no corrector.
+The last one is what the circuit does now. There a pixel with a different texel isn't visited again, but takes its own texel with the first one's light. That saves a fifth of the visits in Doom and
+Quake, and is further off, though still closer than with no corrector. Blended textures need it anyway: see below.
 
-With no budget each pixel is a visit of its own, and then the picture is the first machine's, bit by bit, but for veils.
+With no budget each pixel is a visit of its own, and then the picture without blending is the first machine's, bit by bit, but for veils.
+
+### Blended textures
+
+Close up, a texture used to show its texels as squares. Now a color is blended from the four texels around a place, as graphics cards of 1999 did it. `blend` turns that on for a whole picture.
+
+- **A square reads four texels, and each of its pixels blends them at its own place.** So there are four sets of multipliers for that in each line (`texel_blend.v`, `pixel_color.v`), and only one reader.
+- **A pixel outside of those four takes the color at their edge.** How far outside it is, times how much the four differ, says how wrong that may be, and the corrector goes back for those over the budget.
+- **Holes stay sharp.** The nearest texel says whether there is one, and holes don't bleed their color into what's around them.
+- All of it comes from one size of the texture. Blending two sizes as well, so that there's no line where one becomes the other, isn't in it.
+
+Exact with blending has its own picture to compare with: each pixel visited, each with its own four texels.
 
 **A pixel that goes back mustn't be overtaken.** With see-through things the order counts. So a block waits while one before it has pixels in common with it that may still go back.
 
 ### How fast
 
-Ten seconds of each game in 1008x672, on both circuits (`make benchmark`). The time is from handing over the list of triangles until the last pixel is in memory. Every
-pixel of the new machine was checked against the model, and of the first machine against its own.
+Ten seconds of each game in 1024x768, thirty moments of each (`make benchmark`). The time is from handing over the list of triangles until the last pixel is in memory. Every pixel was checked
+against the model.
 
-| | | Moments | A frame, on average | The slowest | Frames a second |
-|---|---|---|---|---|---|
-| Doom | First machine, exact | 10 | 4.5 ms | 6.2 ms | 220 |
-| Doom | First machine, sloppy | 10 | 4.3 ms | 6.1 ms | 234 |
-| Doom | New machine, exact | 30 | 3.6 ms | 4.2 ms | 274 |
-| Doom | New machine, sloppy | 30 | 2.0 ms | 2.5 ms | 509 |
-| Quake | First machine, exact | 10 | 6.2 ms | 7.5 ms | 161 |
-| Quake | First machine, sloppy | 10 | 5.7 ms | 6.9 ms | 175 |
-| Quake | New machine, exact | 30 | 5.2 ms | 6.9 ms | 192 |
-| Quake | New machine, sloppy | 30 | 2.8 ms | 3.6 ms | 357 |
-| Quake III | First machine, exact | 10 | 21.1 ms | 28.4 ms | 47 |
-| Quake III | First machine, sloppy | 10 | 16.6 ms | 20.6 ms | 60 |
-| Quake III | New machine, exact | 30 | 11.1 ms | 14.5 ms | 90 |
-| Quake III | New machine, sloppy | 30 | 7.1 ms | 9.0 ms | 140 |
+| | Textures | A frame, on average | The slowest | Frames a second |
+|---|---|---|---|---|
+| Doom | blended, exact | 4.2 ms | 5.0 ms | 237 |
+| Doom | blended, sloppy | 2.1 ms | 2.8 ms | 465 |
+| Doom | nearest, sloppy | 2.0 ms | 2.5 ms | 508 |
+| Quake | blended, exact | 6.2 ms | 8.3 ms | 162 |
+| Quake | blended, sloppy | 3.2 ms | 4.2 ms | 314 |
+| Quake | nearest, sloppy | 2.9 ms | 3.8 ms | 348 |
+| Quake III | blended, exact | 12.5 ms | 16.3 ms | 80 |
+| Quake III | blended, sloppy | 7.6 ms | 9.5 ms | 132 |
+| Quake III | nearest, sloppy | 7.5 ms | 9.5 ms | 134 |
 
-The first machine's times are from its own benchmark, on the branch `shaders`. They are ten other moments of the same clips.
+That assumes 150 MHz and a simulated memory: 16 bytes a clock, 250 ns until an answer, 50 ns more for another row. The game's own work, on a processor, isn't in it, and neither is
+showing the picture. Sloppy is a budget of 24 of 255.
 
-That assumes 150 MHz, and for both machines the same simulated memory: 16 bytes a clock, 250 ns until an answer, 50 ns more for another row. The game's own work, on a processor, isn't in it, and neither is
-showing the picture. Sloppy is 4x4 pixels with one color and light for the first machine, its fastest, and a budget of 24 of 255 for the new one.
+Before that, both machines drew the same clips in 1008x672, which is 14% fewer pixels, without blended textures and with the same memory. The first machine's sloppiest setting is 4x4 pixels with one color and light. Its times are ten
+other moments, from its own benchmark on the branch `shaders`. Frames a second:
+
+| | First machine, exact | First, sloppy | New machine, exact | New, sloppy |
+|---|---|---|---|---|
+| Doom | 220 | 234 | 274 | 509 |
+| Quake | 161 | 175 | 192 | 357 |
+| Quake III | 47 | 60 | 90 | 140 |
 
 **A wider way for texels.** A block of 4x4 texels used to take four clocks to get from the larger store to a line's own, and lines spent about half their time waiting. Now it takes one, the store
 answers every clock and is twice as large. With that, frames with light are faster than they were without: Quake III's slowest of three went from 10.6 to 8.2 ms.
@@ -158,19 +173,19 @@ be an eighth of the size. The games don't use them yet.
 
 On a Kria's chip, as Yosys counts (`make size`):
 
-| | All of it | A piece's machine without light | The chip has |
+| | All of it | Before textures were blended | The chip has |
 |---|---|---|---|
-| Lookup tables | 70,600 | 50,700 | 117,120 |
-| Registers | 60,500 | 45,700 | 234,240 |
-| Multipliers | 193 | 153 | 1,248 |
-| Memory blocks | 152 | 101.5 | 144 |
+| Lookup tables | 76,000 | 70,600 | 117,120 |
+| Registers | 71,100 | 60,500 | 234,240 |
+| Multipliers | 327 | 193 | 1,248 |
+| Memory blocks | 156 | 152 | 144 |
 
 The first machine with everything, recipes and the way to a screen included, was 96,000 lookup tables. Of the memory blocks, 64 are the larger store of texels, which Vivado is told to put into 8 of the chip's 64 larger
 blocks. Yosys isn't told about those. So it should fit, but only Vivado can say.
 
-**Clock speed:** `syn/speed.py` tries parts on a Lattice chip, with free tools. Before textures a whole pixel line reached 108 MHz there. Before the wider way, the new parts by themselves reached 107 (`cell_reader`), 108
-(`block_book`), 133 (`texel_steps`), 148 (`square_colors`) and 171 (`slope_unit`). `cell_reader` and `square_colors` have changed since, and light and the store haven't been tried. A line with all of them in it hasn't either, nor have the parts taken over from the first machine again. That one's
-slowest parts reached 101 to 105, and 173.7 on a Kria by Vivado, so 150 looks within reach. Only Vivado can say: `vivado -mode batch -source vivado/timing.tcl`. That script hasn't been run yet.
+**Clock speed:** `syn/speed.py` tries parts on a Lattice chip, with free tools. The slowest of those tried is `cell_reader`, with 102 MHz. `square_writer` reached 125, `texture_store` 130, `square_colors` 134, `light_blend` 150, `piece_writer` 153
+and `texel_blend` 167. A whole pixel line with textures in it hasn't finished there. The first machine's slowest parts reached 101 to 105 there, and 173.7 on a Kria by Vivado, so 150 looks within
+reach. Only Vivado can say, and it hasn't been run on this machine yet: `vivado -mode batch -source vivado/timing.tcl`.
 
 ## What this doesn't say
 

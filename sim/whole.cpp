@@ -30,12 +30,12 @@ int main(int argc, char** argv) {
     if (!make.roll(0, 3)) for (int more = 2; more--;) { const auto also = make.triangles(W, H); tris.insert(tris.end(), also.begin(), also.end()); }
     if (tris.size() > 16384) tris.resize(16384);
     for (size_t i = 0; i < tris.size(); i++) { put(&memory[list + i * 64], tris[i]); tris[i] = triangle_at(&memory[list + i * 64]); }
-    const int colors = make.budget();
-    Dial d; d.late = d.corner = d.slopes = d.places = true; d.colors = colors;
+    const int colors = make.budget(); const bool blend = make.roll(0, 3) != 0;
+    Dial d; d.late = d.corner = d.slopes = d.places = d.own = true; d.blend = blend; d.colors = colors;
     Model model(W, H, memory.data());
     for (const Tri& t : tris) model.draw(t, d);
     Counted c;
-    const std::string wrong = Whole::compare(model.finish(), machine.draw(list, uint32_t(tris.size()), W, H, colors, &c), W);
+    const std::string wrong = Whole::compare(model.finish(), machine.draw(list, uint32_t(tris.size()), W, H, colors, blend, &c), W);
     if (!wrong.empty()) { printf("FAILED: seed %d, picture %d, colors %d, %zu triangles: %s\n", seed, n, colors, tris.size(), wrong.c_str()); return 1; }
     all.clocks += c.clocks; all.triangles += c.triangles; all.copies += c.copies; all.reads += c.reads;
   }

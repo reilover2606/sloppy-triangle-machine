@@ -34,10 +34,10 @@ module piece_writer #(parameter COLS = 16) (
   reg  [2:0]  y;
   reg  [3:0]  beat;
   wire        last = out && beat == 4'd15;
+  reg         go1, last1;
   assign      pix_hold = room == 2'd0;
   assign      idle = room == 2'd2 && !addr_push && !data_push && !go1;
   // four memories, by the column's bits 3 and 1: every clock two pixels go into one of the first two, and two into one of the others
-  reg         go1, last1;
   wire [127:0] q;
   generate
     for (g = 0; g < 2; g = g + 1) begin : g_block

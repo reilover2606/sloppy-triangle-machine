@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""Doom, Quake and Quake III on the circuit: how long a frame takes, and videos of that next to the first machine.
+"""Doom, Quake and Quake III on the circuit: how long a frame takes, and videos of that.
 
   chip/benchmark.py time OUT [JOBS [GAME]]    30 moments of each clip on the circuit, every pixel checked
-  chip/benchmark.py first OUT TIMES           takes over the first machine's times, ten moments of each clip: the times.json that `make benchmark` leaves on the branch `shaders`
-  chip/benchmark.py film OUT [GAME]           every frame, side by side, with frames a second as they were at the last of those moments. Needs both times, Pillow and ffmpeg
+  chip/benchmark.py film OUT [GAME]           every frame, nearest texels and blended ones side by side, with frames a second as they were at the last of those moments. Needs the times, Pillow and ffmpeg
   chip/benchmark.py table OUT                 what came out
 
-Clips are 10 seconds at 30 frames a second, in 1008x672, and both machines had the same simulated memory. The benches come from make: see `make benchmark`."""
+Clips are 10 seconds at 30 frames a second, in 1024x768. The benches come from make: see `make benchmark`."""
 import concurrent.futures, json, os, re, shutil, subprocess, sys
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -15,7 +14,7 @@ GAMES = {  # name, what it needs, first frame, what the game is told
     "quake": ("Quake", ["build/librequake-0.09/lite"], 30, open(HERE + "/chip/quake_walk.txt").read().split()),
     "quake3": ("Quake III", ["build/openarena/openarena-0.8.8", "baseoa"], 200, ["+demo", "demo088-test1"]),
 }
-NEW = {"exact": "exact", "sloppy": "mask-24-chip"}
+NEW = {"blended, exact": "exact-blend", "blended, sloppy": "mask-24-chip-blend", "nearest, sloppy": "mask-24-chip"}
 FRAMES, MOMENTS, CHUNK = 300, 30, 5
 EVERY = FRAMES // MOMENTS
 
@@ -50,31 +49,26 @@ def time_all(out, jobs, only):
     json.dump(times, open(file, "w"), indent=1)
 
 
-def take_first(out, file):
-    times = json.load(open(file))
-    json.dump({g: {s: [t["ms"] for t in times[g][s]] for s in ("exact", "sloppy")} for g in GAMES}, open(f"{out}/first.json", "w"), indent=1)
-
-
 def film(out, only):
     from PIL import Image, ImageDraw, ImageFont
     big, small = ImageFont.load_default(40), ImageFont.load_default(22)
-    first, new = (json.load(open(f"{out}/{m}.json")) for m in ("first", "new"))
-    sides = [("First machine", "sloppy: 4x4 pixels share a color", "old-sloppy", first, (255, 170, 90)), ("New machine", "sloppy: 2x2 share, corrected", NEW["sloppy"], new, (120, 230, 140))]
+    times = json.load(open(f"{out}/new.json"))
+    sides = [("nearest texels", "sloppy, budget 24", "nearest, sloppy", (255, 170, 90)), ("blended textures", "sloppy, budget 24", "blended, sloppy", (120, 230, 140))]
     for game in [only] if only else GAMES:
-        w, h, top = 1008, 672, 64
+        w, h, top = 1024, 768, 64
         made = subprocess.Popen(["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{2 * w + 8}x{h + top}", "-framerate", "30", "-i", "-", "-c:v", "libx264", "-preset", "medium",
                                  "-crf", "20", "-pix_fmt", "yuv420p", "-movflags", "+faststart", f"{out}/{game}.mp4"], stdin=subprocess.PIPE)
         for part in range(0, FRAMES, 50):                                 # a few at a time: they're large
             def draw(side):
-                return run(out, f"film-{game}-{side[2]}", f"{HERE}/build/{game}-bench", game, f"frames 50 skip {GAMES[game][2] + part} every 1 movie try {side[2]}")[0]
+                return run(out, f"film-{game}-{NEW[side[2]]}", f"{HERE}/build/{game}-bench", game, f"frames 50 skip {GAMES[game][2] + part} every 1 movie try {NEW[side[2]]}")[0]
             with concurrent.futures.ThreadPoolExecutor(2) as pool:
                 at = list(pool.map(draw, sides))
             for i in range(50):
                 sheet = Image.new("RGB", (2 * w + 8, h + top), (16, 16, 16)); d = ImageDraw.Draw(sheet)
-                for k, (name, how, _, times, color) in enumerate(sides):
-                    ms, x = times[game]["sloppy"][(part + i) * len(times[game]["sloppy"]) // FRAMES], k * (w + 8)
+                for k, (name, how, setting, color) in enumerate(sides):
+                    ms, x = times[game][setting][(part + i) * MOMENTS // FRAMES], k * (w + 8)
                     sheet.paste(Image.open(f"{at[k]}/movie_{i:05d}.ppm"), (x, top))
-                    d.text((x + 14, 6), f"{GAMES[game][0]}, {name.lower()}", font=small, fill=(240, 240, 240)); d.text((x + 14, 33), how, font=small, fill=(150, 150, 150))
+                    d.text((x + 14, 6), f"{GAMES[game][0]}, {name}", font=small, fill=(240, 240, 240)); d.text((x + 14, 33), how, font=small, fill=(150, 150, 150))
                     d.text((x + w - 14, 8), f"{1000 / ms:.0f} FPS", font=big, fill=color, anchor="ra"); d.text((x + w - 240, 22), f"{ms:.1f} ms a frame", font=small, fill=(150, 150, 150), anchor="ra")
                 made.stdin.write(sheet.tobytes())
                 if part + i in (45, 145, 245):
@@ -88,26 +82,21 @@ def film(out, only):
 
 
 def table(out):
-    print("| | | Moments | A frame, on average | The slowest | Frames a second |\n|---|---|---|---|---|---|")
-    for g in GAMES:
-        for m, name in (("first", "First machine"), ("new", "New machine")):
-            if not os.path.exists(f"{out}/{m}.json"):
-                continue
-            for s, t in json.load(open(f"{out}/{m}.json"))[g].items():
-                ms = sum(t) / len(t)
-                print(f"| {GAMES[g][0]} | {name}, {s} | {len(t)} | {ms:.1f} ms | {max(t):.1f} ms | {1000 / ms:.0f} |")
+    print("| | Textures | A frame, on average | The slowest | Frames a second |\n|---|---|---|---|---|")
+    for g, settings in json.load(open(f"{out}/new.json")).items():
+        for s, t in settings.items():
+            ms = sum(t) / len(t)
+            print(f"| {GAMES[g][0]} | {s} | {ms:.1f} ms | {max(t):.1f} ms | {1000 / ms:.0f} |")
 
 
 if __name__ == "__main__":
     a = sys.argv[1:]
-    if len(a) < 2 or a[0] not in ("time", "first", "film", "table") or (a[0] == "first" and len(a) != 3):
+    if len(a) < 2 or a[0] not in ("time", "film", "table"):
         sys.exit(__doc__)
     place = os.path.abspath(a[1])
     os.makedirs(place, exist_ok=True)
     if a[0] == "time":
         time_all(place, int(a[2]) if len(a) > 2 else 4, a[3] if len(a) > 3 else None)
-    elif a[0] == "first":
-        take_first(place, a[2])
     elif a[0] == "film":
         film(place, a[2] if len(a) > 2 else None)
     else:

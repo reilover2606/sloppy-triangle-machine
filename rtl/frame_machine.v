@@ -10,12 +10,13 @@
 // end_frame for one clock. frame_done is high for one clock once the whole picture is in memory. Settings and addresses must not change in between, and neither
 // must the triangles: they are read again to draw them. Reset the machine after changing textures: it remembers what it has read.
 module frame_machine #(
-  parameter WIDTH  = 1008,   // both must be multiples of 8, at most 1024
-  parameter HEIGHT = 672,
+  parameter WIDTH  = 1024,   // both must be multiples of 8, at most 1024
+  parameter HEIGHT = 768,
   parameter CHUNKS = 65536   // memory for sorted triangles, in chunks of 16 with 4 bytes each, at most 2^18
 ) (
   input              clk, reset,
   input              single,           // see square_machine
+  input              blend,
   input      [7:0]   colors,
   // where things go in memory, multiples of 4096
   input      [31:0]  sort_base,        // CHUNKS * 64 bytes
@@ -156,9 +157,13 @@ module frame_machine #(
   wire [23:0] pix_at;
   wire [95:0] pix_rgb;
   wire [35:0] pix_back;
+  wire [1:0]  ev_visit, ev_back;
+  wire        ev_read;
   square_machine machine (
-    .clk(clk), .reset(reset), .single(single), .colors(colors),
+    .clk(clk), .reset(reset), .single(single), .blend(blend), .colors(colors),
+    /* verilator lint_off CMPCONST */
     .x_first({col, 6'd0}), .x_last(x_far > XLAST[9:0] ? XLAST[9:0] : x_far), .y_first({row, 6'd0}), .y_last(y_far > YLAST[9:0] ? YLAST[9:0] : y_far),
+    /* verilator lint_on CMPCONST */
     .tri_valid(q_valid && q_tri), .tri_ready(m_tri_ready), .tri_x(rec[47:0]), .tri_y(rec[95:48]), .tri_rgb(rec[167:96]), .tri_z(rec[215:168]),
     .tri_look({how[15:8] != 8'd0 && how[17], how[16] && how[15:8] != 8'd0, how[15:8]}), .tri_u(q_uv[47:0]), .tri_v(q_uv[95:48]),
     .tri_tex({how[3:0], q_uv[127:96]}), .tri_light({q_uv[253:224], q_uv[221:192], q_uv[191:160]}),
@@ -166,8 +171,6 @@ module frame_machine #(
     .pix_valid(pix_valid), .pix_at(pix_at), .pix_rgb(pix_rgb), .pix_back(pix_back), .frame_done(m_done), .pix_hold(pix_hold), .pix_row(pix_row),
     .ask_valid(t_ask), .ask_ready(t_ready), .ask_addr(t_addr), .rvalid(t_rvalid), .rdata(rdata),
     .ev_tile(), .ev_visit(ev_visit), .ev_skip(), .ev_merge(), .ev_wait(), .ev_back(ev_back), .ev_clash(), .ev_miss(), .ev_read(ev_read), .drawing());
-  wire [1:0]  ev_visit, ev_back;
-  wire        ev_read;
   piece_writer #(.COLS(COLS)) pixels (
     .clk(clk), .reset(reset), .base(picture_base), .col(out_col), .row(out_row), .pix_hold(pix_hold), .pix_row(pix_row), .pix_valid(pix_valid), .pix_at(pix_at),
     .pix_rgb(pix_rgb), .pix_back(pix_back), .idle(p_idle), .hold(w_hold), .addr_push(p_apush), .addr(p_addr), .data_push(p_dpush), .data(p_data), .data_last(p_last));

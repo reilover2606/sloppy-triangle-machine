@@ -29,6 +29,7 @@ module unsqueeze (
   delay #(.DW(9), .N(3)) hold_which (.clk(clk), .d({three2, which2}), .q({three5, which5}));
   wire [31:0]  colors5 [0:2];          // the four choices, for blue, green and red
   genvar k, i;
+  reg three3, three4;
   generate
     for (k = 0; k < 3; k = k + 1) begin : g_color
       reg  [7:0]  a2, b2, a3, b3, a4, b4, half3, half4, x5, y5, a5, b5;
@@ -52,6 +53,5 @@ module unsqueeze (
           : {!three5 || w == 2'd0 ? 8'hff : w == 2'd3 ? 8'h00 : 8'hfe, colors5[2][w*8 +: 8], colors5[1][w*8 +: 8], colors5[0][w*8 +: 8]};
     end
   endgenerate
-  reg three3, three4;
   always @(posedge clk) begin three3 <= three2; three4 <= three3; end
 endmodule

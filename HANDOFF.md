@@ -28,11 +28,11 @@ The idea of the new chip is the owner's: don't visit every pixel. Visit a square
 
 - **The model** (`chip/model.h`) is complete for what Doom, Quake and Quake III use: textures, light, recipes, see-through layers.
 - **The circuit** (`rtl/`, top `frame_machine.v`) draws all three games completely, from triangles in memory to a picture in memory. It matches the model on every pixel tried: random triangles, also
-  with a memory that stalls at random, and 90 frames of the games, at two settings each.
+  with a memory that stalls at random, and 90 frames of the games, at three settings each. Pictures are 1024x768, and textures can be blended (`blend`).
 - **Left out on purpose:** recipes and bumps. Quake III's recipe became a fixed thing, a veil (`sloppy_veil` in `chip/sloppy.h`). `check` still uses the recipe, because the first machine doesn't know veils; everything
   else uses veils (`gl_card_veils`).
 - **Not built:** registers for a processor and the way to a screen. `control` and `screen_out` on `shaders` should fit around `frame_machine` with small changes.
-- **Not known:** the real clock speed. `vivado/timing.tcl` was written without a Vivado to try it on. The whole machine was too much for the free tools in 25 minutes; one pixel line reached 108 MHz on a
+- **Not known:** the real clock speed. The owner is going to run `vivado/timing.tcl`, which was written without a Vivado to try it on. The whole machine was too much for the free tools in 25 minutes; one pixel line reached 108 MHz on a
   Lattice ECP5, where the slowest parts of the first machine reached 101 to 105 and 173.7 on a Kria.
 
 ## How textures and the corrector work
@@ -45,19 +45,17 @@ The idea of the new chip is the owner's: don't visit every pixel. Visit a square
 - `perspective_divide` gives the first pixel's exact place, `texel_steps` the change to the others' with one more division, 1 / depth, for all.
 - `cell_reader` reads four texels that touch, in one clock, also across blocks. Each line has two: one for textures, and a smaller one for light and veils, whose answers `light_blend` puts in a queue that the
   texels wait for. `texture_store` is the larger store behind all four, and gives a whole block every clock.
-- `square_colors` makes the color and decides who goes back. A pixel that goes back is a square with only that pixel, and gets its own exact depth and place.
+- `square_colors` makes the colors, one for each pixel from the four texels at hand, and decides who goes back. `texel_blend` and `pixel_color` are one pixel's part of that, four in each line. A pixel that goes back is a square with only that pixel, and gets its own exact depth and place.
 
-Everything goes through in order, also things without a texture, so `square_writer` didn't have to change. A pixel that is sent back is never sent back again.
+Everything goes through in order, also things without a texture, so `square_writer` only had to learn that a square can have four colors. A pixel that is sent back is never sent back again.
 
 ## Next
 
 1. **Memory** is what holds Quake III up: more than half of its clocks are taken. Squeezed textures are an eighth of the size, and the circuit reads them already (`engine/squeeze.h` on `shaders` makes them); the games' side would have to
    write them, and pictures get a little worse. Doom is close to another limit: the picture alone takes 1.1 ms to go out.
-2. **Vivado.** Nothing of this has been through it. The store's and `cell_reader`'s 512 bit wide queues are where a surprise in size or speed is likeliest.
+2. **Vivado.** Nothing of this has been through it. When the owner sends `build/vivado/timing.txt`: put the speed into `MHZ` in `sim/whole.h` and run the benchmark again, as every FPS assumes 150. The store's and `cell_reader`'s 512 bit wide
+   queues are where a surprise in size or speed is likeliest. `cell_reader` is the slowest part on the Lattice chip: its texels go from the memory through a 16 to 1 choice in one clock.
 3. **Registers and a screen,** once there is a board.
-
-An option for the owner to decide: a pixel whose texel is at hand could take it, with the first one's light, and not be visited again (`mask-24-chip-own` in the model). A fifth fewer visits in Doom and Quake,
-but further off. 
 
 After that, in no fixed order: a steady frame rate, by letting the budget follow the time that's left; the looks of the first machine (ink, paper, soft edges, shadow maps).
 
@@ -67,7 +65,7 @@ After that, in no fixed order: a steady frame rate, by letting the budget follow
     make circuit         # the circuit against the model, random triangles
     make circuit-games   # the same with nine game frames. Leaves what the circuit drew in build/frames/*_circuit.ppm
     make whole           # the whole machine, with a memory that stalls at random
-    make benchmark       # 30 moments of each game on the circuit, about ten minutes. For videos see chip/benchmark.py; it needs the first machine's times too
+    make benchmark       # 30 moments of each game on the circuit, about fifteen minutes. For videos see chip/benchmark.py
     make size            # what it takes on a Kria, by Yosys
     syn/speed.py pixel_line      # clock speed of one part on an ECP5, a few minutes
     make doom            # or quake, quake3: pictures from the model
@@ -77,6 +75,9 @@ After that, in no fixed order: a steady frame rate, by letting the budget follow
 
 ## What isn't obvious
 
+- **Two exact pictures.** `exact` is the first machine's, with the nearest texel. `exact-blend` is the same with blended textures, which the first machine doesn't have, so only the model says what's right there.
+- **Verilator and Yosys let a wire be used before it's declared;** Vivado takes it for a new one of a single bit. `iverilog -g2005 -Wall -s frame_machine -o /dev/null rtl/*.v` warns of that ("implicit definition"). Try it before Vivado.
+- **Don't write `all[which*24 +: 24]`.** Yosys can make a multiplier of it. `one_of` in `square_colors.v` is a plain choice.
 - **Exact means exact.** With no budget the model gives the first machine's picture bit by bit (`old/golden.h`), and `check` enforces it. It has caught real faults that "0.00% off" hid. Keep it.
 - **Change the model first,** measure what it does to visits and picture, then build it.
 - **Larger depth is nearer.** 0 means nothing's there.
@@ -90,6 +91,8 @@ After that, in no fixed order: a steady frame rate, by letting the budget follow
 - **LibreQuake's demos only have a still camera,** so Quake uses the walk in `chip/quake_walk.txt`.
 
 ## Planted mistakes
+
+For blended textures, 12: all were caught.
 
 For light, veils, the wider way for texels and the whole machine, 24: 23 were caught, one of them (the store asking memory for more than it has room for) only by `make whole`, whose memory is less willing. The other
 notes a piece's number at a row's last pixel and not at every one, which gives the same number.

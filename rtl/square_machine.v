@@ -7,6 +7,7 @@
 module square_machine #(parameter LW = 10) (
   input              clk, reset,
   input              single,          // no budget: every pixel gets a color of its own
+  input              blend,           // textures are blended between texels, and not the nearest one
   input      [7:0]   colors,          // the budget: how far off a color may be, of 255, before the corrector goes there. From 1
   input      [9:0]   x_first, y_first,    // multiples of 64
   input      [9:0]   x_last, y_last,      // up to 63 more
@@ -133,7 +134,7 @@ module square_machine #(parameter LW = 10) (
       wire [95:0]    out_rgb;
       wire [8*L-1:0] out_layers;
       pixel_line #(.EW(EW), .DW(DW), .SL(SL), .LW(LW), .L(L), .BITS(BITS)) line (
-        .clk(clk), .reset(reset), .single(single), .colors(colors), .tile_valid(tile_valid && owner == g[0]), .tile_ready(l_ready[g]), .tile_mask(tile_mask),
+        .clk(clk), .reset(reset), .single(single), .blend(blend), .colors(colors), .tile_valid(tile_valid && owner == g[0]), .tile_ready(l_ready[g]), .tile_mask(tile_mask),
         .tile_x(tile_x[2:0]), .tile_y(tile_y[2:0]), .tile_e(tile_e), .tile_slot(tile_slot), .gone(gone[2*g +: 2]), .gone_slot(gone_slot[2*SL*g +: 2*SL]),
         .tri_we(slot_we), .tri_slot(slot_filled), .dex(dex), .dey(dey), .area(area), .recip(recip), .slopes(slopes), .ends(ends), .z(z), .rgb(rgb), .look(look),
         .tex(tex), .uv(uv), .uv_slopes(uv_slopes), .uvz_slopes(uvz_slopes), .light(light), .size(size),

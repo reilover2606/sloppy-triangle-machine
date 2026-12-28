@@ -1,7 +1,7 @@
 // Runs the circuit and compares its pictures with the model's, every pixel.
 //   circuit random SEED PICTURES     random triangles in pieces of 64x64
 // LATE=clocks says how long memory takes to answer, 60 if it doesn't. That is a guess
-//   circuit frames FILE...           frames of a game, 1008x672, as saved by a game's bench with the option `save`. Saves what it drew next to them
+//   circuit frames FILE...           frames of a game, 1024x768, as saved by a game's bench with the option `save`. Saves what it drew next to them
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
@@ -40,10 +40,10 @@ struct Circuit {
   void tick() { reader.before(m, time); m.eval(); reader.after(m, time); m.clk = 1; m.eval(); m.clk = 0; m.eval(); if (++time > 400000000) { printf("FAILED: it hangs\n"); exit(1); } }
   static int ones(int v) { return __builtin_popcount(unsigned(v)); }
   // All pieces, one after the other. The next one's triangles go in while the last one comes out
-  std::vector<Pixel> draw(const std::vector<Piece>& pieces, int W, int H, int colors, std::mt19937* dice) {
+  std::vector<Pixel> draw(const std::vector<Piece>& pieces, int W, int H, int colors, bool blend, std::mt19937* dice) {
     std::vector<Pixel> out(size_t(W * H)); std::vector<int> seen(size_t(W * H), 0);
     size_t in = 0, done = 0, next = 0; bool ended = false; int idle = 0;
-    m.single = !colors; m.colors = uint8_t(colors ? colors : 24);
+    m.single = !colors; m.blend = blend; m.colors = uint8_t(colors ? colors : 24);
     const uint64_t start = time;
     while (done < pieces.size()) {
       const Piece* p = in < pieces.size() ? &pieces[in] : nullptr;
@@ -100,8 +100,8 @@ static std::vector<Piece> cut(const std::vector<Tri>& list, int W, int H) {
   }
   return out;
 }
-static std::vector<Pixel> model(const std::vector<Tri>& list, int W, int H, int colors, const std::vector<uint8_t>& memory, Work* work = nullptr) {
-  Dial d; d.late = d.corner = d.slopes = d.places = true; d.colors = colors;
+static std::vector<Pixel> model(const std::vector<Tri>& list, int W, int H, int colors, bool blend, const std::vector<uint8_t>& memory, Work* work = nullptr) {
+  Dial d; d.late = d.corner = d.slopes = d.places = d.own = true; d.blend = blend; d.colors = colors;
   Model m(W, H, memory.data());
   for (const Tri& t : list) m.draw(t, d);
   if (work) *work = m.work;
@@ -125,9 +125,9 @@ int main(int argc, char** argv) {
     Circuit c(memory, &dice); uint64_t skipped = 0;
     for (int n = 0; n < pictures; n++) {
       const std::vector<Tri> list = make.triangles(W, H);
-      const int colors = make.budget();
+      const int colors = make.budget(); const bool blend = make.roll(0, 3) != 0;
       Work w;
-      compare(model(list, W, H, colors, memory, &w), c.draw(cut(list, W, H), W, H, colors, &dice), W, "seed " + std::to_string(seed) + ", picture " + std::to_string(n) + ", colors " + std::to_string(colors));
+      compare(model(list, W, H, colors, blend, memory, &w), c.draw(cut(list, W, H), W, H, colors, blend, &dice), W, "seed " + std::to_string(seed) + ", picture " + std::to_string(n) + ", colors " + std::to_string(colors) + (blend ? ", blended" : ""));
       skipped += w.skipped;
     }
     printf("seed %d: %d pictures are right. %llu clocks, %llu visits, %llu blocks skipped (the model %llu), %llu merges, %llu clocks waited at the end, %llu pixels sent back, %llu clocks waited for those, %llu blocks of texels read\n", seed, pictures, (unsigned long long)c.n.clocks, (unsigned long long)c.n.visits,
@@ -135,6 +135,7 @@ int main(int argc, char** argv) {
     return 0;
   }
   if (how == "frames" && argc > 2) {
+    const int W = 1024, H = 768;
     for (int i = 2; i < argc; i++) {
       std::ifstream f(argv[i], std::ios::binary); std::vector<char> b((std::istreambuf_iterator<char>(f)), {});
       if (b.empty()) { printf("FAILED: can't read %s\n", argv[i]); return 1; }
@@ -144,17 +145,17 @@ int main(int argc, char** argv) {
       std::ifstream g(name.substr(0, name.size() - 4) + ".tex", std::ios::binary); std::vector<uint8_t> memory;
       for (uint32_t a; g.read((char*)&a, 4);) { if (memory.size() < size_t(a) + 4096) memory.resize(size_t(a) + 4096 + (8 << 20)); g.read((char*)&memory[a], 4096); }
       if (memory.empty()) { printf("FAILED: %s has no textures with it\n", argv[i]); return 1; }
-      for (int single = 0; single < 2; single++) {
-        const int colors = single ? 0 : 24;
+      for (int way = 0; way < 4; way++) {
+        const bool single = way & 1, blend = way < 2; const int colors = single ? 0 : 24;
         Circuit c(memory); Work w;
-        const auto pieces = cut(list, 1008, 672);
+        const auto pieces = cut(list, W, H);
         size_t sent = 0; for (auto& p : pieces) sent += p.list.size();
-        const auto got = c.draw(pieces, 1008, 672, colors, nullptr);
-        compare(model(list, 1008, 672, colors, memory, &w), got, 1008, argv[i]);
-        std::ofstream p(name.substr(0, name.size() - 4) + (single ? "_circuit_exact.ppm" : "_circuit.ppm"), std::ios::binary);
-        p << "P6\n1008 672\n255\n"; for (auto& q : got) { const char b[3] = {char(q.r), char(q.g), char(q.b)}; p.write(b, 3); }
+        const auto got = c.draw(pieces, W, H, colors, blend, nullptr);
+        compare(model(list, W, H, colors, blend, memory, &w), got, W, argv[i]);
+        std::ofstream p(name.substr(0, name.size() - 4) + (blend ? "" : "_nearest") + (single ? "_circuit_exact.ppm" : "_circuit.ppm"), std::ios::binary);
+        p << "P6\n" << W << " " << H << "\n255\n"; for (auto& q : got) { const char b[3] = {char(q.r), char(q.g), char(q.b)}; p.write(b, 3); }
         if (!p) { printf("FAILED: can't save the picture of %s\n", argv[i]); return 1; }
-        printf("%-14s %-6s %6zu triangles, %6zu to pieces, %7llu clocks = %5.2f ms at 150 MHz, %7llu visits (the model %7llu), %6llu blocks skipped (%6llu), %6llu merges, %6llu waited, %6llu sent back, %6llu waited for those, %6llu blocks of texels, %6llu from memory\n", name.substr(name.rfind('/') + 1).c_str(), single ? "exact" : "shared",
+        printf("%-14s %-7s %-6s %6zu triangles, %6zu to pieces, %7llu clocks = %5.2f ms at 150 MHz, %7llu visits (the model %7llu), %6llu blocks skipped (%6llu), %6llu merges, %6llu waited, %6llu sent back, %6llu waited for those, %6llu blocks of texels, %6llu from memory\n", name.substr(name.rfind('/') + 1).c_str(), blend ? "blended" : "nearest", single ? "exact" : "shared",
                list.size(), sent, (unsigned long long)c.n.clocks, double(c.n.clocks) / 150e3, (unsigned long long)c.n.visits, (unsigned long long)w.clocks, (unsigned long long)c.n.skips, (unsigned long long)w.skipped,
                (unsigned long long)c.n.merges, (unsigned long long)c.n.waits, (unsigned long long)c.n.backs, (unsigned long long)c.n.clashes, (unsigned long long)c.n.misses, (unsigned long long)c.n.reads);
       }
