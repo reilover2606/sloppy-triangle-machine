@@ -117,8 +117,9 @@ At 100 MHz, with 4 textures, 1-clock colors and memory like a Kria's, `make scre
 ## Vivado and the KV260
 
 `timing.tcl` works in Vivado 2025.2. Aiming for 150 MHz, with textures and two pipes, at 1008x672, it found
-**173.7 MHz for the machine** and 181.2 MHz for the screen side, by itself on a K26. With an earlier version, before
-Doom, `build.tcl` built the whole KV260 design too, with every signal in time at 150 MHz. **It has not run on a board yet.**
+**173.7 MHz for the machine** and 181.2 MHz for the screen side, by itself on a K26. `build.tcl`
+built the whole KV260 design with recipes and eight cooks, with every signal in time at 150 MHz: up to 166.9 MHz for the
+machine and 161.8 MHz for the screen side. **It has not run on a board yet.**
 
 You need Vivado's free Standard edition, with *Zynq UltraScale+ MPSoCs* ticked in the installer (and
 *Kria SOMs*, if it is listed). Open a terminal in this folder. On Linux, first run
@@ -1053,8 +1054,10 @@ Whole frames, 1008x672 at 150 MHz with a budget of 4 pixels, and every pixel is 
 - **A frame takes longer than its colors.** The machine goes square by square. Where there's only paper, it goes at the speed of writing the picture, and
   the kitchen has nothing to do. With `sloppier` it's completely empty for about half of the time on the bottle, helmet and corset, so a faster kitchen wouldn't help those much.
 - **It fits on a Kria, and runs at up to 168.5 MHz** with eight cooks, says Vivado's `timing.tcl` with `-tclargs recipes 1` when it aims for 150. So the times above are within reach. It uses 82% of the
-  logic, 94% of the small memory blocks, 81% of the large ones and 25% of the multipliers, and 99% of the chip's logic groups have something in them. So there's little room for more, and the design for the
-  whole board, with everything around the machine, hasn't been built with recipes yet: see [step 2](#vivado-and-the-kv260). The slowest path is a single wire across the chip, from where pixels enter the kitchen to a cook. Right behind it is the
+  logic, 94% of the small memory blocks, 81% of the large ones and 25% of the multipliers, and 99% of the chip's logic groups have something in them. So there's little room for more.
+- **The design for the whole board fits too,** at up to 166.9 MHz: see [step 2](#vivado-and-the-kv260). Everything around the machine takes only 2,300 of the 117,120 lookup tables and no memory blocks, which
+  makes 84% of the logic. The slowest paths are single wires across the chip, not calculations.
+- By itself, the machine's slowest path is a single wire across the chip, from where pixels enter the kitchen to a cook. Right behind it is the
   decision which cook gets the next block.
 - With four cooks (`cooks 4`) the machine is smaller. Frames take 1.3 to 1.5 times as long with `everything`, but only 1.2 times with `sloppier`.
 
@@ -1087,7 +1090,7 @@ reach 6,300 places in one clock. Triangle setup lost a similar one, with 2,400 p
 
 **On a Kria's chip it runs at up to 173.7 MHz** with two pipes and everything up to the faster small triangles, says Vivado's `timing.tcl` when it aims for
 150. So the 150 MHz that all times above assume is within reach. That was without recipes; [with them](#recipes-on-the-machine) it's 168.5. Vivado stops trying at its goal, so the limit may be higher.
-That is the machine by itself; the design for the whole board still has to be built with this version.
+That is the machine by itself, without recipes.
 Before glass, shine, bumps, shadows, colors and faster small triangles it was 172.8 MHz, so those cost no speed.
 
 The ECP5 is too small for it: two pipes don't fit, and with one the open tools don't manage to connect all the wires.
