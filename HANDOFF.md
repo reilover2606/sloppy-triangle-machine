@@ -32,7 +32,7 @@ The idea of the new chip is the owner's: don't visit every pixel. Visit a square
 - **Left out on purpose:** recipes and bumps. Quake III's recipe became a fixed thing, a veil (`sloppy_veil` in `chip/sloppy.h`). `check` still uses the recipe, because the first machine doesn't know veils; everything
   else uses veils (`gl_card_veils`).
 - **Not built:** registers for a processor and the way to a screen. `control` and `screen_out` on `shaders` should fit around `frame_machine` with small changes.
-- **Clock speed:** 177.9 MHz on a Kria K26 by Vivado, when aimed at 150. The owner ran it. `MHZ` in `sim/whole.h` is 177 since then. It takes half of the lookup tables and 70% of the memory blocks.
+- **Clock speed:** 221.7 MHz on a Kria K26 by Vivado, when aimed at 200. The owner ran it. `MHZ` in `sim/whole.h` is 221 since then. It takes half of the lookup tables and 70% of the memory blocks.
 
 ## How textures and the corrector work
 
@@ -52,8 +52,7 @@ Everything goes through in order, also things without a texture, so `square_writ
 
 1. **Memory** is what holds Quake III up: more than half of its clocks are taken. Squeezed textures are an eighth of the size, and the circuit reads them already (`engine/squeeze.h` on `shaders` makes them); the games' side would have to
    write them, and pictures get a little worse. Doom is close to another limit: the picture alone takes 1.1 ms to go out.
-2. **Vivado again,** aimed at 200, to find the real limit. The slowest path of the first run was only wire, a slot's number going to 1,392 places, and `tri_field` keeps copies of it since then. What comes after that isn't known: the
-   report's ten slowest paths were all that one.
+2. **Clock speed,** if more is wanted: Vivado reached its goal of 200, so the limit may be higher still. The list at the top of the paths in `build/vivado/timing.txt` says what's slowest.
 3. **Registers and a screen,** once there is a board.
 
 After that, in no fixed order: a steady frame rate, by letting the budget follow the time that's left; the looks of the first machine (ink, paper, soft edges, shadow maps).

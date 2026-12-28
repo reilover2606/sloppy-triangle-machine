@@ -12,7 +12,7 @@ completely, in simulation: from triangles in memory to a picture in memory, ever
 | Quake | 162 | 314 |
 | Quake III | 80 | 132 |
 
-That's simulated, at 150 MHz. Vivado says 177.9 is possible: see [how fast](#how-fast).
+That's simulated, at 150 MHz. Vivado says 221.7 is possible: see [how fast](#how-fast).
 
 The first machine, with its circuit in Verilog, is on the branches `main` and `shaders`. It visits every pixel of every triangle, one at a time, and its sloppiness
 only saves work inside a visit. That made pictures blockier, but Doom hardly faster (4.5 ms a frame, 4.3 with sloppiness), because the visits were what took the time.
@@ -152,7 +152,7 @@ against the model.
 | Quake III | blended, sloppy | 7.6 ms | 9.5 ms | 132 |
 | Quake III | nearest, sloppy | 7.5 ms | 9.5 ms | 134 |
 
-These times were taken at an assumed 150 MHz, before Vivado gave 177.9, and with a simulated memory: 16 bytes a clock, 250 ns until an answer, 50 ns more for another row. The game's own work, on a processor, isn't in it, and neither is
+These times were taken at an assumed 150 MHz, before Vivado gave 221.7, and with a simulated memory: 16 bytes a clock, 250 ns until an answer, 50 ns more for another row. The game's own work, on a processor, isn't in it, and neither is
 showing the picture. Sloppy is a budget of 24 of 255.
 
 Before that, both machines drew the same clips in 1008x672, which is 14% fewer pixels, without blended textures and with the same memory. The first machine's sloppiest setting is 4x4 pixels with one color and light. Its times are ten
@@ -186,8 +186,8 @@ So it fits, with half of the chip's lookup tables left. The first machine with e
 
 **Clock speed:** `syn/speed.py` tries parts on a Lattice chip, with free tools. The slowest of those tried is `cell_reader`, with 102 MHz. `square_writer` reached 125, `texture_store` 130, `square_colors` 134, `light_blend` 150, `piece_writer` 153
 and `texel_blend` 167. A whole pixel line with textures in it hasn't finished there. The first machine's slowest parts reached 101 to 105 there, and 173.7 on a Kria by Vivado.
-**Vivado, on a Kria K26: 177.9 MHz,** when aimed at 150 (`vivado -mode batch -source vivado/timing.tcl`). It's the whole machine by itself, placed and routed, but not on a board. The slowest path was almost all wire: the number of the slot
-that a triangle goes to, sent to 1,392 places. `tri_field.v` keeps copies of it since then, which hasn't been through Vivado yet.
+**Vivado, on a Kria K26: 221.7 MHz,** when aimed at 200 (`vivado -mode batch -source vivado/timing.tcl -tclargs mhz 200`). It's the whole machine by itself, placed and routed, but not on a board. The first run, aimed at 150, gave
+177.9. Its slowest path was almost all wire: the number of the slot that a triangle goes to, sent to 1,392 places. Now `tri_field.v` keeps copies of it.
 
 ## What this doesn't say
 

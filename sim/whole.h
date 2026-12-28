@@ -7,8 +7,8 @@
 
 struct Counted { double ms = 0; uint32_t triangles = 0, copies = 0, visits = 0, backs = 0, reads = 0, sorting = 0; uint64_t clocks = 0, read_beats = 0, write_beats = 0; };
 
-// The clock is what Vivado says it reaches on a Kria K26, 177.9 MHz, rounded down. Memory is as in the first machine's benchmark: 250 ns until an answer, 50 ns more for another row
-enum { MHZ = 177 };
+// The clock is what Vivado says it reaches on a Kria K26, 221.7 MHz, rounded down. Memory is as in the first machine's benchmark: 250 ns until an answer, 50 ns more for another row
+enum { MHZ = 221 };
 static const Speed DDR{"", (MHZ * 250 + 999) / 1000, (MHZ * 50 + 999) / 1000, 1};
 
 class Whole {
