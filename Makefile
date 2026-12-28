@@ -1,4 +1,4 @@
-# The new machine, so far a model in software. See README.md
+# The new machine: a model in software, and the first part of its circuit. See README.md
 CXXFLAGS := -std=c++17 -O2 -Wall -Wextra
 MODEL := chip/model.h chip/game.h chip/sloppy.h $(wildcard old/*.h)
 .PHONY: all
@@ -127,3 +127,24 @@ quake3: build/quake3-bench | $(QUAKE3_DATA)
 compare: build/doom-bench build/quake-bench build/quake3-bench | $(WAD) $(QUAKE_DATA) $(QUAKE3_DATA)
 	python3 chip/compare.py numbers build/pictures-corrector exact mask-24-one-all mask-24 mask-64 mask-24-x4 guess-0-24 guess-4-24 old-sloppy
 	python3 chip/compare.py film build/pictures-corrector old-sloppy mask-24
+
+# The circuit, against the model: random triangles, then three frames of each game. Every pixel has to be the same
+LINT := -Wall -Wno-UNUSEDSIGNAL -Wno-PINCONNECTEMPTY
+build/circuit/bench: $(wildcard rtl/*.v) sim/circuit.cpp $(MODEL)
+	mkdir -p build/circuit
+	verilator --cc --exe --build -j 0 -O3 --x-assign unique --x-initial unique $(LINT) --top-module square_machine -CFLAGS "-std=c++17 -O2" \
+	  --Mdir build/circuit -o bench $(wildcard rtl/*.v) $(CURDIR)/sim/circuit.cpp
+.PHONY: circuit circuit-games size
+circuit: build/circuit/bench
+	seq 1 12 | xargs -P4 -I% $< random % 40
+circuit-games: build/circuit/bench build/doom-bench build/quake-bench build/quake3-bench | $(WAD) $(QUAKE_DATA) $(QUAKE3_DATA)
+	mkdir -p build/frames
+	build/doom-bench $(WAD) build/frames frames 3 skip 750 every 100 save -- -playdemo demo1 > /dev/null
+	build/quake-bench $(QUAKE_DATA) build/frames frames 3 skip 80 every 100 save -- $$(cat chip/quake_walk.txt) > /dev/null
+	build/quake3-bench $(QUAKE3_DATA) $(QUAKE3_GAME) build/frames frames 3 skip 250 every 100 save -- +demo demo088-test1 > /dev/null
+	ls build/frames/*.tri | xargs -P4 -n1 $< frames
+# How large it is on a Kria's chip, as Yosys counts
+size:
+	mkdir -p build
+	yosys -q -p "read_verilog -DYOSYS rtl/*.v; synth_xilinx -family xcup -top square_machine; tee -o build/size.txt stat"
+	tail -32 build/size.txt

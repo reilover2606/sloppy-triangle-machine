@@ -24,6 +24,10 @@ struct Dial {
   int edges = 0;             // guess: a square may have so many pixels wrong before it's corrected
   bool four = true;          // see-through pixels of a square are sorted in all at once. false: one by one
   bool look = true;          // blocks of 8x8 that are hidden altogether get no visits. false: they do
+  // Three things that make the circuit smaller, see README.md. The circuit does all three
+  bool late = false;         // a visit doesn't know yet what's hidden: that's decided when it writes. So hidden pixels are corrected too
+  bool corner = false;       // a block is judged by the triangle's nearest corner, and not by how near it gets in that block
+  bool slopes = false;       // pixels that share a color get their depth from the first one's, by how the triangle slopes, and not by dividing
   int colors = 0;            // colors may be so far off, of 255. 0: always corrected, 256: never. Of things marked SLOPPY_FINE, such as writing, only texels that are the same are shared
 };
 struct Work {
@@ -56,7 +60,7 @@ class Model {
       int covered = 0;
       for (int y = std::max(Y, t.y0); y <= std::min(Y + 7, t.y1); y++) for (int x = std::max(X, t.x0); x <= std::min(X + 7, t.x1); x++) covered += t.covers(x, y);
       work.old_visits += uint64_t(covered); work.blocks += covered > 0;
-      if (dial.look && t.nearest(X, Y) <= farthest(X, Y)) { work.skipped += covered > 0; continue; }
+      if (dial.look && (dial.corner ? t.high : t.nearest(X, Y)) <= farthest(X, Y)) { work.skipped += covered > 0; continue; }
       for (int by = Y; by < Y + 8; by += S) for (int bx = X; bx < X + 8; bx += S) square(t, bx, by, dial);
     }
   }
@@ -84,6 +88,7 @@ class Model {
     Tri t; const Model& m;
     int64_t area, recip, flat; int x0, y0, x1, y1, smaller, even, steps; bool owns[3];
     std::unique_ptr<Shaded> recipe;
+    int zx = 0, zy = 0, low = 0, high = 0;                                // depth for a pixel to the right and one down, in 1/16, and what it's between
     Triangle(const Tri& tri, const Model& model) : t(tri), m(model) {
       area = edge(0, 1, t.x[2], t.y[2]);
       if (area <= 0) return;
@@ -91,11 +96,24 @@ class Model {
       y0 = std::max(0, floordiv(*std::min_element(t.y, t.y + 3) + 7, 16)); y1 = std::min(m.H - 1, floordiv(*std::max_element(t.y, t.y + 3) - 8, 16));
       for (int k = 0; k < 3; k++) { const int64_t dx = t.x[(k + 1) % 3] - t.x[k], dy = t.y[(k + 1) % 3] - t.y[k]; owns[k] = dy < 0 || (dy == 0 && dx < 0); }
       recip = golden_recip(uint64_t(area), 40);
+      low = std::min(t.z[0], std::min(t.z[1], t.z[2])); high = std::max(t.z[0], std::max(t.z[1], t.z[2]));
+      zx = slope(int64_t(t.z[1] - t.z[0]) * (t.y[2] - t.y[0]) + int64_t(t.z[2] - t.z[0]) * (t.y[0] - t.y[1]));
+      zy = slope(int64_t(t.z[1] - t.z[0]) * (t.x[0] - t.x[2]) + int64_t(t.z[2] - t.z[0]) * (t.x[1] - t.x[0]));
       flat = int64_t(t.u[1] - t.u[0]) * (t.v[2] - t.v[0]) - int64_t(t.v[1] - t.v[0]) * (t.u[2] - t.u[0]);
       smaller = t.texture & 15; even = std::min(8 - smaller, golden_shrink(flat, area));
       steps = golden_log(uint64_t(flat < 0 ? -flat : flat)) - golden_log(uint64_t(area)) + golden_log(uint64_t(t.z[0])) + golden_log(uint64_t(t.z[1])) + golden_log(uint64_t(t.z[2]));
       if ((t.light & 31) == 15) recipe.reset(new Shaded(m.memory, t.light & ~63u));
     }
+    // 256 * n / area, with 18 bits of each: one multiplier. n is a sixteenth of what depth changes by, times the area
+    int slope(int64_t n) const {
+      const uint64_t m = uint64_t(n < 0 ? -n : n);
+      if (!m) return 0;
+      const int top = highest_bit(uint64_t(area)), at = highest_bit(m), down = 26 + top - at;
+      const uint64_t p = (at > 17 ? m >> (at - 17) : m << (17 - at)) * uint64_t(golden_recip(uint64_t(area), top + 21) >> 4);
+      const int64_t most = 0xfffff, s = down <= 0 ? most : std::min<int64_t>(most, int64_t(p >> std::min(down, 63)));
+      return int(n < 0 ? -s : s);
+    }
+    int beside(int z, int dx, int dy) const { return std::min(high, std::max(low, (z * 16 + 8 + dx * zx + dy * zy) >> 4)); }
     int64_t edge(int a, int b, int64_t px, int64_t py) const { return int64_t(t.x[b] - t.x[a]) * (py - t.y[a]) - int64_t(t.y[b] - t.y[a]) * (px - t.x[a]); }
     bool covers(int x, int y) const {
       for (int k = 0; k < 3; k++) { const int64_t e = edge(k, (k + 1) % 3, x * 16 + 8, y * 16 + 8); if (e < 0 || (!e && !owns[k])) return false; }
@@ -263,14 +281,16 @@ class Model {
     for (int i = 0; i < S * S; i++) if (one[i].covered) {
       One& o = one[i];
       o.p = t.at(bx + i % S, by + i / S); o.passes = o.p.z > solid[at(o.p)].z;
-      if (o.passes) { passing++; if (first < 0) first = i; }
+      if (o.passes || dial.late) { passing++; if (first < 0) first = i; }
     }
     work.hidden += !passing;
     if (passing) {
       const At p = one[first].p; const Color c = t.shade(p);
-      for (int i = first; i < S * S; i++) if (one[i].passes) {
+      for (int i = first; i < S * S; i++) if (one[i].passes || (dial.late && one[i].covered)) {
         const bool again = i != first && (dial.colors == 0 || t.differs(p, c, one[i].p) > (fine ? 0 : dial.colors));
         if (again) { visits++; work.colors++; }
+        if (dial.slopes && !again) one[i].p.z = t.beside(p.z, i % S - first % S, i / S - first / S);
+        if (dial.late || dial.slopes) { if (one[i].p.z <= solid[at(one[i].p)].z) continue; }
         put(t, one[i].p, again ? t.shade(one[i].p) : c);
       }
     }
