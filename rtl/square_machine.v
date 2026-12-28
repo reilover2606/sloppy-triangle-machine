@@ -87,6 +87,29 @@ module square_machine #(parameter LW = 10) (
     .tile_slot(tile_slot), .slot(slot), .slot_we(slot_we), .slot_filled(slot_filled), .slot_free(slot_free),
     .tile_added(tile_added), .slot_added(slot_added), .idle(walker_idle), .walking(), .walking_slot(), .tile_tested(ev_tile));
 
+  // Its numbers go to both lines, which can be far away, so they get a clock for that. Each line has its own copy of where to put them. See tri_field
+  (* keep *) reg [1:0]    line_we;
+  (* keep *) reg [SL-1:0] line_slot0, line_slot1;
+  reg  [3*DW-1:0] far_dex;
+  reg  [3*DW-1:0] far_dey;
+  reg  [EW-1:0] far_area;
+  reg  [41-1:0] far_recip;
+  reg  [42-1:0] far_slopes;
+  reg  [32-1:0] far_ends;
+  reg  [48-1:0] far_z;
+  reg  [72-1:0] far_rgb;
+  reg  [LW-1:0] far_look;
+  reg  [36-1:0] far_tex;
+  reg  [192-1:0] far_uv;
+  reg  [100-1:0] far_uv_slopes;
+  reg  [42-1:0] far_uvz_slopes;
+  reg  [92-1:0] far_light;
+  reg  [20-1:0] far_size;
+  always @(posedge clk) begin
+    line_we <= {2{slot_we}}; line_slot0 <= slot_filled; line_slot1 <= slot_filled;
+    far_dex <= dex; far_dey <= dey; far_area <= area; far_recip <= recip; far_slopes <= slopes; far_ends <= ends; far_z <= z; far_rgb <= rgb; far_look <= look; far_tex <= tex; far_uv <= uv; far_uv_slopes <= uv_slopes; far_uvz_slopes <= uvz_slopes; far_light <= light; far_size <= size;
+  end
+
   // How many blocks of each slot's triangle aren't finished. A slot is free again at 0.
   reg  [6:0]      left_of [0:(1<<SL)-1];
   wire [3:0]      gone;
@@ -136,8 +159,8 @@ module square_machine #(parameter LW = 10) (
       pixel_line #(.EW(EW), .DW(DW), .SL(SL), .LW(LW), .L(L), .BITS(BITS)) line (
         .clk(clk), .reset(reset), .single(single), .blend(blend), .colors(colors), .tile_valid(tile_valid && owner == g[0]), .tile_ready(l_ready[g]), .tile_mask(tile_mask),
         .tile_x(tile_x[2:0]), .tile_y(tile_y[2:0]), .tile_e(tile_e), .tile_slot(tile_slot), .gone(gone[2*g +: 2]), .gone_slot(gone_slot[2*SL*g +: 2*SL]),
-        .tri_we(slot_we), .tri_slot(slot_filled), .dex(dex), .dey(dey), .area(area), .recip(recip), .slopes(slopes), .ends(ends), .z(z), .rgb(rgb), .look(look),
-        .tex(tex), .uv(uv), .uv_slopes(uv_slopes), .uvz_slopes(uvz_slopes), .light(light), .size(size),
+        .tri_we(line_we[g]), .tri_slot(g == 0 ? line_slot0 : line_slot1), .dex(far_dex), .dey(far_dey), .area(far_area), .recip(far_recip), .slopes(far_slopes), .ends(far_ends), .z(far_z), .rgb(far_rgb), .look(far_look),
+        .tex(far_tex), .uv(far_uv), .uv_slopes(far_uv_slopes), .uvz_slopes(far_uvz_slopes), .light(far_light), .size(far_size),
         .ask_valid(l_ask[2*g +: 2]), .ask_ready(l_ask_ready[2*g +: 2]), .ask_addr(l_addr[g*64 +: 64]), .rvalid(l_rvalid[2*g +: 2]), .rdata(l_data),
         .fresh(turn), .front(front), .out_wipe(v_out[1] && out_late[0]), .out_waddr(out_late[9:1]), .out_raddr(out_count[9:1]),
         .out_depths(out_depths), .out_rgb(out_rgb), .out_layers(out_layers), .idle(l_idle[g]),

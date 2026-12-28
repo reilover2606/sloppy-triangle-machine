@@ -136,7 +136,7 @@ module pixel_line #(parameter EW = 36, parameter DW = 21, parameter SL = 5, para
   wire [3:0]      r_more = r_mask & (r_mask - 4'd1);
   wire            r_free = !r_valid || (!hold && r_more == 4'd0);
   // there is room for every square that can be on its way
-  sync_fifo #(.DW(TL+8), .LOG(8), .STYLE("block")) backs (
+  sync_fifo #(.DW(TL+8), .LOG(8), .STYLE("distributed")) backs (      // a memory block's answer comes too late in the clock to look something up with it
     .clk(clk), .reset(reset), .push(back_valid), .pop(!r_empty && r_free), .din(back_what), .head({again, r_square_in, r_mask_in}), .empty(r_empty), .quiet(), .nearly_full());
   reg  [3:0]      q_square, q_mask;
   reg  [1:0]      q_first;

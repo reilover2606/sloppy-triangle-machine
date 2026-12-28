@@ -3,7 +3,7 @@
 // triangle, a clock before it's needed.
 //
 // It writes a clock after it's told to. Every table has its own copy of where to, close by: one for all of them had to cross the whole chip, and by Vivado
-// that was the slowest path there was. "keep" stops the tools from sharing one again. A triangle's first tile takes at least seven clocks to get to a pixel
+// that was the slowest path there was. "keep" stops the tools from sharing one again. It's the second clock on the way, see square_machine. A triangle's first tile takes at least seven to get to a pixel
 // line, so nothing's read too early.
 module tri_field #(parameter DW = 8, parameter SL = 5) (
   input               clk, we,
