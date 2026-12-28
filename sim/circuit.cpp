@@ -1,7 +1,9 @@
 // Runs the circuit and compares its pictures with the model's, every pixel.
 //   circuit random SEED PICTURES     random triangles in pieces of 64x64
-//   circuit frames FILE...           frames of a game, 1008x672, as saved by a game's bench with the option `save`. Without light maps and recipes so far
+// LATE=clocks says how long memory takes to answer, 60 if it doesn't. That is a guess
+//   circuit frames FILE...           frames of a game, 1008x672, as saved by a game's bench with the option `save`. Without light maps and recipes so far. Saves what it drew next to them
 #include <cstdio>
+#include <cstdlib>
 #include <deque>
 #include <fstream>
 #include <random>
@@ -15,7 +17,7 @@ struct Tally { uint64_t clocks = 0, tiles = 0, visits = 0, skips = 0, merges = 0
 
 // Memory that textures are read from: 16 bytes a clock, the first ones some clocks after they were asked for. With dice it's also busy now and then
 struct Reader {
-  const std::vector<uint8_t>* bytes = nullptr; int late = 60; std::mt19937* dice = nullptr;
+  const std::vector<uint8_t>* bytes = nullptr; int late = getenv("LATE") ? std::max(1, atoi(getenv("LATE"))) : 60; std::mt19937* dice = nullptr;
   struct Beat { uint64_t when; uint32_t at; };
   std::deque<Beat> line; uint64_t last = 0;
   void before(Vsquare_machine& m, uint64_t now) {
@@ -120,7 +122,7 @@ int main(int argc, char** argv) {
     std::vector<uint8_t> memory(16 << 20);
     for (size_t i = 0; i < memory.size(); i += 4) {
       static int base = 0, wide = 0;
-      if (i % 1024 == 0) { base = roll(0, 200); const int w[5] = {0, 6, 30, 55, 255}; wide = w[roll(0, 4)]; }
+      if (i % 1024 == 0) { base = roll(0, 4) ? roll(0, 200) : 0; const int w[5] = {0, 6, 30, 55, 255}; wide = w[roll(0, 4)]; }
       for (size_t k = 0; k < 3; k++) memory[i + k] = uint8_t(std::min(255, base + roll(0, wide)));
       memory[i + 3] = roll(0, 5) ? 255 : uint8_t(roll(0, 255));
     }
@@ -163,7 +165,20 @@ int main(int argc, char** argv) {
           if (!((ox / 64 + oy / 64 * 3) % 2)) full(one, 40000);          // in the others it stays open, and what's behind has to show
         }
       }
-      const int colors = !roll(0, 2) ? 0 : roll(0, 1) ? 24 : roll(1, 255);
+      if (!roll(0, 5)) {                                                 // a crowd: more tiny triangles than there are slots, each with a texture that has to be read first, all over the same few places
+        list.clear();
+        const int cx = roll(0, W - 40), cy = roll(0, H - 40), see = roll(0, 1);
+        for (int i = 1200; i--;) {
+          Tri t;
+          const int x = (cx + i * 7 % 40) * 16, y = (cy + i / 6 * 5 % 40) * 16, z = roll(1000, 60000), size = roll(1, 6) * 16;
+          t.x[0] = x; t.y[0] = y; t.x[1] = x + size; t.y[1] = y; t.x[2] = x; t.y[2] = y + size;
+          t.texture = uint32_t(roll(1, 160000) * 64) | uint32_t(roll(0, 6)); t.perspective = roll(0, 1); t.opacity = see ? roll(1, 255) : 0;
+          const int u = roll(0, 30000), v = roll(0, 30000), wide = roll(100, 3000);
+          for (int k = 0; k < 3; k++) { t.z[k] = std::min(65535, z + roll(0, 300)); t.u[k] = u + (k == 1) * wide; t.v[k] = v + (k == 2) * wide; for (int q = 0; q < 3; q++) t.c[k][q] = uint8_t(roll(0, 255)); }
+          list.push_back(t);
+        }
+      }
+      const int colors = !roll(0, 2) ? 0 : roll(0, 1) ? 24 : roll(0, 5) ? roll(1, 255) : 255;
       Work w;
       compare(model(list, W, H, colors, memory, &w), c.draw(cut(list, W, H), W, H, colors, &dice), W, "seed " + std::to_string(seed) + ", picture " + std::to_string(n) + ", colors " + std::to_string(colors));
       skipped += w.skipped;
@@ -187,7 +202,11 @@ int main(int argc, char** argv) {
         Circuit c(memory); Work w;
         const auto pieces = cut(list, 1008, 672);
         size_t sent = 0; for (auto& p : pieces) sent += p.list.size();
-        compare(model(list, 1008, 672, colors, memory, &w), c.draw(pieces, 1008, 672, colors, nullptr), 1008, argv[i]);
+        const auto got = c.draw(pieces, 1008, 672, colors, nullptr);
+        compare(model(list, 1008, 672, colors, memory, &w), got, 1008, argv[i]);
+        std::ofstream p(name.substr(0, name.size() - 4) + (single ? "_circuit_exact.ppm" : "_circuit.ppm"), std::ios::binary);
+        p << "P6\n1008 672\n255\n"; for (auto& q : got) { const char b[3] = {char(q.r), char(q.g), char(q.b)}; p.write(b, 3); }
+        if (!p) { printf("FAILED: can't save the picture of %s\n", argv[i]); return 1; }
         printf("%-14s %-6s %6zu triangles, %6zu to pieces, %7llu clocks = %5.2f ms at 150 MHz, %7llu visits (the model %7llu), %6llu blocks skipped (%6llu), %6llu merges, %6llu waited, %6llu sent back, %6llu waited for those, %6llu blocks of texels, %6llu from memory\n", name.substr(name.rfind('/') + 1).c_str(), single ? "exact" : "shared",
                list.size(), sent, (unsigned long long)c.n.clocks, double(c.n.clocks) / 150e3, (unsigned long long)c.n.visits, (unsigned long long)w.clocks, (unsigned long long)c.n.skips, (unsigned long long)w.skipped,
                (unsigned long long)c.n.merges, (unsigned long long)c.n.waits, (unsigned long long)c.n.backs, (unsigned long long)c.n.clashes, (unsigned long long)c.n.misses, (unsigned long long)c.n.reads);

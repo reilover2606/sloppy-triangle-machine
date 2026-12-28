@@ -3,8 +3,8 @@
 A graphics card that may be a little wrong. This branch starts it over, around one idea: **don't visit every pixel. Visit a square of four, then send a corrector back
 for those that would look wrong.** How wrong they may be is the budget.
 
-There is a model in whole numbers that draws real games and counts what a circuit would have to do, and [the first part of the circuit](#the-circuit-so-far): everything
-but textures.
+There is a model in whole numbers that draws real games and counts what a circuit would have to do, and [a circuit](#the-circuit-so-far) that does all of it but light maps
+and recipes.
 
 The first machine, with its circuit in Verilog, is on the branches `main` and `shaders`. It visits every pixel of every triangle, one at a time, and its sloppiness
 only saves work inside a visit. That made pictures blockier, but Doom hardly faster (4.5 ms a frame, 4.3 with sloppiness), because the visits were what took the time.
@@ -70,48 +70,72 @@ Pixels that add nothing, a third of all smoke's, aren't sorted in either. The fi
 
 ## The circuit, so far
 
-`rtl/` has the machine for a piece of 64x64 pixels: triangles in, finished pixels out. Shapes, depth, see-through layers and memory are done. Colors are only what the corners
-say, blended: textures, light, recipes and the corrector's look at colors come next. It has two pixel lines, and each takes every second block of 8x8.
+`rtl/` has the machine for a piece of 64x64 pixels: triangles in, finished pixels out. Shapes, depth, see-through layers, memory, textures and the corrector are done. Light maps
+and recipes come next. It has two pixel lines, and each takes every second block of 8x8.
 
-    triangle -> setup -> 64 pixels tested a clock -> block hidden? -> squares, one a clock -> first pixel's depth and color -> the others' depth -> hidden? -> memory
+    triangle -> setup -> 64 pixels tested a clock -> block hidden? -> squares, one a clock -> first pixel's depth, light and texel -> the others' depths and texels
+                                                                        ^                                                                   |
+                                                                        `---- pixels whose texel is too different, each by itself <--- corrector -> hidden? -> memory
 
-Three things were left out to keep it small. The model tried each one first (`mask-24-chip` has all three), and together they cost under 5% more visits:
+Four things were left out to keep it small. The model tried each one first, and `mask-24-chip` has them all:
 
 - **It decides what's hidden once, where it writes.** Looking earlier as well would take a second memory for depths, and squares would have to wait for each other.
 - **A block is judged by the triangle's nearest corner,** not by how near it gets in that block.
 - **Only the first pixel of a square knows its depth exactly.** The others are a step to the side or down, by how the triangle slopes. That's sums, where it would be multipliers.
+- **The same goes for places on the texture,** where it would be three more divisions. And only four texels are at hand: the first pixel's, and those next to it on one side,
+  above or below, and between. A pixel that's on none of them goes back.
+
+What that costs, in thousands of visits for a frame (averages over five moments):
+
+| | Doom | off | Quake | off | Quake III | off |
+|---|---|---|---|---|---|---|
+| Without those (`mask-24`) | 271 | 0.57% | 385 | 0.78% | 718 | 0.64% |
+| The first three | 277 | 0.58% | 395 | 0.78% | 750 | 0.64% |
+| All four (`mask-24-chip`) | 281 | 0.58% | 406 | 0.77% | 786 | 0.62% |
+| No corrector (`mask-256-chip`) | 250 | 0.95% | 337 | 2.02% | 717 | 0.82% |
+| Own texel (`mask-24-chip-own`) | 232 | 0.66% | 327 | 1.10% | 758 | 0.93% |
+
+The last one isn't in the circuit. There a pixel with a different texel isn't visited again, but takes its own texel with the first one's light. That saves a fifth of the visits in Doom and
+Quake, and is further off, though still closer than with no corrector.
 
 With no budget each pixel is a visit of its own, and then the picture is the first machine's, bit by bit.
 
-Drawing real frames without their textures at 150 MHz, 1008x672, every pixel checked against the model:
+**A pixel that goes back mustn't be overtaken.** With see-through things the order counts. So a block waits while one before it has pixels in common with it that may still go back.
+
+Drawing real frames with their textures, but without light maps and recipes, at 150 MHz and 1008x672, every pixel checked against the model:
 
 | Three frames of | Budget | No budget |
 |---|---|---|
-| Doom | 1.2 to 1.3 ms | 2.6 to 2.9 ms |
-| Quake | 1.3 to 1.7 ms | 3.8 to 5.4 ms |
-| Quake III | 2.3 to 4.2 ms | 5.9 to 9.4 ms |
+| Doom | 1.6 to 2.5 ms | 3.4 to 4.6 ms |
+| Quake | 2.5 to 4.1 ms | 5.1 to 7.7 ms |
+| Quake III | 4.9 to 10.6 ms | 8.0 to 14.5 ms |
 
-Reading triangles from memory and waiting for textures aren't in that. With a budget, Doom and Quake are now held up by the picture's way out, which takes 1.2 ms at four pixels a clock.
+Memory answers after 60 clocks there, and then gives 16 bytes a clock. That's a guess. With 200 clocks these frames take around half as long again. Reading triangles from memory isn't in it.
 
-What it takes on a Kria's chip, as Yosys counts (`make size`), next to the first machine built for the same piece and also without textures:
+**Texels are what holds it up now.** The lines spend 40 to 53% of their time waiting for some to come in, and not only because of memory: with an answer after one clock it's just a tenth
+faster. A block of 4x4 texels takes four clocks to get from the larger store to a line's own, both lines share that way, and a line stands still while its block arrives. A way twice as wide is the next
+thing to try. Without textures the same frames took 1.2 to 1.3, 1.3 to 1.7 and 2.3 to 4.2 ms.
 
-| | New | First machine | The chip has |
+What it takes on a Kria's chip, as Yosys counts (`make size`):
+
+| | With textures and corrector | Without | The chip has |
 |---|---|---|---|
-| Lookup tables | 29,900 | 30,200 | 117,120 |
-| Registers | 26,300 | 34,900 | 234,240 |
-| Multipliers | 87 | 133 | 1,248 |
-| Memory blocks | 40.5 | 43.5 | 144 |
+| Lookup tables | 50,700 | 29,900 | 117,120 |
+| Registers | 45,700 | 26,300 | 234,240 |
+| Multipliers | 153 | 87 | 1,248 |
+| Memory blocks | 101.5 | 40.5 | 144 |
 
-So a square of four at a time takes no more than one pixel at a time did. (The first machine also has soft edges in that, which are gone here.) Memory for four pixels at once costs nothing
-extra: a line's half of a piece is 512 squares, and that's how deep the chip's memory blocks are when they're widest.
+The first machine, for the same piece and without textures, took 30,200 lookup tables; with everything it was 96,000. Of the memory blocks, about half keep texels. In Vivado those are marked for
+the chip's other, larger kind of memory, which Yosys isn't told about, so there should be fewer.
 
-**Clock speed:** `syn/speed.py` tries parts on a Lattice chip, with free tools. A whole pixel line reaches 108 MHz there. The first machine's slowest parts reached 101 to 105, and 173.7 on a Kria by
-Vivado, so 150 looks within reach. The whole machine was too much for those tools in 25 minutes, so how the parts do together is open. Only Vivado can say: `vivado -mode batch -source vivado/timing.tcl`. That script hasn't been run yet.
+**Clock speed:** `syn/speed.py` tries parts on a Lattice chip, with free tools. Before textures a whole pixel line reached 108 MHz there. By themselves the new parts reach 107 (`cell_reader`), 108
+(`block_book`), 133 (`texel_steps`), 148 (`square_colors`) and 171 (`slope_unit`). A line with all of them in it hasn't been tried, nor have the parts taken over from the first machine again. That one's
+slowest parts reached 101 to 105, and 173.7 on a Kria by Vivado, so 150 looks within reach. Only Vivado can say: `vivado -mode batch -source vivado/timing.tcl`. That script hasn't been run yet.
 
 ## What this doesn't say
 
 - The numbers above the circuit are visits, not milliseconds. Reading triangles, waiting for memory and showing the picture take time too, and aren't in the model.
-- Textures, recipes and the corrector's look at colors are still to be built. They were the larger part of the first machine: with them it took about 96,000 lookup tables, 82% of the chip.
+- Light maps and recipes are still to be built. So Quake and Quake III are drawn too bright or with black patches by the circuit, though not by the model.
 - It has what the three games use. Soft edges, ink, paper, shadow maps and the other looks of the first machine aren't in it.
 
 ## What's where

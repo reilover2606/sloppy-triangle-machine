@@ -231,14 +231,15 @@ class Model {
       out.hides = recipe->needs >> 16 & 1 ? std::min(255, std::max(0, now.r[8].v[3] >> 4)) : 0;
       return out;
     }
-    // How much u or v changes for a pixel to the side or down, in 1/256 texel. a: that of u * z, b: that of z. One division, 1 / z, does for all four
+    // How much u or v changes for a pixel to the side or down, in 1/256 texel. a: that of u * z, b: that of z. One division, 1 / z, does for all four.
+    // Only what's left of whole textures of 1024 texels: they repeat
     int on_texture(const At& p, int u, int a, int b) const {
       int64_t d = a;
       if (t.perspective) {
         const int top = highest_bit(p.zs), one = int((int64_t(1) << 31) - 1) / int(p.zs >> (top - 15));
         d = (a - (int64_t(u) * b >> 12)) * one >> (top + up - 12);
       }
-      return int(std::min<int64_t>(0x1ffff, std::max<int64_t>(-0x1ffff, d)));
+      return int(d & 0x3ffff);
     }
     // Which texel each pixel of a square is on, in the size that the first one reads, as steps from the first one's: 0, 1 or -1
     struct Steps { int x[4] = {}, y[4] = {}; bool far[4] = {}; };         // far: none of the four that are at hand

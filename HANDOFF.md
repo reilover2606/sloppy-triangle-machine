@@ -19,43 +19,43 @@ A graphics card that's allowed to be a little wrong, in Verilog, built step by s
 |---|---|
 | `main` | The first machine, with fixed effects |
 | `shaders` | The first machine with recipes (small programs for pixels). Its circuit is complete, fits a Kria K26 and has passed Vivado at 150 MHz. Two later additions, blending of see-through layers and sharing their colors, haven't been through Vivado |
-| `corrector` | **This one.** A new chip, started over. Work goes here |
+| `corrector` | A new chip, started over. Without textures in its circuit |
+| `claude/epic-davinci-8i0re4` | **This one.** `corrector`, and on top of it textures and the color corrector. Not merged back yet |
 
 The idea of the new chip is the owner's: don't visit every pixel. Visit a square of four, then send a corrector back for those that would look wrong. The budget says how wrong they may stay.
 
 ## Where it stands
 
 - **The model** (`chip/model.h`) is complete for what Doom, Quake and Quake III use: textures, light, recipes, see-through layers.
-- **The circuit** (`rtl/`, top `square_machine.v`) has its first part: shapes, depth, see-through layers and memory, for a piece of 64x64 pixels. Colors are only the corners', blended.
-  It matches the model on every pixel tried: random triangles, and nine frames of the three games with their textures taken away.
-- **Not built:** textures, light, recipes, the corrector's look at colors, and everything around the machine (cutting the picture into pieces, reading triangles, writing the picture).
+- **The circuit** (`rtl/`, top `square_machine.v`) has shapes, depth, see-through layers, memory, textures and the corrector, for a piece of 64x64 pixels.
+  It matches the model on every pixel tried: random triangles, and nine frames of the three games with their textures, but with light maps and recipes taken away.
+- **Not built:** light maps, recipes, and everything around the machine (cutting the picture into pieces, reading triangles, writing the picture).
 - **Not known:** the real clock speed. `vivado/timing.tcl` was written without a Vivado to try it on. The whole machine was too much for the free tools in 25 minutes; one pixel line reached 108 MHz on a
   Lattice ECP5, where the slowest parts of the first machine reached 101 to 105 and 173.7 on a Kria.
 
-## Next: textures and the color corrector
+## How textures and the corrector work
 
-This was proposed to the owner, who said to start it after this handoff.
+`pixel_line.v` has a drawing at the top. In the order that a square passes them:
 
-What the model does, and the circuit has to: `Triangle::shade` for one pixel's color, `Triangle::differs` for whether another pixel of the square may share it, and `Model::square` for the order. With
-the settings `late`, `corner` and `slopes` on (`mask-24-chip`) the model is what the circuit should match.
+- `triangle_setup` works out how depth, and u and v times depth, change to the right and down. `slope_unit` does that, one for depth and one for textures.
+- `block_book` lets a block in, unless one before it has pixels in common and may still send some back. It also keeps what those need to start again, and holds the triangle's slot until
+  the block's last pixel has its color.
+- `perspective_divide` gives the first pixel's exact place, `texel_steps` the change to the others' with one more division, 1 / depth, for all.
+- `cell_reader` reads four texels that touch, in one clock, also across blocks. `texture_store` is the larger store behind both lines.
+- `square_colors` makes the color and decides who goes back. A pixel that goes back is a square with only that pixel, and gets its own exact depth and place.
 
-1. The first covered pixel of a square gets a color.
-2. For each other covered pixel, compare its texel with the first one's. Only the texel right next to it is looked at, the four that a blend would read anyway.
-3. If it's too far off (`colors`, 0 to 256), the pixel is visited again by itself. Otherwise it takes the first one's color. Things marked `fine`, such as writing, only share texels that are the same.
+Everything goes through in order, also things without a texture, so `square_writer` didn't have to change. A pixel that is sent back is never sent back again.
 
-Things to decide or watch:
+## Next
 
-- **Where corrected pixels go back in.** The simplest is a visit with only that pixel in its mask, at the start of the line: `square_picker` with `single` already makes those. They and the rest of their
-  square have no pixels in common, so within one triangle their order doesn't matter. **Between triangles it does:** a corrected pixel must not arrive after a later triangle's square at the same
-  place. For solid pixels depth settles that, except when two depths are equal. For see-through layers the order of arrival counts.
-- **A corrected pixel gets its own exact depth,** not one by slope. The model does the same.
-- **Where the other pixels are on the texture.** The model works out each one's place exactly, which takes a division. The circuit will want slopes, as for depth. Put that in the model first, and see what it does
-  to the picture.
-- **Slots.** A triangle's slot is freed when its last square passes stage 17 of `pixel_line`. Pixels that go back need it for longer.
-- **Holes** (texels that aren't there) are known only after the texture is read. It's decided what's hidden at the very end, so they only need to leave the mask.
-- **Order inside `square_writer`** relies on squares arriving in the order they were sent. So waiting for a texture has to hold up a line, or go through a queue in order.
+1. **A wider way for texels.** It's what holds the circuit up: 40 to 53% of a line's time goes to waiting for them. A block comes from `texture_store` in four clocks, both lines share that, and a line
+   stands still while its block is written. `cell_reader`'s memories could take two rows a clock already. More blocks at once (32 in `block_book`, 64 slots) was tried: at most 5%.
+2. **Light maps,** then **recipes**. The light at a square's first pixel is for all of it, as in the model.
 
-Parts on `shaders` that should be reusable, with `git show shaders:rtl/NAME`: `texture_unit`, `texture_store`, `unsqueeze`, `perspective_divide`, `recip16`, `log_steps`, `light_unit`, `ask_share`; for recipes `kitchen`,
+An option for the owner to decide: a pixel whose texel is at hand could take it, with the first one's light, and not be visited again (`mask-24-chip-own` in the model). A fifth fewer visits in Doom and Quake,
+but further off. Recipes would need the way back in any case.
+
+Parts on `shaders` that should be reusable, with `git show shaders:rtl/NAME`: `light_unit` (`texture_store`, `unsqueeze`, `perspective_divide`, `recip16`, `log_steps` and `ask_share` are here by now); for recipes `kitchen`,
 `recipe_desk`, `cook*`, `pantry`; around the machine `tiled_machine`, `sloppy_system`, `sorter`, `record_reader`, `square_reader`, `pixel_writer`, `screen_out`. Get the size early (`make size`): the first
 machine with everything took 82% of the chip's lookup tables and 99% of its logic groups had something in them.
 
@@ -66,13 +66,13 @@ picture out faster, which is what holds up Doom and Quake now (1.2 ms).
 
     make random          # the model against the first machine's answer key, a few seconds
     make circuit         # the circuit against the model, random triangles
-    make circuit-games   # the same with nine game frames
+    make circuit-games   # the same with nine game frames. Leaves what the circuit drew in build/frames/*_circuit.ppm
     make size            # what it takes on a Kria, by Yosys
     syn/speed.py pixel_line      # clock speed of one part on an ECP5, a few minutes
     make doom            # or quake, quake3: pictures from the model
     make compare         # all games, numbers and videos, about twenty minutes
 
-Settings for the model are in `Game::dial` in `chip/game.h`. The option `save` writes a frame's triangles for `sim/circuit.cpp`. The games' code and levels are fetched the first time, into `build/`, which git ignores.
+`python3 syn/speed.py` if it won't start. Settings for the model are in `Game::dial` in `chip/game.h`. The option `save` writes a frame's triangles for `sim/circuit.cpp`. The games' code and levels are fetched the first time, into `build/`, which git ignores.
 
 ## What isn't obvious
 
@@ -90,6 +90,9 @@ Settings for the model are in `Game::dial` in `chip/game.h`. The option `save` w
 
 ## Planted mistakes
 
+For textures and the corrector, 23 more: 22 were caught. The other lets a block in as soon as the pixels before it are judged, not when they have started again. That can't matter, because those always start first.
+Some needed pictures of their own: a crowd of tiny triangles that fills all slots, very dark texels, and a budget of 255.
+
 A test counts for little until it has caught something, so mistakes were put into the circuit one at a time and the random pictures had to find them. Of 16 in the final circuit, 15 were caught. The other
 one removes the upper limit on a shared pixel's depth, which only matters for rounding; the limit was kept to be safe. For the model, 10 of 10 were caught by `make random`, and 7 of 7 by the game frames.
 
@@ -100,5 +103,5 @@ the repository. Do the same for the next part.
 
 - Comments and texts in plain words, for someone who doesn't know the trade. Long lines are fine.
 - The games are under the GPL: their code is fetched, never committed. `games/*/card.c` and `host.c` are the parts that connect to them.
-- Push to `corrector`. No pull request unless the owner asks.
+- The owner's own branch is `corrector`. No pull request unless the owner asks.
 - Say what wasn't tested or measured. "Visits" are not milliseconds, and the README keeps them apart.

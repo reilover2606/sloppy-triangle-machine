@@ -101,13 +101,13 @@ module pixel_line #(parameter EW = 36, parameter DW = 21, parameter SL = 5, para
   wire [W-1:0]    k_with, again_with;
   wire [TL-1:0]   k_ticket, again;
   wire [SL-1:0]   k_slot;
-  wire            f_valid, f_last, done;
+  wire            f_valid, f_last, done, again10;
   wire [1:0]      done_back;
   wire [TL-1:0]   f_ticket, done_ticket;
   block_book #(.SL(SL), .EW(EW), .TL(TL)) book (
     .clk(clk), .reset(reset), .in_valid(g_valid && !g_hidden), .in_ready(g_ready), .in_mask(g_mask), .in_slot(g_slot), .in_x(g_x), .in_y(g_y), .in_e(g_e),
     .in_may(has_texture[g_slot] && !single), .out_valid(k_valid), .out_ready(k_ready), .out_mask(k_mask), .out_with(k_with), .out_ticket(k_ticket),
-    .sent(f_valid), .sent_last(f_last), .sent_ticket(f_ticket), .done(done), .done_back(done_back), .done_ticket(done_ticket),
+    .sent(f_valid), .sent_last(f_last), .sent_ticket(f_ticket), .done(done), .done_back(done_back), .done_ticket(done_ticket), .done_again(again10), .resent(q_valid), .resent_ticket(q_ticket),
     .again(again), .again_with(again_with), .gone(k_gone), .gone_slot(k_slot), .idle(k_idle), .ev_wait(ev_clash));
 
   // ------------------------------------------------ 0: a square, or a pixel that was sent back. Those go first
@@ -130,7 +130,7 @@ module pixel_line #(parameter EW = 36, parameter DW = 21, parameter SL = 5, para
   wire [3:0]      r_more = r_mask & (r_mask - 4'd1);
   wire            r_free = !r_valid || (!hold && r_more == 4'd0);
   // there is room for every square that can be on its way
-  sync_fifo #(.DW(TL+8), .LOG(8)) backs (
+  sync_fifo #(.DW(TL+8), .LOG(8), .STYLE("block")) backs (
     .clk(clk), .reset(reset), .push(back_valid), .pop(!r_empty && r_free), .din(back_what), .head({again, r_square_in, r_mask_in}), .empty(r_empty), .quiet(), .nearly_full());
   reg             q_valid;
   reg  [3:0]      q_square, q_mask;
@@ -239,13 +239,13 @@ module pixel_line #(parameter EW = 36, parameter DW = 21, parameter SL = 5, para
       z20[16*i +: 16] <= z19[i][24] || z19[i][23:4] < {4'd0, ends19[15:0]} ? ends19[15:0] : z19[i][23:4] > {4'd0, ends19[31:16]} ? ends19[31:16] : z19[i][19:4];
     gone <= reset ? 2'd0 : {k_gone, g_valid && g_hidden}; gone_slot <= {k_slot, g_slot};
   end
-  // that waits here for the texture. {ticket, kind, look, color, mask, place} and depths
-  localparam SW = TL + 4 + LW + 24 + 13;
+  // that waits here for the texture. {it was sent back, ticket, kind, look, color, mask, place} and depths
+  localparam SW = 1 + TL + 4 + LW + 24 + 13;
   wire [SW-1:0]   some20, t_some;
   wire [63:0]     t_z;
   wire            take;
-  wire [TL-1:0]   ticket17;
-  delay #(.DW(TL), .N(17)) go_ticket (.clk(clk), .d(p_ticket), .q(ticket17));
+  wire [TL:0]     ticket17;                 // {it was sent back, ticket}
+  delay #(.DW(TL+1), .N(17)) go_ticket (.clk(clk), .d({q_valid, p_ticket}), .q(ticket17));
   delay #(.DW(SW), .N(3)) go_on (.clk(clk), .d({ticket17, kind17, look17, rgb17, about17[12:0]}), .q(some20));
   sync_fifo #(.DW(SW+64), .LOG(7), .ROOM(26)) waiting (
     .clk(clk), .reset(reset), .push(v[20]), .pop(take), .din({some20, z20}), .head({t_some, t_z}), .empty(), .quiet(), .nearly_full(hold));
@@ -385,8 +385,8 @@ module pixel_line #(parameter EW = 36, parameter DW = 21, parameter SL = 5, para
   wire [8:0]      at10;
   wire [63:0]     z10;
   wire            see10, shadow10;
-  delay #(.DW(12+4+LW+24+4), .N(2)) hold_kind (.clk(clk), .d({t_on, t_some[SW-TL-1:9]}), .q({on2, kind2, look2, rgb2, mask2}));
-  delay #(.DW(TL+2+9+64), .N(10)) hold_rest (.clk(clk), .d({t_some[SW-1 -: TL], t_some[37+8], t_some[37 +: 8] != 8'd0, t_some[8:0], t_z}), .q({ticket10, shadow10, see10, at10, z10}));
+  delay #(.DW(12+4+LW+24+4), .N(2)) hold_kind (.clk(clk), .d({t_on, t_some[SW-TL-2:9]}), .q({on2, kind2, look2, rgb2, mask2}));
+  delay #(.DW(1+TL+2+9+64), .N(10)) hold_rest (.clk(clk), .d({t_some[SW-1 -: TL+1], t_some[37+8], t_some[37 +: 8] != 8'd0, t_some[8:0], t_z}), .q({again10, ticket10, shadow10, see10, at10, z10}));
   square_colors corrector (
     .clk(clk), .textured(kind2[0]), .holes(kind2[1]), .fine(kind2[2]), .glows(kind2[3]), .colors(colors), .rgb(rgb2), .look(look2[9:0]), .mask(mask2),
     .stray(on2[3:0]), .beside(on2[7:4]), .below(on2[11:8]), .texels(texels2), .keep(keep10), .back(back10), .out_rgb(rgb10), .out_hides(hides10));

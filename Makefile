@@ -137,6 +137,7 @@ build/circuit/bench: $(wildcard rtl/*.v) sim/circuit.cpp $(MODEL)
 .PHONY: circuit circuit-games size
 circuit: build/circuit/bench
 	seq 1 12 | xargs -P4 -I% $< random % 40
+# Their pictures, as the circuit drew them: build/frames/*_circuit.ppm
 circuit-games: build/circuit/bench build/doom-bench build/quake-bench build/quake3-bench | $(WAD) $(QUAKE_DATA) $(QUAKE3_DATA)
 	mkdir -p build/frames
 	build/doom-bench $(WAD) build/frames frames 3 skip 750 every 100 save -- -playdemo demo1 > /dev/null

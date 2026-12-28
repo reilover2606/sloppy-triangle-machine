@@ -1,4 +1,5 @@
-// How u and v change from a pixel to the one on its right, and to the one below, in 1/256 texel. Answers 7 clocks later.
+// How u and v change from a pixel to the one on its right, and to the one below, in 1/256 texel, without whole textures of 1024 texels, as those repeat.
+// Answers 7 clocks later.
 //
 // Correct for distance, u * z and z are what changes evenly. So u changes by (how much u * z does - u * how much z does) / z. The one division,
 // 1 / z, does for all four. Otherwise it's the triangle's own slope.
@@ -31,7 +32,7 @@ module texel_steps (
         r4 <= n3 * $signed({1'b0, one}); n4 <= n3;
         r5 <= far_at[4] ? r4 : {{17{n4[25]}}, n4};
         s6 <= r5 >>> {by[4:2], 2'd0};
-        steps[k*18 +: 18] <= s7 > 43'sh1ffff ? 18'h1ffff : s7 < -43'sh1ffff ? 18'h20001 : s7[17:0];
+        steps[k*18 +: 18] <= s7[17:0];
       end
     end
   endgenerate

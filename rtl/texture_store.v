@@ -86,6 +86,8 @@ module texture_store #(parameter LOG = 11) (          // blocks: 11 is 128 KB, a
   assign       l_pop = block_done && !(fill && l_squeezed);
 `ifndef YOSYS                             // which doesn't know this for other chips
   (* ram_style = "ultra" *)              // AMD chips' largest memory blocks
+`else
+  (* ram_style = "block" *)              // left to itself it takes lookup tables, and then stops
 `endif
   reg  [127:0] blocks [0:(4<<LOG)-1];
   reg          we, v1, v2, v3, new1, new2, new3;
