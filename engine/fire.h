@@ -39,7 +39,10 @@ class Fire {
         m.vertices.push_back(v);
       }
       m.indices = {0, 1, 2, 0, 2, 3};
-      a.recipe = puff; a.image = image; a.blend = sloppy::Material::Blend::mix; a.opacity = strength; a.numbers[0][0] = hides; a.unlit = a.both_sides = true; a.ink = false;
+      a.image = image; a.opacity = strength;
+      // light is only added, which doesn't take a recipe. That's faster
+      if (hides > 0) { a.recipe = puff; a.blend = sloppy::Material::Blend::mix; a.numbers[0][0] = hides; } else a.blend = sloppy::Material::Blend::add;
+      a.unlit = a.both_sides = true; a.ink = false;
       a.color[0] = r; a.color[1] = g; a.color[2] = b;
       scene.draw(m, a, sloppy::identity());
     };

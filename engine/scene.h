@@ -40,7 +40,7 @@ struct Material {
   float color[3] = {1, 1, 1};           // times the image; 1 leaves it as it is
   float opacity = 1;                    // below 1 it's glass: how much of what's behind it is hidden. No need to sort
   // How it goes over what's behind it. add: opacity times its color is added, and nothing is hidden, for fire and glows. mix: its recipe says what's
-  // added, in out.xyz, and how much is hidden, in out.w. Those don't need sorting either. Not in the circuit yet: see SLOPPY_ADD
+  // added, in out.xyz, and how much is hidden, in out.w. Those don't need sorting either: see SLOPPY_ADD
   enum class Blend { glass, add, mix } blend = Blend::glass;
   int shine = -1;                       // from add_shine, or -1 for dull
   int bumps = -1;                       // from add_bumps, or -1 for smooth. With both, bumps show, and shine is less sharp

@@ -214,7 +214,7 @@ $(KITCHEN)/bench: $(RTL) sim/kitchen.cpp sim/kitchen_top.v sim/random_recipe.h s
 	  -CFLAGS "-O2 -std=c++17 -I$(CURDIR)/build/glb" --Mdir $(KITCHEN) -o bench $(RTL) sim/kitchen_top.v $(CURDIR)/sim/kitchen.cpp $(CURDIR)/build/glb/scene.o $(CURDIR)/build/glb/glb.o
 test-kitchen: $(KITCHEN)/bench
 	$< random 100 $(SEED)
-# a preview of blending: how far two layers are from unlimited ones, and fire and smoke around a model. The circuit can't do it yet
+# blending: how far two layers are from unlimited ones, and fire and smoke around a model. For the circuit: make glb RECIPES=1 RUN="fire 1"
 build/blending: sim/blending.cpp sim/golden.h sim/recipe.h
 	mkdir -p build && $(CXX) $(ENGINE_FLAGS) $< -o $@
 build/glb/effects: engine/effects.cpp $(ENGINE) sim/golden.h sim/settings.h build/glb/scene.o build/glb/glb.o

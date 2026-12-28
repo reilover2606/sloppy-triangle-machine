@@ -45,7 +45,7 @@ processor -> control (AXI4-Lite registers, interrupt) -> tiled_machine <-> memor
 | `tile_walker.v`, `tester_grid.v`, `pixel_tester.v` | 64 pixel testers, and the tiles of 8x8 pixels they visit |
 | `pixel_pipe.v`, `tri_field.v` | Depth test, color, coarser shading, soft edges, for several triangles at once |
 | `edge_share.v`, `edge_ramp.v`, `mix3.v` | The pixel pipe's arithmetic, in short steps |
-| `layer_insert.v` | Keeps a pixel's see-through layers sorted, and merges two when there are too many |
+| `layer_insert.v`, `share_of.v` | Keep a pixel's see-through layers sorted, and merge two when there are too many |
 | `map_out.v` | The short way out for a shadow map: just depths, twice as fast |
 | `scan_out.v`, `pixel_blend.v`, `blend_layer.v` | Blend the layers and send the picture out, a pixel per clock for each pipe |
 | `shadows.v`, `shadow_place.v`, `recip16.v`, `shadow_lane.v`, `shadow_blur.v` | Shadows from a map, on the way out: where a pixel is on the map, a 16 KB cache for each pipe, and soft edges |
@@ -442,6 +442,7 @@ also Verilator. Without `MODEL` they fetch a sample fox. Pictures go to `build/p
 | `squeeze.h` | makes textures an eighth of the size, see [Squeezed textures](#squeezed-textures) | |
 | `looks.h` | the looks, and the settings for one | `scene.h` |
 | `glb.h`, `glb.cpp` | loads GLB and glTF files, and moves them | [cgltf](https://github.com/jkuhlmann/cgltf), [stb_image](https://github.com/nothings/stb) (fetched) |
+| `fire.h` | a fire with sparks and smoke, see [Blending](#blending) | `scene.h` |
 | `grade.h` | Oklab, color grades and the table for them, see [Colors](#colors-and-grading) | |
 | `preview.cpp`, `viewer.h` | `make view` | the answer key in `sim/` |
 
@@ -488,8 +489,7 @@ transmission come out as glass.
 | Glass | It multiplies: behind two panes that each hide half, a quarter is left |
 
 - **Up to two panes in front of something are right,** in any order: `make test-engine` finds no color more than 1.6 of 255 off.
-- **With more, the two that are closest together become one,** in the color of whichever hides more. Random stacks of up to four panes
-  in random colors are 2 to 4 of 255 off on average, and up to six 5 to 8. Panes of the same color hardly show it.
+- **With more, the two that are closest together become one.** That loses nothing, unless another pane turns out to be in between them later: see [Blending](#blending).
 - **Glass has hard edges,** even with soft edges on, or every seam between a pane's triangles would show as a line.
 - **With soft edges on, only one pane is sure to be right.** The seams of the solid triangles behind it need layers as well.
 - **Glass has no outlines,** but lines behind it show through.
@@ -501,10 +501,9 @@ again with it.
 
 The candle and the window are by Eric Chadwick for Wayfair (CC BY 4.0). The vase is by Eric Chadwick, with flowers by Rico Cilliers (CC0).
 
-### Blending: a preview
+### Blending
 
-**This is only in the answer key so far, not in the circuit.** Glass can't add light, and when a pixel has too many panes one color gets lost. Both go away if a layer isn't a color and an opacity, but
-*what it adds* and *how much it hides*:
+Fire adds light and hides nothing, and smoke is thicker in some places than in others. For that, a see-through layer isn't a color and an opacity, but *what it adds* and *how much it hides*:
 
 | | It adds | It hides |
 |---|---|---|
@@ -520,16 +519,24 @@ in between the two. Things that only add light don't mind that either, so any nu
 
 | | 2 things | 4 | 8 | 16 |
 |---|---|---|---|---|
-| Glass and smoke, with the circuit's rule | 0.7 | 19.2 | 37.4 | 52.1 |
-| Glass and smoke, mixing | 0.0 | 1.4 | 6.5 | 11.5 |
-| Only added light, mixing | 0.0 | 0.0 | 0.0 | 0.0 |
-| Fire in smoke, mixing | 0.0 | 0.9 | 7.2 | 16.7 |
+| Glass and smoke, with the rule before that: the color of whichever hides more | 0.7 | 19.2 | 37.4 | 52.1 |
+| Glass and smoke | 0.0 | 1.4 | 6.5 | 11.5 |
+| Only added light | 0.0 | 0.0 | 0.0 | 0.0 |
+| Fire in smoke | 0.0 | 0.9 | 7.2 | 16.7 |
 
 Random order is the worst case. `make effects MODEL=build/models/Lantern.glb` draws a fire with sparks and smoke, 102 sprites that nobody sorted, and is 0.06 off on average, with 1 pixel in 1,000 off by more than 8.
 
-For the circuit: a layer takes as much memory as now plus one bit, as "adds" and "hides" go where the color and the opacity were. But a recipe's pixel keeps a ticket for its color until its tile is done, and
-two tickets can't be added up. So see-through pixels with recipes will have to wait for their colors, as those with `kill` do now. With soft edges, a layer from the edge of something solid still goes by the old rule.
-Tinted glass that colors what's behind it isn't possible, as a layer hides red, green and blue alike.
+```
+make glb RECIPES=1 MODEL=build/models/Lantern.glb RUN="fire 1 color 1 backdrop 1a2030"     # the circuit draws the fire
+```
+
+On the circuit at 150 MHz, 1008x672, with every pixel checked, the lantern takes 4.1 ms, and with the fire 12.2 ms. That's 644,000 see-through pixels, and 277,000 times two layers became one.
+
+- **In memory** a layer is one bit larger: whether its color is what it adds, or a soft edge's. That fits in the blocks there are. Glass's color is multiplied right after its light, see `share_of.v`.
+- **Colors from recipes have to be there** before they can be multiplied and added up, so see-through pixels with recipes wait for them, as those with `kill` do. That was slow at first, 23.1 ms for the fire: a
+  pixel only looked for its color once it was first in line, five clocks each. Now the next eight are fetched ahead, which made it 13.5 ms. The rest is from flames and sparks doing without a recipe, which only smoke needs.
+- **Logic:** about 1,500 LUTs and 14 multipliers more for the whole machine, as Yosys counts for this chip. It hasn't been through Vivado yet.
+- **What it can't do:** tinted glass that colors what's behind it, because a layer hides red, green and blue alike. And a layer from the soft edge of something solid still goes by the old rule.
 
 ## Shadows
 

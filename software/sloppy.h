@@ -123,10 +123,11 @@ enum {
  * flatten a thing onto the ground, make it black, and move it just a little closer. */
 #define SLOPPY_SHADOW(opacity) (SLOPPY_GLASS(opacity) | 1u << 16)
 /* Two more kinds of glass. This one adds its light to what's behind it and hides nothing: fire, sparks, glows. strength is from 1 to 255, all of it.
- * It doesn't matter in which order such triangles come, nor how many a pixel has. NOT IN THE CIRCUIT YET. */
+ * It doesn't matter in which order such triangles come, nor how many a pixel has. */
 #define SLOPPY_ADD(strength) (SLOPPY_GLASS(strength) | 1u << 17)
 /* And with this one each pixel's recipe says it: out.xyz is what's added, and out.w how much of what's behind it is hidden, 0 to 1. For smoke
- * that is thicker in the middle, out.xyz has to be multiplied by out.w already. strength is times both. NOT IN THE CIRCUIT YET. */
+ * that is thicker in the middle, out.xyz has to be multiplied by out.w already. strength is times both.
+ * A pixel's color has to be finished before it can be blended, so this is slower than the others. */
 #define SLOPPY_MIX(strength) (SLOPPY_GLASS(strength) | 1u << 18)
 /* Add this to how, for shadows from a map: how much of each corner's light comes from the sun, from 0 to 31 in 32.
  * It's what sloppy_shadows takes away. 0 where the sun doesn't shine anyway, such as on the far side. */
