@@ -1,5 +1,5 @@
 // How far two see-through layers a pixel are from as many as it takes, for effects as games have them: fire and sparks that add light, smoke that
-// hides, and dark marks, in random order. Compares the rule the circuit has now, which keeps one of the two closest layers' colors, with
+// hides, and dark marks, in random order. Compares the rule the circuit had before, which keeps one of the two closest layers' colors, with
 // one that keeps what a layer adds and how much it hides.
 #include <cstdio>
 #include <random>
@@ -7,7 +7,7 @@
 
 int main() {
   const int W = 16, H = 16, ROUNDS = 1500;
-  printf("%-34s%8s %22s %22s %22s\n", "", "", "as now, 2 layers", "mixing, 2 layers", "mixing, 3 layers");
+  printf("%-34s%8s %22s %22s %22s\n", "", "", "the old rule, 2 layers", "mixing, 2 layers", "mixing, 3 layers");
   printf("%-34s%8s %22s %22s %22s\n", "what", "layers", "average   worst 1%", "average   worst 1%", "average   worst 1%");
   struct Kind { const char* name; int add, smoke, dark; };
   for (const Kind kind : {Kind{"glass and smoke", 0, 1, 0}, Kind{"only added light", 1, 0, 0}, Kind{"fire in smoke", 1, 1, 0}, Kind{"everything", 2, 2, 1}})

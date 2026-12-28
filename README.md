@@ -488,8 +488,9 @@ transmission come out as glass.
 | Soft edges | They add up: two halves of a pixel make a whole one |
 | Glass | It multiplies: behind two panes that each hide half, a quarter is left |
 
-- **Up to two panes in front of something are right,** in any order: `make test-engine` finds no color more than 1.6 of 255 off.
-- **With more, the two that are closest together become one.** That loses nothing, unless another pane turns out to be in between them later: see [Blending](#blending).
+- **Up to two panes in front of something are right,** in any order: `make test-engine` finds no color more than 1.7 of 255 off.
+- **With more, the two that are closest together become one.** That loses nothing, unless another pane turns out to be in between them later: see [Blending](#blending). Random stacks
+  of up to six panes in random colors are 0.9 of 255 off on average, and 1.8 with soft edges on. Before, when one of the two colors was kept, it was 7.0 and 5.8.
 - **Glass has hard edges,** even with soft edges on, or every seam between a pane's triangles would show as a line.
 - **With soft edges on, only one pane is sure to be right.** The seams of the solid triangles behind it need layers as well.
 - **Glass has no outlines,** but lines behind it show through.
