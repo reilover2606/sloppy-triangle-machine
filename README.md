@@ -1036,10 +1036,10 @@ Whole frames, 1008x672 at 150 MHz with a budget of 4 pixels, and every pixel is 
 - **A program takes 1.7 to 1.9 times as long as the same effects built in,** and only 1.1 to 1.2 times as long when it shares the light between pixels.
 - **A frame takes longer than its colors.** The machine goes square by square. Where there's only paper, it goes at the speed of writing the picture, and
   the kitchen has nothing to do. With `sloppier` it's completely empty for about half of the time on the bottle, helmet and corset, so a faster kitchen wouldn't help those much.
-- **It fits on a Kria, and runs at up to 162.4 MHz** with eight cooks, says Vivado's `timing.tcl` with `-tclargs recipes 1` when it aims for 150. That was before the kitchen's last changes, which add
-  a little logic and perhaps a few memory blocks, so it takes another run to be sure. It used 81% of the
-  logic, 93% of the small memory blocks, 81% of the large ones and 25% of the multipliers, and 98% of the chip's logic groups had something in them. So there's little room for more, and the design for the
-  whole board, with everything around the machine, still has to be built. The slowest path was a single wire across the chip, not a calculation.
+- **It fits on a Kria, and runs at up to 168.5 MHz** with eight cooks, says Vivado's `timing.tcl` with `-tclargs recipes 1` when it aims for 150. So the times above are within reach. It uses 82% of the
+  logic, 94% of the small memory blocks, 81% of the large ones and 25% of the multipliers, and 99% of the chip's logic groups have something in them. So there's little room for more, and the design for the
+  whole board, with everything around the machine, still has to be built. The slowest path is a single wire across the chip, from where pixels enter the kitchen to a cook. Right behind it is the
+  decision which cook gets the next block.
 - With four cooks (`cooks 4`) the machine is smaller. Frames take 1.3 to 1.5 times as long with `everything`, but only 1.2 times with `sloppier`.
 
 ```bash
@@ -1070,7 +1070,7 @@ set steps for all of them, and a tester keeps three signs. That took out 6,000 r
 reach 6,300 places in one clock. Triangle setup lost a similar one, with 2,400 places. The memory went into the shared store.
 
 **On a Kria's chip it runs at up to 173.7 MHz** with two pipes and everything up to the faster small triangles, says Vivado's `timing.tcl` when it aims for
-150. So the 150 MHz that all times above assume is within reach. That was without recipes; [with them](#recipes-on-the-machine) it's 162.4. Vivado stops trying at its goal, so the limit may be higher.
+150. So the 150 MHz that all times above assume is within reach. That was without recipes; [with them](#recipes-on-the-machine) it's 168.5. Vivado stops trying at its goal, so the limit may be higher.
 That is the machine by itself; the design for the whole board still has to be built with this version.
 Before glass, shine, bumps, shadows, colors and faster small triangles it was 172.8 MHz, so those cost no speed.
 
