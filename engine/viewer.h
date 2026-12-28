@@ -82,8 +82,9 @@ struct Viewer {
     if (stage < 3) { grade.chroma = grade.contrast = 1; grade.lift = 0; grade.turns.clear(); }
     int cook = -1, around = -1, pattern = -1;
     if (!recipe.empty()) {
-      std::string text = recipe == "everything" ? sloppy::EVERYTHING : recipe == "sloppier" ? sloppy::EVERYTHING_SLOPPIER : recipe == "hatched" ? sloppy::HATCHED : sloppy::style_recipe(recipe, sloppy::Lighting::sun, true, false), wrong;
-      if (!sloppy::style_recipe(recipe, sloppy::Lighting::sun, true, false).empty()) pattern = scene.add_pattern();
+      const std::string styled = sloppy::style_recipe(recipe, sloppy::Lighting::sun, true, false, look.coarse_colors && look.budget >= 1);
+      std::string text = recipe == "everything" ? sloppy::EVERYTHING : recipe == "sloppier" ? sloppy::EVERYTHING_SLOPPIER : recipe == "hatched" ? sloppy::HATCHED : styled, wrong;
+      if (!styled.empty()) pattern = scene.add_pattern();
       if (text.empty()) {
         std::ifstream in(recipe); text.assign(std::istreambuf_iterator<char>(in), {});
         if (text.empty()) { printf("FAILED: there's no recipe %s\n", recipe.c_str()); exit(1); }

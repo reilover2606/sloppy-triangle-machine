@@ -1,6 +1,6 @@
 // Doom on the whole system: Doom's game code and doom/card.c make the triangles, and
 // the circuit draws them through software/sloppy.h, as in system.cpp.
-//   doom WAD OUTDIR [frames N] [skip N] [every N] [mhz N] [sloppy] [style plain|halftone|watercolor|dither|hatch] [lit PERCENT] [brighter PERCENT] [quick] [compare] [movie N] [-- Doom's own arguments]
+//   doom WAD OUTDIR [frames N] [skip N] [every N] [mhz N] [sloppy] [style plain|halftone|watercolor|dither|hatch] [lit PERCENT] [brighter PERCENT] [share] [quick] [compare] [movie N] [-- Doom's own arguments]
 // Of the frames after the first `skip`, the circuit draws one in `every`, `frames`
 // in all, each checked against the answer key and saved. quick: the answer key
 // draws them alone. compare: Doom draws them its own way as well. movie N: it also saves every Nth frame in between.
@@ -26,7 +26,7 @@ static std::string out_dir;
 static int want = 3, skip = 100, every = 100, mhz = 150, movie = 0, seen_frames = 0, drawn = 0, movie_frames = 0, back = 0;
 static std::unique_ptr<Restyle> style;        // recipes for its triangles, if one is asked for
 static std::string style_name; static int lit = 100, brighter = 160;       // percent
-static bool cheap = false, quick = false;
+static bool cheap = false, share = false, quick = false;
 static double total_ms = 0, worst_ms = 0;
 
 static void picture(const std::string& name, const std::vector<Pixel>& p) {
@@ -52,7 +52,7 @@ static double compare(const std::string& name, const std::vector<Pixel>& p) {
     off += std::abs(sum[i][k] / double(sum[i][3]) - (original[i] >> (16 - 8 * k) & 255));
   return n ? off / n / 2.55 : 0;
 }
-static Config config() { Config c; c.textures = 1; if (cheap) { c.budget = 64; c.coarse = true; } return c; }
+static Config config() { Config c; c.textures = 1; if (cheap) { c.budget = 64; c.coarse = true; } else if (share) { c.budget = 16; c.coarse = true; } return c; }
 
 extern "C" void DG_DrawFrame() {
   const int n = card_frame(), at = seen_frames++ - skip;
@@ -106,13 +106,13 @@ extern "C" int DG_GetKey(int*, unsigned char*) { return 0; }
 extern "C" void DG_SetWindowTitle(const char*) {}
 
 int main(int argc, char** argv) {
-  if (argc < 3) { printf("usage: doom WAD OUTDIR [frames N] [skip N] [every N] [mhz N] [sloppy] [style plain|halftone|watercolor|dither|hatch] [lit PERCENT] [brighter PERCENT] [quick] [compare] [movie N] [-- Doom's arguments]\n"); return 2; }
+  if (argc < 3) { printf("usage: doom WAD OUTDIR [frames N] [skip N] [every N] [mhz N] [sloppy] [style plain|halftone|watercolor|dither|hatch] [lit PERCENT] [brighter PERCENT] [share] [quick] [compare] [movie N] [-- Doom's arguments]\n"); return 2; }
   out_dir = argv[2];
   int i = 3;
   for (; i < argc && std::string(argv[i]) != "--"; i++) {
     const std::string a = argv[i]; auto number = [&] { return i + 1 < argc ? std::max(0, atoi(argv[++i])) : 0; };
     if (a == "frames") want = std::max(1, number()); else if (a == "skip") skip = number(); else if (a == "every") every = std::max(1, number());
-    else if (a == "mhz") mhz = std::max(50, number()); else if (a == "movie") movie = number(); else if (a == "sloppy") cheap = true; else if (a == "quick") quick = true; else if (a == "style") { if (i + 1 < argc) style_name = argv[++i]; if (!Restyle::exists(style_name)) die("there is no style " + style_name); } else if (a == "lit") lit = number(); else if (a == "brighter") brighter = number(); else if (a == "compare") card_original = original.data();
+    else if (a == "mhz") mhz = std::max(50, number()); else if (a == "movie") movie = number(); else if (a == "sloppy") cheap = true; else if (a == "share") share = true; else if (a == "quick") quick = true; else if (a == "style") { if (i + 1 < argc) style_name = argv[++i]; if (!Restyle::exists(style_name)) die("there is no style " + style_name); } else if (a == "lit") lit = number(); else if (a == "brighter") brighter = number(); else if (a == "compare") card_original = original.data();
     else die("don't know what " + a + " means");
   }
   Verilated::randReset(2);
@@ -121,7 +121,7 @@ int main(int argc, char** argv) {
   if (quick) ram = new Memory<DrawPort>(ALL, speed); else power_on(ALL - LISTS, speed, nullptr);
   if (!style_name.empty()) {
     if (!quick && !sloppy_has_recipes(dev)) die("styles need a machine with recipes: make with RECIPES=1");
-    style.reset(new Restyle(ram->at(0), STYLE, style_name, float(lit) / 100, float(brighter) / 100));
+    style.reset(new Restyle(ram->at(0), STYLE, style_name, float(lit) / 100, float(brighter) / 100, cheap || share));
   }
   card_setup(WIDTH, HEIGHT, LIST, PAINT, PAINT_BYTES);
   static std::vector<char*> args{argv[0], (char*)"-iwad", argv[1]};

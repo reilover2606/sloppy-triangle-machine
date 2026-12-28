@@ -1,10 +1,10 @@
 // Quake on the whole system: Quake's game code and quake/card.c make the triangles, and
 // the circuit draws them through software/sloppy.h, as in system.cpp.
-//   quake DIRECTORY OUTDIR [frames N] [skip N] [every N] [mhz N] [budget N] [soft] [colors] [light] [sharp] [smooth] [flatten N] [bands N] [far N N N] [ink] [from N] [thick N] [pen RRGGBB] [paper N] [fade N] [sheet RRGGBB] [wobble N] [style plain|halftone|watercolor|dither|hatch] [lit PERCENT] [brighter PERCENT] [quick] [movie N] [-- commands for Quake]
+//   quake DIRECTORY OUTDIR [frames N] [skip N] [every N] [mhz N] [budget N] [soft] [colors] [light] [sharp] [smooth] [flatten N] [bands N] [far N N N] [ink] [from N] [thick N] [pen RRGGBB] [paper N] [fade N] [sheet RRGGBB] [wobble N] [style plain|halftone|watercolor|dither|hatch] [lit PERCENT] [brighter PERCENT] [share] [quick] [movie N] [-- commands for Quake]
 // DIRECTORY is the one that has id1 in it. Counting from when the level starts, 30
 // frames a second, and after the first `skip`, the circuit draws one frame in `every`,
 // `frames` in all, each checked against the answer key and saved. quick: the answer key
-// draws them alone. Commands after an @60 wait until the 60th frame. budget: how sloppy, in 1/16 pixel; colors and light: be sloppy with
+// draws them alone. Commands after an @60 wait until the 60th frame. share: 2x2 pixels have one light, the same as colors budget 16. budget: how sloppy, in 1/16 pixel; colors and light: be sloppy with
 // those; the ones from smooth on are styles, see sloppy.h: pen is the ink's color, sheet the paper's; sharp: but not with the colors of monsters and things. movie N: it also saves every Nth frame in between.
 #define main system_main
 #include "system.cpp"
@@ -92,7 +92,7 @@ extern "C" void card_frame(int n) {
 }
 
 int main(int argc, char** argv) {
-  if (argc < 3) { printf("usage: quake DIRECTORY OUTDIR [frames N] [skip N] [every N] [mhz N] [budget N] [soft] [colors] [light] [sharp] [smooth] [flatten N] [bands N] [far N N N] [ink] [from N] [thick N] [pen RRGGBB] [paper N] [fade N] [sheet RRGGBB] [wobble N] [style plain|halftone|watercolor|dither|hatch] [lit PERCENT] [brighter PERCENT] [quick] [movie N] [-- commands for Quake]\n"); return 2; }
+  if (argc < 3) { printf("usage: quake DIRECTORY OUTDIR [frames N] [skip N] [every N] [mhz N] [budget N] [soft] [colors] [light] [sharp] [smooth] [flatten N] [bands N] [far N N N] [ink] [from N] [thick N] [pen RRGGBB] [paper N] [fade N] [sheet RRGGBB] [wobble N] [style plain|halftone|watercolor|dither|hatch] [lit PERCENT] [brighter PERCENT] [share] [quick] [movie N] [-- commands for Quake]\n"); return 2; }
   out_dir = argv[2]; config.textures = 1; config.budget = 64;
   int i = 3;
   for (; i < argc && std::string(argv[i]) != "--"; i++) {
@@ -101,7 +101,7 @@ int main(int argc, char** argv) {
     if (a == "frames") want = std::max(1, number()); else if (a == "skip") skip = number(); else if (a == "every") every = std::max(1, number());
     else if (a == "mhz") mhz = std::max(50, number()); else if (a == "movie") movie = number(); else if (a == "quick") quick = true; else if (a == "style") { if (i + 1 < argc) style_name = argv[++i]; if (!Restyle::exists(style_name)) die("there is no style " + style_name); } else if (a == "lit") lit = number(); else if (a == "brighter") brighter = number();
     else if (a == "budget") config.budget = std::min(127, number()); else if (a == "soft") config.soft = true;
-    else if (a == "colors") config.coarse = true; else if (a == "light") config.coarse_light = true;
+    else if (a == "colors") config.coarse = true; else if (a == "share") { config.coarse = true; config.budget = 16; } else if (a == "light") config.coarse_light = true;
     else if (a == "sharp") card_sharp = 1;
     else if (a == "smooth") config.smooth = true; else if (a == "flatten") config.flatten = std::min(3, number());
     else if (a == "bands") config.bands = std::min(7, number());
@@ -122,7 +122,7 @@ int main(int argc, char** argv) {
   if (quick) ram = new Memory<DrawPort>(ALL, speed); else power_on(ALL - LISTS, speed, nullptr);
   if (!style_name.empty()) {
     if (!quick && !sloppy_has_recipes(dev)) die("styles need a machine with recipes: make with RECIPES=1");
-    style.reset(new Restyle(ram->at(0), STYLE, style_name, float(lit) / 100, float(brighter) / 100));
+    style.reset(new Restyle(ram->at(0), STYLE, style_name, float(lit) / 100, float(brighter) / 100, config.coarse && config.budget >= 16));
   }
   card_setup(WIDTH, HEIGHT, LIST, PAINT, PAINT_BYTES);
   quake_start(argv[1], commands.c_str());

@@ -159,12 +159,14 @@ every pixel
 //   corners:  the light is in the corners' colors. c3.x: how much more of it there is, c3.y: how much brighter the surface's colors are
 //   map:      and in a light map, image1, at in0 + in1 / 512. The machine's 10 bits for in0 alone would only find whole texels of it
 enum class Lighting { sun, corners, map };
-struct Style { const char *name, *text; bool sun_only; };
+// each_block is what changes slowly from pixel to pixel. Neighbours can share it, and pixels find what it left in the registers. glows: what light doesn't change, if
+// it isn't enough to set the light to 1. r2.w is 0 there
+struct Style { const char *name, *each_block, *text; bool sun_only; const char* glows; };
 static const Style STYLES[] = {
   // just the light
-  {"plain", "  mul out.xyz, r0, r1\n", false},
+  {"plain", "", "  mul out.xyz, r0, r1\n", false, nullptr},
   // dots in rows at 45 degrees, larger where it's darker, on flat color
-  {"halftone", R"(
+  {"halftone", "", R"(
   mad.half r2.xyz, r0, r1, r1          ; half goes by the light alone, so that dark things have dots too
   dp3 r2.w, r2, (.3 .55 .15)
   frc.x2 r3.xy, pos                    ; or it would get past 32
@@ -179,13 +181,11 @@ static const Style STYLES[] = {
   mad r4.xyz, r0, .95, .16
   mul r5.xyz, r0, (.34 .22 .5)
   mix out.xyz, r4, r5, r3.y
-)", false},
+)", false, nullptr},
   // a few washes on white paper: more paint where it's dark, along the edge of each wash, and in the paper's dents
   {"watercolor", R"(
   mul r2.xyz, pos, (.17 .17 0)
-  mul r4.xyz, pos, (.5 .5 0)
   tex r2, r2, image2
-  tex r4, r4, image2
   dp3 r3.w, r1, (.3 .55 .15)
   mad r3.w, r2.x, .35, r3.w            ; washes don't end exactly where the light does
   mad r5.x, r3.w, 3, -.5
@@ -195,17 +195,20 @@ static const Style STYLES[] = {
   add r5.z, r5.z, r5.w                 ; which wash, with a soft step to the next
   add r5.y, r5.y, -.5
   max r5.y, r5.y, -r5.y
-  mad.sat r4.x, r5.y, -6, 1            ; close to a step
-  mov r4.z, r2.y
-  dp3 r4.w, r4, (.22 .22 .22)
-  mad r4.w, r5.z, -.24, r4.w
+  mad.sat r5.y, r5.y, -6, 1            ; close to a step
+  mad r6.w, r5.z, -.24, 1.05           ; how much paint
+  mad r6.w, r5.y, .22, r6.w
+  mad r6.w, r2.y, .22, r6.w
   mad.sat r5.x, r1.w, -2.5, 1          ; and where it turns away
-  mad r4.w, r5.x, .3, r4.w
-  add r4.w, r4.w, 1.05
+  mad r6.w, r5.x, .3, r6.w
+)", R"(
+  mul r4.xyz, pos, (.5 .5 0)
+  tex r4, r4, image2
+  mad r4.w, r4.y, .22, r6.w
   mix out.xyz, (1 .98 .93), r0, r4.w   ; past 1 it gets darker than the color itself
-)", false},
+)", false, "  mix r6.w, .8, r6.w, r2.w\n"},
   // two colors, and nothing between them but patterns of dots
-  {"dither", R"(
+  {"dither", "", R"(
   mul r4.xyz, pos, (2 2 0)
   frc r4.xyz, r4                       ; the same 32x32 again and again, so that it stays in the cache
   mul r4.xyz, r4, .25                  ; a texel for every pixel
@@ -215,9 +218,20 @@ static const Style STYLES[] = {
   mad r2.w, r2.w, 1.35, -.02
   ge r2.w, r2.w, r4.z
   mix out.xyz, (.2 .19 .13), (.9 1 .95), r2.w
-)", false},
+)", false, nullptr},
+  // the same with a pattern that is calculated, so it takes no lookup. Its dots lie on slanted lines
+  {"etched", "", R"(
+  frc r4.xy, pos                       ; it repeats after 64 pixels
+  dp3 r4.z, r4.xyyy, (19 -12 0)
+  frc r4.z, r4.z                       ; 64 values, spread so that close ones are far apart
+  mul r2.xyz, r0, r1
+  dp3 r2.w, r2, (.3 .55 .15)
+  mad r2.w, r2.w, 1.35, -.028
+  ge r2.w, r2.w, r4.z
+  mix out.xyz, (.2 .19 .13), (.9 1 .95), r2.w
+)", false, nullptr},
   // HATCHED, but by all the light
-  {"hatch", R"(
+  {"hatch", "", R"(
   mad.half r0.xyz, r0, r1, r1          ; as for halftone
   dp3 r0.w, r0, (.3 .55 .15)
   mad r3.xy, r0.w, -.85, (.66 .36 0)   ; how wide the lines are
@@ -230,9 +244,22 @@ static const Style STYLES[] = {
   min.sat r2.x, r2.x, r2.y
   mix r4.xyz, (.95 .91 .82), r0, .35
   mix out.xyz, (.13 .1 .12), r4, r2.x
-)", false},
+)", false, nullptr},
   // paint that has come off in places, with rust around the bare metal
   {"worn", R"(
+  dp3 r3.w, r3, r3
+  rsq r3.w, r3.w
+  mul r3.xyz, r3, r3.w
+  dp3.x2 r3.w, r3, in3
+  mad r4.xyz, r3, r3.w, -in3
+  add.x2 r4.w, r4.y, 1
+  rsq r4.w, r4.w
+  mul r4.xy, r4.xzxx, r4.w
+  mov r4.z, 2                          ; scratched, so never like a mirror
+  tex r5, r4, image3
+  mul r7.xyz, r1, (.42 .19 .08)        ; rust
+  mul.x2 r3.xyz, r5, (.8 .78 .74)      ; metal
+)", R"(
   tex r2, uv, image2
   mul r4.xyz, uv, (9 9 0)
   tex r4, r4, image2
@@ -242,30 +269,19 @@ static const Style STYLES[] = {
   add r2.w, r2.w, -.89
   max r2.w, r2.w, -r2.w
   mad.sat r6.y, r2.w, -11, 1.2         ; rusty
-  dp3 r3.w, r3, r3
-  rsq r3.w, r3.w
-  mul r3.xyz, r3, r3.w
-  dp3.x2 r3.w, r3, in3
-  mad r4.xyz, r3, r3.w, -in3
-  add.x2 r4.w, r4.y, 1
-  rsq r4.w, r4.w
-  mul r4.xy, r4.xzxx, r4.w
-  mad r4.z, r2.y, 3, 1                 ; scratched, so never like a mirror
-  tex r5, r4, image3
   mul r2.xyz, r0, r1
   mad r2.xyz, r5, .12, r2
-  mul r7.xyz, r1, (.42 .19 .08)
   mix r2.xyz, r2, r7, r6.y
-  mul.x2 r5.xyz, r5, (.8 .78 .74)
-  mix out.xyz, r2, r5, r6.x
-)", true}};
+  mix out.xyz, r2, r3, r6.x
+)", true, nullptr}};
 
-// Empty if there's no style with that name, or not for this light. glows: image0 has places that light doesn't change. holes: and see-through ones
-inline std::string style_recipe(const std::string& name, Lighting light, bool glows, bool holes) {
+// Empty if there's no style with that name, or not for this light. glows: image0 has places that light doesn't change. holes: and see-through ones.
+// shared: neighbours share the light and what else changes slowly, which takes fewer lookups. That's for when the machine uses blocks: without
+// SLOPPY_COARSER_COLORS and a budget of at least a pixel, it would only be slower.
+inline std::string style_recipe(const std::string& name, Lighting light, bool glows, bool holes, bool shared) {
   for (const Style& style : STYLES) if (name == style.name && (light == Lighting::sun || !style.sun_only)) {
-    std::string s = "every pixel\n  tex r0, uv, image0\n";
-    if (holes) s += "  kill r0.w, .25\n";
-    if (light == Lighting::sun) s += R"(
+    std::string slow;
+    if (light == Lighting::sun) slow = R"(
   tex r1, uv, image1
   add.x2 r1.xy, r1, -.502
   mad r3.xyz, in1, r1.x, in0
@@ -273,13 +289,18 @@ inline std::string style_recipe(const std::string& name, Lighting light, bool gl
   dp3.sat r1.w, r3, in3
   dp3.sat r2.w, r3, c0
   mad r1.xyz, c1, r2.w, c2
-  mul r0.xyz, r0, color
 )";
     else {
-      s += light == Lighting::map ? "  mad r1.xyz, in1, .001953125, in0\n  tex r1, r1, image1\n  mul.x2 r1.xyz, r1, color\n  mul r1.xyz, r1, c3.x\n" : "  mul r1.xyz, color, c3.x\n";
-      s += "  mov r1.w, 1\n  mul r0.xyz, r0, c3.y\n";
+      slow = light == Lighting::map ? "  mad r1.xyz, in1, .001953125, in0\n  tex r1, r1, image1\n  mul.x2 r1.xyz, r1, color\n  mul r1.xyz, r1, c3.x\n" : "  mul r1.xyz, color, c3.x\n";
+      slow += "  mov r1.w, 1\n";
     }
-    if (glows) s += "  ge r2.w, r0.w, .75\n  mix r1.xyz, 1, r1, r2.w\n";
+    slow += style.each_block;
+    std::string s = "  tex r0, uv, image0\n";
+    if (holes) s += "  kill r0.w, .25\n";
+    if (light == Lighting::corners && !*style.each_block) shared = false;  // there's nothing to look up, so sharing would cost more than it saves
+    s = shared ? "every block\n" + slow + "every pixel\n" + s : "every pixel\n" + s + slow;
+    s += light == Lighting::sun ? "  mul r0.xyz, r0, color\n" : "  mul r0.xyz, r0, c3.y\n";
+    if (glows) s += std::string("  ge r2.w, r0.w, .75\n") + (style.glows ? style.glows : "  mix r1.xyz, 1, r1, r2.w\n");
     return s + style.text;
   }
   return "";

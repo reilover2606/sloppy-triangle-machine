@@ -56,8 +56,8 @@ static void mistakes() {
   for (int i = 0; i < 257; i++) many += "mov out, 1\n";
   check(write_recipe(many, r) == "more than 256 steps", "257 steps");
   for (const char* t : {EVERYTHING, EVERYTHING_SLOPPIER, HATCHED}) check(write_recipe(t, r).empty(), write_recipe(t, r));
-  for (const Style& s : STYLES) for (Lighting l : {Lighting::sun, Lighting::corners, Lighting::map}) for (int k = 0; k < 4; k++) {
-    const std::string text = style_recipe(s.name, l, k & 1, k & 2), problem = write_recipe(text, r);
+  for (const Style& s : STYLES) for (Lighting l : {Lighting::sun, Lighting::corners, Lighting::map}) for (int k = 0; k < 8; k++) {
+    const std::string text = style_recipe(s.name, l, k & 1, k & 2, k & 4), problem = write_recipe(text, r);
     check(text.empty() == (s.sun_only && l != Lighting::sun), std::string("there's no ") + s.name);
     if (!text.empty()) check(problem.empty(), s.name + (": " + problem));
   }

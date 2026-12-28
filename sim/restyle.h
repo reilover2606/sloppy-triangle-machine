@@ -11,13 +11,13 @@
 class Restyle {
  public:
   static const uint32_t BYTES = 8u << 20;      // room for everything: 64 bytes for each of up to 65536 triangles, and the rest
-  // free: where that room is, a multiple of 4096. light, brighter: how much more light, and how much brighter the textures. Games often have dark ones
-  Restyle(uint8_t* memory, uint32_t free, const std::string& style, float light, float brighter) : memory_(memory), pattern_(free), style_(style), light_(light), brighter_(brighter) {
+  // free: where that room is, a multiple of 4096. light, brighter: how much more light, and how much brighter the textures. Games often have dark ones. shared: see style_recipe
+  Restyle(uint8_t* memory, uint32_t free, const std::string& style, float light, float brighter, bool shared) : memory_(memory), pattern_(free), style_(style), light_(light), brighter_(brighter), shared_(shared) {
     for (uint32_t y = 0; y < 256; y++) for (uint32_t x = 0; x < 256; x++) { const uint32_t t = sloppy::pattern_texel(int(x), int(y)); memcpy(memory_ + pattern_ + sloppy_texel(2, 0, x, y), &t, 4); }
     programs_at_ = (free + uint32_t(sloppy_texture_bytes(2)) + 4095) & ~4095u;       // its smaller sizes stay empty: styles never ask for them here
     extras_ = free + (3u << 20); materials_at_ = extras_ + (4u << 20);
   }
-  static bool exists(const std::string& style) { return !sloppy::style_recipe(style, sloppy::Lighting::map, false, false).empty(); }
+  static bool exists(const std::string& style) { return !sloppy::style_recipe(style, sloppy::Lighting::map, false, false, false).empty(); }
   // how many it changed. What's flat in front of everything, like a status bar, stays as it is
   uint32_t rewrite(uint32_t list, uint32_t count) {
     materials_.clear();
@@ -50,7 +50,7 @@ class Restyle {
   }
   size_t materials() const { return materials_.size(); }
  private:
-  uint8_t* memory_; uint32_t pattern_, programs_at_, extras_, materials_at_; std::string style_; float light_, brighter_;
+  uint8_t* memory_; uint32_t pattern_, programs_at_, extras_, materials_at_; std::string style_; float light_, brighter_; bool shared_;
   std::map<std::tuple<sloppy::Lighting, bool, bool>, uint32_t> programs_;
   std::map<std::tuple<uint32_t, uint32_t, uint32_t>, uint32_t> materials_;
   static void put(uint32_t* bits, int which, int v) {
@@ -61,7 +61,7 @@ class Restyle {
     auto p = programs_.find({light, glows, holes});
     if (p == programs_.end()) {
       sloppy::Recipe r;
-      const std::string wrong = sloppy::write_recipe(sloppy::style_recipe(style_, light, glows, holes), r);
+      const std::string wrong = sloppy::write_recipe(sloppy::style_recipe(style_, light, glows, holes, shared_), r);
       if (!wrong.empty()) { printf("FAILED: %s\n", wrong.c_str()); exit(1); }
       const auto b = r.bytes();
       memcpy(memory_ + programs_at_, b.data(), b.size());
