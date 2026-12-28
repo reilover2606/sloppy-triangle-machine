@@ -1001,10 +1001,10 @@ Whole frames, 1008x672 at 150 MHz with a budget of 4 pixels, and every pixel is 
 - **A program takes about twice as long as the same effects built in,** and 1.3 to 1.4 times as long when it shares the light between pixels.
 - **A frame takes longer than its colors.** The machine goes square by square. Where there's a model, it goes at the kitchen's speed, and where there's only paper, at the speed of writing the picture. While that's
   going on, the kitchen has nothing to do: on the water bottle, a quarter to almost half of the time.
-- **Size:** counted for a Lattice ECP5, the machine goes from 90,300 to 149,600 registers, 55,700 to 127,800 logic cells, 315 to 388 multipliers and 347 to 738 memory blocks. That's twice as much, and
-  whether it fits on a Kria is open. The first two tries didn't, by Vivado's count: 319 of the chip's 288 small memory blocks at last.
-  The logic fits, at 87%. Since then the caches moved to the chip's large blocks, and tickets take half as many of those. That should make it 255 of 288 small and 52 of 64 large blocks, not yet tried.
-  With four cooks (`cooks 4`) the machine is smaller, and frames take 1.4 to 1.6 times as long. `vivado/timing.tcl` with `-tclargs recipes 1` answers that, and how fast it is.
+- **It fits on a Kria, and runs at up to 162.4 MHz** with eight cooks, says Vivado's `timing.tcl` with `-tclargs recipes 1` when it aims for 150. So the times above are within reach. It uses 81% of the
+  logic, 93% of the small memory blocks, 81% of the large ones and 25% of the multipliers, and 98% of the chip's logic groups have something in them. So there's little room for more, and the design for the
+  whole board, with everything around the machine, still has to be built. The slowest path is a single wire across the chip, not a calculation.
+- With four cooks (`cooks 4`) the machine is smaller, and frames take 1.4 to 1.6 times as long.
 
 ```bash
 make glb RECIPES=1 MODEL=build/models/ToyCar.glb LOOK=plain RUN="recipe sloppier zoom 3 color 1 budget 4"
@@ -1034,7 +1034,7 @@ set steps for all of them, and a tester keeps three signs. That took out 6,000 r
 reach 6,300 places in one clock. Triangle setup lost a similar one, with 2,400 places. The memory went into the shared store.
 
 **On a Kria's chip it runs at up to 173.7 MHz** with two pipes and everything up to the faster small triangles, says Vivado's `timing.tcl` when it aims for
-150. So the 150 MHz that all times above assume is within reach. Vivado stops trying at its goal, so the limit may be higher.
+150. So the 150 MHz that all times above assume is within reach. That was without recipes; [with them](#recipes-on-the-machine) it's 162.4. Vivado stops trying at its goal, so the limit may be higher.
 That is the machine by itself; the design for the whole board still has to be built with this version.
 Before glass, shine, bumps, shadows, colors and faster small triangles it was 172.8 MHz, so those cost no speed.
 
