@@ -53,7 +53,7 @@ def film(out, only):
     from PIL import Image, ImageDraw, ImageFont
     big, small = ImageFont.load_default(40), ImageFont.load_default(22)
     times = json.load(open(f"{out}/new.json"))
-    sides = [("nearest texels", "sloppy, budget 24. 221 MHz", "nearest, sloppy", (255, 170, 90)), ("blended textures", "sloppy, budget 24. 221 MHz", "blended, sloppy", (120, 230, 140))]
+    sides = [("nearest texels", "sloppy, budget 24. 256 MHz", "nearest, sloppy", (255, 170, 90)), ("blended textures", "sloppy, budget 24. 256 MHz", "blended, sloppy", (120, 230, 140))]
     for game in [only] if only else GAMES:
         w, h, top = 1024, 768, 64
         made = subprocess.Popen(["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{2 * w + 8}x{h + top}", "-framerate", "30", "-i", "-", "-c:v", "libx264", "-preset", "medium",

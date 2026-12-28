@@ -155,8 +155,8 @@ int main(int argc, char** argv) {
         std::ofstream p(name.substr(0, name.size() - 4) + (blend ? "" : "_nearest") + (single ? "_circuit_exact.ppm" : "_circuit.ppm"), std::ios::binary);
         p << "P6\n" << W << " " << H << "\n255\n"; for (auto& q : got) { const char b[3] = {char(q.r), char(q.g), char(q.b)}; p.write(b, 3); }
         if (!p) { printf("FAILED: can't save the picture of %s\n", argv[i]); return 1; }
-        printf("%-14s %-7s %-6s %6zu triangles, %6zu to pieces, %7llu clocks = %5.2f ms at 221 MHz, %7llu visits (the model %7llu), %6llu blocks skipped (%6llu), %6llu merges, %6llu waited, %6llu sent back, %6llu waited for those, %6llu blocks of texels, %6llu from memory\n", name.substr(name.rfind('/') + 1).c_str(), blend ? "blended" : "nearest", single ? "exact" : "shared",
-               list.size(), sent, (unsigned long long)c.n.clocks, double(c.n.clocks) / 221e3, (unsigned long long)c.n.visits, (unsigned long long)w.clocks, (unsigned long long)c.n.skips, (unsigned long long)w.skipped,
+        printf("%-14s %-7s %-6s %6zu triangles, %6zu to pieces, %7llu clocks = %5.2f ms at 256 MHz, %7llu visits (the model %7llu), %6llu blocks skipped (%6llu), %6llu merges, %6llu waited, %6llu sent back, %6llu waited for those, %6llu blocks of texels, %6llu from memory\n", name.substr(name.rfind('/') + 1).c_str(), blend ? "blended" : "nearest", single ? "exact" : "shared",
+               list.size(), sent, (unsigned long long)c.n.clocks, double(c.n.clocks) / 256e3, (unsigned long long)c.n.visits, (unsigned long long)w.clocks, (unsigned long long)c.n.skips, (unsigned long long)w.skipped,
                (unsigned long long)c.n.merges, (unsigned long long)c.n.waits, (unsigned long long)c.n.backs, (unsigned long long)c.n.clashes, (unsigned long long)c.n.misses, (unsigned long long)c.n.reads);
       }
     }
