@@ -32,8 +32,7 @@ The idea of the new chip is the owner's: don't visit every pixel. Visit a square
 - **Left out on purpose:** recipes and bumps. Quake III's recipe became a fixed thing, a veil (`sloppy_veil` in `chip/sloppy.h`). `check` still uses the recipe, because the first machine doesn't know veils; everything
   else uses veils (`gl_card_veils`).
 - **Not built:** registers for a processor and the way to a screen. `control` and `screen_out` on `shaders` should fit around `frame_machine` with small changes.
-- **Not known:** the real clock speed. The owner is going to run `vivado/timing.tcl`, which was written without a Vivado to try it on. The whole machine was too much for the free tools in 25 minutes; one pixel line reached 108 MHz on a
-  Lattice ECP5, where the slowest parts of the first machine reached 101 to 105 and 173.7 on a Kria.
+- **Clock speed:** 177.9 MHz on a Kria K26 by Vivado, when aimed at 150. The owner ran it. `MHZ` in `sim/whole.h` is 177 since then. How large it is by Vivado's count isn't known here yet: ask for `build/vivado/timing.txt`.
 
 ## How textures and the corrector work
 
@@ -53,8 +52,7 @@ Everything goes through in order, also things without a texture, so `square_writ
 
 1. **Memory** is what holds Quake III up: more than half of its clocks are taken. Squeezed textures are an eighth of the size, and the circuit reads them already (`engine/squeeze.h` on `shaders` makes them); the games' side would have to
    write them, and pictures get a little worse. Doom is close to another limit: the picture alone takes 1.1 ms to go out.
-2. **Vivado.** Nothing of this has been through it. When the owner sends `build/vivado/timing.txt`: put the speed into `MHZ` in `sim/whole.h` and run the benchmark again, as every FPS assumes 150. The store's and `cell_reader`'s 512 bit wide
-   queues are where a surprise in size or speed is likeliest. `cell_reader` is the slowest part on the Lattice chip: its texels go from the memory through a 16 to 1 choice in one clock.
+2. **Vivado again,** aimed at 200, to find the real limit, and its count of the size. `cell_reader` is the slowest part on the Lattice chip: its texels go from the memory through a 16 to 1 choice in one clock.
 3. **Registers and a screen,** once there is a board.
 
 After that, in no fixed order: a steady frame rate, by letting the budget follow the time that's left; the looks of the first machine (ink, paper, soft edges, shadow maps).
