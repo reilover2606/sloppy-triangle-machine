@@ -175,6 +175,11 @@ static inline uint32_t sloppy_shine(uint32_t address, uint32_t smaller, int meta
 /* three places across or down the picture, 0 to 1023 */
 static inline uint32_t sloppy_places(uint32_t a, uint32_t b, uint32_t c) { return a | b << 10 | c << 20; }
 
+/* A veil, for smoke, glass and writing: a second picture says how much each place hides. For the new machine, where it stands in for a recipe. It takes
+ * the light map's place as well, goes with SLOPPY_MIX(255), and its picture has the texture's size and smaller versions: red is how much is hidden, 255 for
+ * all. light_u then has how much there is of that at the corners, from sloppy_places with 1023 for all, and light_v nothing. The color is only what's added. */
+static inline uint32_t sloppy_veil(uint32_t texture) { return (texture & ~63u) | 28u | (texture >> 4 & 1); }
+
 /* Bumps: for each texel of the triangle's own texture, which way the surface leans there. It takes the
  * place of the light map too. Its picture has the texture's size, with smaller versions as well: red is how far it leans to the
  * right and green how far up, 128 for not at all, and blue is the light it gets either way, normally 128. texture is what

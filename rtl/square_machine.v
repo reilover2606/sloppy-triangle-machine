@@ -1,4 +1,4 @@
-// The machine, for a piece of 64x64 pixels of the picture: shapes, depth, see-through layers, textures and the corrector. Light maps and recipes aren't in it yet.
+// The machine, for a piece of 64x64 pixels of the picture: shapes, depth, see-through layers, textures, light and the corrector.
 //
 //   corners -> triangle_setup -> tile_walker (tests 8x8 pixels a clock) -> two pixel_lines, each with every second block -> memory -> pixel_finish
 //
@@ -17,6 +17,7 @@ module square_machine #(parameter LW = 10) (
   input      [LW-1:0] tri_look,           // {it only adds light, it's a shadow, how much it hides, or 0 for solid}
   input      [47:0]  tri_u, tri_v,    // texels, 4 fraction bits
   input      [35:0]  tri_tex,         // {glows, fine, has holes, correct for distance, which texture: see chip/sloppy.h, or 0}
+  input      [91:0]  tri_light,       // {v, u, which light map, shine or veil, or 0}: 30, 30 and 32 bits of a triangle's record, see chip/sloppy.h
   input              end_frame,
   output             ready_for_frame,
   output             frame_taken,
@@ -26,6 +27,8 @@ module square_machine #(parameter LW = 10) (
   output     [95:0]  pix_rgb,
   output     [35:0]  pix_back,        // see pixel_finish
   output             frame_done,
+  input              pix_hold,        // a row of blocks, 64x8 pixels in 128 clocks, only starts when this is low,
+  output             pix_row,         // and then this is high for a clock
   // textures: memory, 64 bytes at a time in 4 beats. Answers in order, and never refused. A reset forgets what was read
   output             ask_valid,
   input              ask_ready,
@@ -34,12 +37,13 @@ module square_machine #(parameter LW = 10) (
   input      [127:0] rdata,
   // what happened, for counting
   output             ev_tile,
-  output     [1:0]   ev_visit, ev_skip, ev_merge, ev_wait, ev_back, ev_clash, ev_miss,
+  output     [1:0]   ev_visit, ev_skip, ev_merge, ev_wait, ev_back, ev_clash,
+  output     [3:0]   ev_miss,
   output             ev_read,
   output             drawing
 );
   localparam EW = 36, DW = 21, SL = 5, L = 49, BITS = 12;
-  localparam BW = 40 + 6*EW + 6*DW + EW + 61 + 84 + 100 + 192 + 32 + 36 + LW + 120;
+  localparam BW = 40 + 6*EW + 6*DW + EW + 61 + 84 + 100 + 192 + 32 + 92 + 36 + LW + 120;
   localparam S_DRAW = 2'd0, S_FLUSH = 2'd1, S_WIPE = 2'd2;
   reg  [1:0] state;
   reg        front;
@@ -51,7 +55,7 @@ module square_machine #(parameter LW = 10) (
   assign tri_ready = setup_ready && state == S_DRAW;
   triangle_setup #(.EW(EW), .DW(DW), .LW(LW), .BW(BW)) setup (
     .clk(clk), .reset(reset), .x_first(x_first), .x_last(x_last), .y_first(y_first), .y_last(y_last),
-    .in_valid(tri_valid && state == S_DRAW), .in_ready(setup_ready), .in_x(tri_x), .in_y(tri_y), .in_z(tri_z), .in_rgb(tri_rgb), .in_look(tri_look), .in_u(tri_u), .in_v(tri_v), .in_tex(tri_tex),
+    .in_valid(tri_valid && state == S_DRAW), .in_ready(setup_ready), .in_x(tri_x), .in_y(tri_y), .in_z(tri_z), .in_rgb(tri_rgb), .in_look(tri_look), .in_u(tri_u), .in_v(tri_v), .in_tex(tri_tex), .in_light(tri_light),
     .out_empty(q_empty), .out_pop(q_pop), .out_data(t), .idle(setup_idle));
   wire [9:0]      x0, x1, y0, y1;
   wire [3*EW-1:0] e_first, bias;
@@ -63,11 +67,12 @@ module square_machine #(parameter LW = 10) (
   wire [99:0]     uv_slopes;
   wire [191:0]    uv;
   wire [35:0]     tex;
+  wire [91:0]     light;
   wire [31:0]     ends;
   wire [LW-1:0]   look;
   wire [47:0]     z;
   wire [71:0]     rgb;
-  assign {x0, x1, y0, y1, e_first, bias, dex, dey, area, size, recip, uvz_slopes, slopes, uv_slopes, uv, ends, tex, look, z, rgb} = t;
+  assign {x0, x1, y0, y1, e_first, bias, dex, dey, area, size, recip, uvz_slopes, slopes, uv_slopes, uv, ends, light, tex, look, z, rgb} = t;
 
   wire            tile_valid, tile_ready, walker_idle, slot_we, tile_added;
   wire [SL-1:0]   slot, slot_filled, slot_added, tile_slot;
@@ -102,19 +107,22 @@ module square_machine #(parameter LW = 10) (
   reg             out_busy, muted;
   reg  [9:0]      out_count;                // {square, its lower half}
   reg  [8:0]      v_out;
+  wire            out_go = out_busy && (out_count[6:0] != 7'd0 || muted || !pix_hold);
+  assign          pix_row = out_go && out_count[6:0] == 7'd0 && !muted;
+  reg             all_out;
   wire [9:0]      out_late;                 // when its pixels are here
   wire [9:0]      out_end;                  // and when they're finished
   delay #(.DW(10), .N(2)) out_1 (.clk(clk), .d(out_count), .q(out_late));
   delay #(.DW(10), .N(6)) out_2 (.clk(clk), .d(out_late), .q(out_end));
   // the lines' own small stores ask a larger one, and that asks memory
-  wire [1:0]      l_ask, l_ask_ready, l_rvalid;
-  wire [63:0]     l_addr;
+  wire [3:0]      l_ask, l_ask_ready, l_rvalid;            // {the second line's light, textures, the first one's}
+  wire [127:0]    l_addr;
+  wire [511:0]    l_data, s_data;
   wire            s_ask, s_ready, s_valid;
   wire [31:0]     s_addr;
-  wire [127:0]    s_data;
-  ask_share share (
-    .clk(clk), .reset(reset), .a_ask(l_ask[0]), .b_ask(l_ask[1]), .a_ready(l_ask_ready[0]), .b_ready(l_ask_ready[1]), .a_addr(l_addr[31:0]), .b_addr(l_addr[63:32]),
-    .a_rvalid(l_rvalid[0]), .b_rvalid(l_rvalid[1]), .ask(s_ask), .ask_ready(s_ready), .addr(s_addr), .rvalid(s_valid));
+  store_share share (
+    .clk(clk), .reset(reset), .asks(l_ask), .ready(l_ask_ready), .addrs(l_addr), .valid(l_rvalid), .data(l_data),
+    .ask(s_ask), .ask_ready(s_ready), .addr(s_addr), .s_valid(s_valid), .s_data(s_data));
   texture_store store (
     .clk(clk), .reset(reset), .ask(s_ask), .ask_ready(s_ready), .addr(s_addr), .out_valid(s_valid), .out_data(s_data), .ev_miss(ev_read),
     .m_ask(ask_valid), .m_ask_ready(ask_ready), .m_addr(ask_addr), .m_rvalid(rvalid), .m_rdata(rdata));
@@ -128,11 +136,11 @@ module square_machine #(parameter LW = 10) (
         .clk(clk), .reset(reset), .single(single), .colors(colors), .tile_valid(tile_valid && owner == g[0]), .tile_ready(l_ready[g]), .tile_mask(tile_mask),
         .tile_x(tile_x[2:0]), .tile_y(tile_y[2:0]), .tile_e(tile_e), .tile_slot(tile_slot), .gone(gone[2*g +: 2]), .gone_slot(gone_slot[2*SL*g +: 2*SL]),
         .tri_we(slot_we), .tri_slot(slot_filled), .dex(dex), .dey(dey), .area(area), .recip(recip), .slopes(slopes), .ends(ends), .z(z), .rgb(rgb), .look(look),
-        .tex(tex), .uv(uv), .uv_slopes(uv_slopes), .uvz_slopes(uvz_slopes), .size(size),
-        .ask_valid(l_ask[g]), .ask_ready(l_ask_ready[g]), .ask_addr(l_addr[g*32 +: 32]), .rvalid(l_rvalid[g]), .rdata(s_data),
+        .tex(tex), .uv(uv), .uv_slopes(uv_slopes), .uvz_slopes(uvz_slopes), .light(light), .size(size),
+        .ask_valid(l_ask[2*g +: 2]), .ask_ready(l_ask_ready[2*g +: 2]), .ask_addr(l_addr[g*64 +: 64]), .rvalid(l_rvalid[2*g +: 2]), .rdata(l_data),
         .fresh(turn), .front(front), .out_wipe(v_out[1] && out_late[0]), .out_waddr(out_late[9:1]), .out_raddr(out_count[9:1]),
         .out_depths(out_depths), .out_rgb(out_rgb), .out_layers(out_layers), .idle(l_idle[g]),
-        .ev_visit(ev_visit[g]), .ev_merge(ev_merge[g]), .ev_wait(ev_wait[g]), .ev_skip(ev_skip[g]), .ev_back(ev_back[g]), .ev_clash(ev_clash[g]), .ev_miss(ev_miss[g]));
+        .ev_visit(ev_visit[g]), .ev_merge(ev_merge[g]), .ev_wait(ev_wait[g]), .ev_skip(ev_skip[g]), .ev_back(ev_back[g]), .ev_clash(ev_clash[g]), .ev_miss(ev_miss[2*g +: 2]));
       for (h = 0; h < 2; h = h + 1) begin : g_finish
         localparam UP = 32 + 16*h, UC = 48 + 24*h, UL = 4*L + 2*L*h;
         pixel_finish #(.L(L)) finish (.clk(clk), .z(out_late[0] ? out_depths[UP +: 16] : out_depths[16*h +: 16]), .rgb(out_late[0] ? out_rgb[UC +: 24] : out_rgb[24*h +: 24]),
@@ -143,7 +151,7 @@ module square_machine #(parameter LW = 10) (
       assign pix_valid[g] = v_out[7] && !muted;
     end
   endgenerate
-  assign frame_done = v_out[8] && !v_out[7] && !muted;
+  assign frame_done = all_out;
 
   // A piece starts to come out when everything's quiet for a few clocks and the last one is out
   reg  [3:0] still;
@@ -153,11 +161,12 @@ module square_machine #(parameter LW = 10) (
   assign     frame_taken = turn && state == S_FLUSH;
   always @(posedge clk) begin
     still <= reset || turn || state == S_DRAW || !quiet ? 4'd0 : {still[2:0], 1'b1};
-    v_out <= reset ? 9'd0 : {v_out[7:0], out_busy};
-    if (turn) begin out_count <= 10'd0; muted <= state == S_WIPE; end else out_count <= out_count + 10'd1;
+    v_out <= reset ? 9'd0 : {v_out[7:0], out_go};
+    all_out <= !reset && v_out[7] && (&out_end) && !muted;
+    if (turn) begin out_count <= 10'd0; muted <= state == S_WIPE; end else if (out_go) out_count <= out_count + 10'd1;
     if (reset) begin state <= S_WIPE; wipes <= 2'd0; front <= 1'b0; out_busy <= 1'b0; muted <= 1'b1; end
     else begin
-      if (turn) begin front <= !front; out_busy <= 1'b1; end else if (&out_count) out_busy <= 1'b0;
+      if (turn) begin front <= !front; out_busy <= 1'b1; end else if (out_go && (&out_count)) out_busy <= 1'b0;
       case (state)
         S_DRAW:  if (end_frame) state <= S_FLUSH;
         S_FLUSH: if (turn) state <= S_DRAW;

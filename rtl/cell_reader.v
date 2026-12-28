@@ -3,7 +3,8 @@
 //
 // It keeps blocks of 4x4 texels, and shares them out twice:
 //   the blocks themselves are in four groups, by the lowest bits of their column and row, so four that touch are never in the same group
-//   the texels are in four memories, by the lowest bits of theirs, so four that touch are never in the same memory
+//   the texels are in four memories, by the lowest bits of theirs, so four that touch are never in the same memory. A block has four in each, which are one
+//   word: so a block is put away in a single clock
 //
 // It looks ahead. A square's blocks are looked up as it arrives, and missing ones are asked for at once. The square then waits in a queue. A missing
 // block only takes its place when the square that asked for it gets to the front, and by then every earlier square has read what it needed.
@@ -29,15 +30,15 @@ module cell_reader #(
   output reg [127:0] texels,         // and two clocks later these are its texels: {both, below, beside, its own}
   output             quiet,
   output reg         ev_miss,
-  // 64 bytes at a time, answers in order, and never refused
+  // a block at a time, all of it at once. Answers in order, and never refused
   output             ask_valid,
   input              ask_ready,
   output     [31:0]  ask_addr,
   input              rvalid,
-  input      [127:0] rdata
+  input      [511:0] rdata
 );
   integer i;
-  genvar  g;
+  genvar  g, h;
   // ------------------------------------------------ one square a clock
   reg         clearing;
   reg  [SETS-1:0] clear_at;
@@ -137,8 +138,8 @@ module cell_reader #(
     .clk(clk), .reset(reset), .push(a2), .pop(ask_valid && ask_ready), .din({block3, squeezed2 ? block2[2:0] : 3'd0, 2'd0, squeezed2}),
     .head(ask_addr), .empty(a_empty), .quiet(), .nearly_full(a_full));
   assign ask_valid = !a_empty;
-  wire [127:0] r_data;
-  sync_fifo #(.DW(128), .LOG(7)) answers (
+  wire [511:0] r_data;
+  sync_fifo #(.DW(512), .LOG(5), .STYLE("distributed")) answers (
     .clk(clk), .reset(reset), .push(rvalid), .pop(r_pop), .din(rdata), .head(r_data), .empty(r_empty), .quiet(), .nearly_full());
 
   // ------------------------------------------------ the front of the queue
@@ -150,43 +151,37 @@ module cell_reader #(
     .clk(clk), .reset(reset), .push(v[5]), .pop(take), .din({with5, miss5, place5, in5}),
     .head({take_with, l_miss, l_place, l_in}), .empty(l_empty), .quiet(l_quiet), .nearly_full(hold_l));
   reg  [3:0]  got;                               // of the missing ones
-  reg  [1:0]  beat;
   wire [3:0]  l_left = l_miss & ~got;
   wire [1:0]  l_which = l_left[0] ? 2'd0 : l_left[1] ? 2'd1 : l_left[2] ? 2'd2 : 2'd3;
-  reg         we;
-  reg  [SETS+3:0] waddr;                         // {group, place, row}
-  reg  [127:0] wdata;
+  wire [SETS+1:0] waddr = {l_which, l_place[l_which*SETS +: SETS]};       // {group, place}
   assign      r_pop = !l_empty && l_left != 4'd0 && !r_empty;
-  assign      filled = r_pop && beat == 2'd3;
-  assign      take = !l_empty && l_left == 4'd0 && !we && !hold;
+  assign      filled = r_pop;
+  assign      take = !l_empty && l_left == 4'd0 && !hold;
   assign      quiet = v == 5'd0 && l_quiet;
-  always @(posedge clk) begin
-    beat <= reset ? 2'd0 : beat + {1'b0, r_pop};
-    got <= reset || take ? 4'd0 : filled ? got | (l_left & (~l_left + 4'd1)) : got;
-    we <= !reset && r_pop; waddr <= {l_which, l_place[l_which*SETS +: SETS], beat}; wdata <= r_data;
-  end
-  // the four memories: by the texel's {row, column}, lowest bits. Each word has two texels
-  wire [255:0] word1;
+  always @(posedge clk) got <= reset || take ? 4'd0 : filled ? got | (l_left & (~l_left + 4'd1)) : got;
+  // the four memories: by the texel's {row, column}, lowest bits. Each word has the four of a block
+  wire [511:0] word1;
   reg  [11:0] in1;
   generate
     for (g = 0; g < 4; g = g + 1) begin : g_texels
-`ifndef YOSYS                             // which doesn't know this for other chips
-      (* ram_style = "ultra" *)              // AMD chips' largest memory blocks: the small ones run out first
-`endif
-      reg  [63:0] mem [0:(8<<SETS)-1];
-      reg  [63:0] q;
+      (* ram_style = "block" *) reg [127:0] mem [0:(4<<SETS)-1];
+      reg  [127:0] q;
+      wire [127:0] mine;
       wire [2:0]  col = l_in[0] == (g % 2 == 1) ? l_in[2:0] : l_in[5:3], row = l_in[6] == (g / 2 == 1) ? l_in[8:6] : l_in[11:9];
       wire [1:0]  group = {row[2], col[2]};
       always @(posedge clk) begin
-        if (we && waddr[0] == (g / 2 == 1)) mem[waddr[SETS+3:1]] <= {wdata[64+(g%2)*32 +: 32], wdata[(g%2)*32 +: 32]};
-        q <= mem[{group, l_place[group*SETS +: SETS], row[1]}];
+        if (r_pop) mem[waddr] <= mine;
+        q <= mem[{group, l_place[group*SETS +: SETS]}];
       end
-      assign word1[g*64 +: 64] = q;
+      for (h = 0; h < 4; h = h + 1) begin : g_mine
+        assign mine[h*32 +: 32] = r_data[((h/2*2 + g/2)*4 + h%2*2 + g%2)*32 +: 32];
+      end
+      assign word1[g*128 +: 128] = q;
     end
   endgenerate
   always @(posedge clk) begin
     in1 <= l_in;
     for (i = 0; i < 4; i = i + 1)
-      texels[i*32 +: 32] <= word1[{i[1] ? in1[9] : in1[6], i[0] ? in1[3] : in1[0], i[0] ? in1[4] : in1[1], 5'd0} +: 32];
+      texels[i*32 +: 32] <= word1[{i[1] ? in1[9] : in1[6], i[0] ? in1[3] : in1[0], i[1] ? in1[10] : in1[7], i[0] ? in1[4] : in1[1], 5'd0} +: 32];
   end
 endmodule

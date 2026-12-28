@@ -91,6 +91,7 @@ class Model {
     Tri t; const Model& m;
     int64_t area, recip, flat; int x0, y0, x1, y1, smaller, even, steps; bool owns[3];
     std::unique_ptr<Shaded> recipe;
+    bool veil = false;                                                    // its light is a picture of how much it hides, see hiding
     int ux = 0, uy = 0, vx = 0, vy = 0, zu = 0, zv = 0, up = 0;           // the same for its place on the texture, see beside_on
     int zx = 0, zy = 0, low = 0, high = 0;                                // depth for a pixel to the right and one down, in 1/16, and what it's between
     Triangle(const Tri& tri, const Model& model) : t(tri), m(model) {
@@ -116,6 +117,7 @@ class Model {
       smaller = t.texture & 15; even = std::min(8 - smaller, golden_shrink(flat, area));
       steps = golden_log(uint64_t(flat < 0 ? -flat : flat)) - golden_log(uint64_t(area)) + golden_log(uint64_t(t.z[0])) + golden_log(uint64_t(t.z[1])) + golden_log(uint64_t(t.z[2]));
       if ((t.light & 31) == 15) recipe.reset(new Shaded(m.memory, t.light & ~63u));
+      veil = (t.light & 28) == 28;
     }
     // 256 * n / area, with 18 bits of each: one multiplier. n is a sixteenth of what depth changes by, times the area
     // less: that many halvings more
@@ -175,27 +177,35 @@ class Model {
       if (t.texture && t.holes && !(s >> 31)) { out.none = true; return out; }
       const bool glows = t.texture && t.glow && !(s >> 24 & 1);
       int light[3] = {128, 128, 128};
-      if (t.light && !glows) lit(p, light);
+      if (veil) out.hides = hiding(p); else if (t.light && !glows) lit(p, light);
       for (int i = 0; i < 3; i++) {
         int c = glows ? 128 : mix(p, t.c[0][i], t.c[1][i], t.c[2][i]);
         if (t.texture) c = std::min(255, c * int(s >> (16 - 8 * i) & 255) / 128);
-        if (t.light && !glows) c = std::min(255, t.light & 32 ? c + light[i] : c * light[i] >> 7);
+        if (t.light && !glows && !veil) c = std::min(255, t.light & 32 ? c + light[i] : c * light[i] >> 7);
         out.c[i] = uint8_t(c);
       }
       return out;
     }
     uint32_t point(const At& p) const { const int shrink = size(p); int x, y; place(p, shrink, x, y); return texel(shrink, x, y); }
     // light, from its own picture: at the texture's place, at a place of its own, or by which way a bump leans. Always blended between four of its texels
+    void four(bool squeezed, int size, int pu, int pv, int o[3]) const {
+      const int x = pu >> 8, y = pv >> 8, fu = pu & 255, fv = pv & 255, side = 1024 >> size;
+      uint32_t s[4];
+      for (int k = 0; k < 4; k++) s[k] = (squeezed ? squeezed_texel : texture_texel)(m.memory, t.light & ~63u, size, (x + k % 2) & (side - 1), (y + k / 2) & (side - 1));
+      for (int i = 0; i < 3; i++) {
+        auto of = [&](int k) { return int(s[k] >> (16 - 8 * i) & 255); };
+        o[i] = ((of(0) * (256 - fu) + of(1) * fu) * (256 - fv) + (of(2) * (256 - fu) + of(3) * fu) * fv) >> 16;
+      }
+    }
+    // Of smoke, glass and writing: how much of what's behind they hide. A second picture says so, in its red, with the size, versions and places of the texture. That times
+    // how much there is at the corners: three times 10 bits in lu. See SLOPPY_VEIL in sloppy.h
+    int hiding(const At& p) const {
+      const int shrink = size(p); int red[3];
+      four(t.light & 1, shrink + smaller, (p.u << 4 >> shrink) - 128, (p.v << 4 >> shrink) - 128, red);
+      const int part = mix(p, t.lu & 1023, t.lu >> 10 & 1023, t.lu >> 20 & 1023);
+      return red[0] * (part + (part >> 9)) >> 10;
+    }
     void lit(const At& p, int out[3]) const {
-      auto four = [&](bool squeezed, int size, int pu, int pv, int o[3]) {
-        const int x = pu >> 8, y = pv >> 8, fu = pu & 255, fv = pv & 255, side = 1024 >> size;
-        uint32_t s[4];
-        for (int k = 0; k < 4; k++) s[k] = (squeezed ? squeezed_texel : texture_texel)(m.memory, t.light & ~63u, size, (x + k % 2) & (side - 1), (y + k / 2) & (side - 1));
-        for (int i = 0; i < 3; i++) {
-          auto of = [&](int k) { return int(s[k] >> (16 - 8 * i) & 255); };
-          o[i] = ((of(0) * (256 - fu) + of(1) * fu) * (256 - fv) + (of(2) * (256 - fu) + of(3) * fu) * fv) >> 16;
-        }
-      };
       if ((t.light & 24) == 24) {
         const int shrink = size(p); int lean[3];
         four(t.light & 1, shrink + smaller, (p.u << 4 >> shrink) - 128, (p.v << 4 >> shrink) - 128, lean);
@@ -372,7 +382,7 @@ class Model {
     if (!t.opacity) { s.z = p.z; memcpy(s.c, c.c, 3); placed++; stale[size_t(p.y / 8 * ((W + 7) / 8) + p.x / 8)] = true; return; }
     const int part = t.opacity + (t.opacity >> 7);                       // 255 is all of it
     Layer it{p.z, t.opacity, {0, 0, 0}, t.shadow};
-    if (tr.recipe && t.own_part) it.hides = c.hides * part >> 8; else if (t.adds) it.hides = 0;
+    if ((tr.recipe || tr.veil) && t.own_part) it.hides = c.hides * part >> 8; else if (t.adds) it.hides = 0;
     for (int i = 0; i < 3; i++) it.c[i] = uint8_t((c.c[i] * part + 128) >> 8);
     if (!it.hides && !it.c[0] && !it.c[1] && !it.c[2]) return;           // nothing to add: the empty corners of a puff
     placed++;

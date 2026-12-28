@@ -25,6 +25,9 @@ void gl_card_setup(int width, int height, uint32_t list, uint32_t extras, uint32
 void gl_card_swap(void);                               /* the frame is finished */
 void *gl_card_function(const char *name);              /* by its name in OpenGL, or 0 */
 
+/* Whether see-through things are veils, which only the new machine knows, and not recipes, which only the first one does. See sloppy_veil. 0 unless it's set */
+extern int gl_card_veils;
+
 typedef struct { int triangles, solid, added, glass, mixed, split, passes, unknown, dropped; uint32_t texture_bytes; } gl_card_counts;
 /* For testing: when this isn't 0, it also draws everything exactly as OpenGL says, and leaves the finished frame here: width*height colors, 0xrrggbb. Slow */
 extern uint32_t *gl_card_plain;

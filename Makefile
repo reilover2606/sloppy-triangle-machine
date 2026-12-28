@@ -130,11 +130,18 @@ compare: build/doom-bench build/quake-bench build/quake3-bench | $(WAD) $(QUAKE_
 
 # The circuit, against the model: random triangles, then three frames of each game. Every pixel has to be the same
 LINT := -Wall -Wno-UNUSEDSIGNAL -Wno-PINCONNECTEMPTY
-build/circuit/bench: $(wildcard rtl/*.v) sim/circuit.cpp $(MODEL)
+build/circuit/bench: $(wildcard rtl/*.v) sim/circuit.cpp sim/pictures.h $(MODEL)
 	mkdir -p build/circuit
 	verilator --cc --exe --build -j 0 -O3 --x-assign unique --x-initial unique $(LINT) --top-module square_machine -CFLAGS "-std=c++17 -O2" \
 	  --Mdir build/circuit -o bench $(wildcard rtl/*.v) $(CURDIR)/sim/circuit.cpp
-.PHONY: circuit circuit-games size
+# and the whole machine around it, from triangles in memory to a picture in memory
+build/whole/bench: $(wildcard rtl/*.v) sim/whole.cpp sim/whole.h sim/memory.h sim/pictures.h $(MODEL)
+	mkdir -p build/whole
+	verilator --cc --exe --build -j 0 -O3 --x-assign unique --x-initial unique $(LINT) --top-module frame_machine -GWIDTH=200 -GHEIGHT=136 -CFLAGS "-std=c++17 -O2" \
+	  --Mdir build/whole -o bench $(wildcard rtl/*.v) $(CURDIR)/sim/whole.cpp
+.PHONY: circuit whole circuit-games size
+whole: build/whole/bench
+	seq 1 8 | xargs -P4 -I% $< % 20
 circuit: build/circuit/bench
 	seq 1 12 | xargs -P4 -I% $< random % 40
 # Their pictures, as the circuit drew them: build/frames/*_circuit.ppm

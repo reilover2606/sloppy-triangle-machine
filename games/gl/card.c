@@ -32,6 +32,7 @@ static int width, height, brighter;
 static uint32_t list_at, extras_at, recipe_at, materials_at, textures_at, textures_end, textures_free;
 gl_card_counts gl_card_last;
 static gl_card_counts now;
+int gl_card_veils;
 
 /* ---------------------------------------------------------------- textures ---- */
 
@@ -138,7 +139,7 @@ typedef struct {
   int side, lit, mixed, perspective, two_sided, clamps, cut_picture, cut_light;
   float step, scale;               /* how much in front; what the color is multiplied by */
   float world;                     /* light map texels a unit, or 0 */
-  uint32_t material;
+  uint32_t material, veil;                                         /* for mixed: its recipe's, or the picture that says how much it hides */
 } drawing;
 static float flat_at, slab, slab_size;        /* where the next flat thing goes, and the next view into the world */
 static int used, sky, sky_last, sky_deep, sky_first;
@@ -189,7 +190,11 @@ static void put(const corner *a, const corner *b, const corner *c, const drawing
     for (q = 0; q < 2; q++) for (k = 0; k < 3; k++) place[q][k] = (uint32_t)bounded(t[k]->l[q] * 1024, 1023);
     look.light_u = sloppy_places(place[0][0], place[0][1], place[0][2]); look.light_v = sloppy_places(place[1][0], place[1][1], place[1][2]);
   }
-  if (d->mixed) {                                                  /* for its recipe: how much of it there is at each corner, as in0.x, and the material */
+  if (d->mixed && gl_card_veils) {
+    uint32_t part[3];
+    for (k = 0; k < 3; k++) part[k] = (uint32_t)(bounded(t[k]->c[3], 1) * 1023 + .5f);
+    look.light = sloppy_veil(d->veil); look.light_u = sloppy_places(part[0], part[1], part[2]); look.light_v = 0;
+  } else if (d->mixed) {                                                  /* for its recipe: how much of it there is at each corner, as in0.x, and the material */
     uint32_t bits[17];
     const uint32_t extra = extras_at + 64 * (uint32_t)used;
     memset(bits, 0, sizeof bits);
@@ -384,7 +389,7 @@ static void draw_part(const part *t, int step, int steps) {
       memset(m, 0, sizeof m); m[0] = recipe_at; m[1] = color; m[2] = hides;
       memcpy(card_memory(materials_at + 192 * (uint32_t)i), m, sizeof m); known[i].color = color; known[i].hides = hides; materials++;
     }
-    d.material = materials_at + 192 * (uint32_t)i; d.mixed = 1; d.look.texture = color; d.look.how |= SLOPPY_MIX(255); now.mixed += first->count / 3;
+    d.veil = hides; d.material = materials_at + 192 * (uint32_t)i; d.mixed = 1; d.look.texture = color; d.look.how |= SLOPPY_MIX(255); now.mixed += first->count / 3;
     for (i = 0; i < points; i++) {
       float *c = corners[i].c;
       if (t->kind == DARKENS) { c[3] = t->hides == DARKNESS ? 1 : (c[0] * .3f + c[1] * .5f + c[2] * .2f); c[0] = c[1] = c[2] = 0; }

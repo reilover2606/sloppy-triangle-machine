@@ -20,6 +20,7 @@ module triangle_setup #(parameter EW = 36, parameter DW = 21, parameter LW = 10,
   input      [LW-1:0] in_look,      // passed along
   input      [47:0]  in_u, in_v,    // {c, b, a}, texels, 4 fraction bits
   input      [35:0]  in_tex,        // {glows, fine, has holes, correct for distance, which texture}
+  input      [91:0]  in_light,      // passed along
   // a queue: out_data is valid a clock after out_empty goes low, and changes two clocks after out_pop
   output             out_empty,
   input              out_pop,
@@ -30,14 +31,14 @@ module triangle_setup #(parameter EW = 36, parameter DW = 21, parameter LW = 10,
   wire        full, front_valid, front_idle;
   wire        take = front_valid && phase == 2'd0 && !full;
   wire [47:0]  fx, fy;
-  localparam CW = 132 + LW + 120;
+  localparam CW = 92 + 132 + LW + 120;
   wire [CW-1:0] fc;
   wire [50:0]  fex, fey;
   wire signed [EW-1:0] farea;
   wire [39:0]  fbox;
   triangle_front #(.EW(EW), .CW(CW)) front (
     .clk(clk), .reset(reset), .x_first(x_first), .x_last(x_last), .y_first(y_first), .y_last(y_last),
-    .in_valid(in_valid), .in_ready(in_ready), .in_x(in_x), .in_y(in_y), .in_corners({in_tex, in_v, in_u, in_look, in_z, in_rgb}),
+    .in_valid(in_valid), .in_ready(in_ready), .in_x(in_x), .in_y(in_y), .in_corners({in_light, in_tex, in_v, in_u, in_look, in_z, in_rgb}),
     .out_valid(front_valid), .out_ready(phase == 2'd0 && !full), .out_x(fx), .out_y(fy), .out_corners(fc),
     .out_ex(fex), .out_ey(fey), .out_area(farea), .out_box(fbox), .idle(front_idle));
 
@@ -193,7 +194,7 @@ module triangle_setup #(parameter EW = 36, parameter DW = 21, parameter LW = 10,
   wire [39:0]     o_box;
   wire [50:0]     o_ex, o_ey;
   wire [EW-1:0]   o_area;
-  wire [LW+155:0] o_corners;
+  wire [LW+247:0] o_corners;
   wire [191:0]    o_uv;
   wire [99:0]     o_places;
   wire [31:0]     o_ends;
@@ -205,8 +206,8 @@ module triangle_setup #(parameter EW = 36, parameter DW = 21, parameter LW = 10,
   wire            corners_quiet;
   reg  [40:0]     recip14;
   always @(posedge clk) recip14 <= recip;
-  sync_fifo #(.DW(40+102+EW+LW+156+32), .LOG(4), .ROOM(2), .LATE(1)) q_corners (
-    .clk(clk), .reset(reset), .push(here[2]), .pop(out_pop), .din({near_box, ex, ey, area, corners[LW+216 +: 36], corners[LW+119:0], high2, low2}),
+  sync_fifo #(.DW(40+102+EW+LW+248+32), .LOG(4), .ROOM(2), .LATE(1)) q_corners (
+    .clk(clk), .reset(reset), .push(here[2]), .pop(out_pop), .din({near_box, ex, ey, area, corners[LW+216 +: 128], corners[LW+119:0], high2, low2}),
     .head({o_box, o_ex, o_ey, o_area, o_corners, o_ends}), .empty(), .quiet(corners_quiet), .nearly_full(full));
   sync_fifo #(.DW(3+3*EW), .LOG(4), .LATE(1)) q_edges (
     .clk(clk), .reset(reset), .push(here[9]), .pop(out_pop), .din({owns9, e9}), .head({o_owns, o_e}), .empty(), .quiet(), .nearly_full());
