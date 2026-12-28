@@ -174,7 +174,7 @@ other moments, from its own benchmark on the branch `shaders`. Frames a second:
 answers every clock and is twice as large. With that, frames with light are faster than they were without: Quake III's slowest of three went from 10.6 to 8.2 ms.
 
 **Squeezed textures.** 4x4 texels are two colors, and 2 bits for each texel that pick one of them or something in between: 8 bytes instead of 64, the format that's called BC1 or DXT1. The games squeeze
-their textures when they load them (`games/squeezed.h`, `chip/squeeze.h`), and that takes 9 to 18% off a frame. In one frame of Quake III, 14,000 blocks of texels were read instead of 122,000, and memory was busy for a third of
+their textures when they load them (`games/squeezed.h`, `chip/squeeze.h`), and that takes 7 to 18% off a frame. In one frame of Quake III, 14,000 blocks of texels were read instead of 122,000, and memory was busy for a third of
 the time instead of half. Pictures are 0.3 to 1% off for it, on average. Some things stay whole:
 
 - Light maps, whose address has no room to say that they're squeezed.
