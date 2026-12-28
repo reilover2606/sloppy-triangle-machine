@@ -91,7 +91,8 @@ After that, in no fixed order: a steady frame rate, by letting the budget follow
 
 ## Planted mistakes
 
-PLANTED
+For light, veils, the wider way for texels and the whole machine, 24: 23 were caught, one of them (the store asking memory for more than it has room for) only by `make whole`, whose memory is less willing. The other
+notes a piece's number at a row's last pixel and not at every one, which gives the same number.
 
 For textures and the corrector, 23 more: 22 were caught. The other lets a block in as soon as the pixels before it are judged, not when they have started again. That can't matter, because those always start first.
 Some needed pictures of their own: a crowd of tiny triangles that fills all slots, very dark texels, and a budget of 255.
