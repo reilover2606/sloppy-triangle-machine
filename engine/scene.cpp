@@ -526,6 +526,9 @@ void Scene::draw(const Mesh& mesh, const Material& material, const Matrix& model
       seen_[back * mesh.vertices.size() + i] = c;
     }
   }
+  const uint32_t strength = uint32_t(std::min(255L, std::max(1L, std::lround(material.opacity * 256))));
+  const uint32_t glass = material.blend == Material::Blend::add ? SLOPPY_ADD(strength) : material.blend == Material::Blend::mix && shaded ? SLOPPY_MIX(strength)
+                         : material.opacity < 255.5f / 256 ? SLOPPY_GLASS(strength) : 0;
   for (size_t t = 0; t + 2 < mesh.indices.size(); t += 3) {
     uint32_t q[3] = {mesh.indices[t], mesh.indices[t + 1], mesh.indices[t + 2]};
     if (mirrored) std::swap(q[1], q[2]);
@@ -543,7 +546,7 @@ void Scene::draw(const Mesh& mesh, const Material& material, const Matrix& model
     const int n = cut_to_view(shape, 3);
     const int own = mesh.surfaces.empty() ? 0 : mesh.surfaces[t / 3];
     if (n >= 3) put(shape, n, own_white ? bright_ : image, material, SLOPPY_SURFACE(material.ink ? uint32_t((own + shift) % 15) : 15)
-                                   | (material.opacity < 255.5f / 256 ? SLOPPY_GLASS(std::max(1L, std::lround(material.opacity * 256))) : 0));
+                                   | glass);
   }
 }
 
@@ -681,7 +684,7 @@ void Scene::put(const Corner* shape, int n, const Image& image, const Material& 
       look.light_u = sloppy_places(place(s[q[0]]), place(s[q[1]]), place(s[q[2]])); look.light_v = sloppy_places(place(t_[q[0]]), place(t_[q[1]]), place(t_[q[2]]));
     }
     auto sunlit = [&](int q) { return uint32_t(std::min(31.f, std::max(0.f, shape[q].sun * 32 + .5f))); };
-    look.how = (look.how & 0x1ffffu) | SLOPPY_SUNLIT(sunlit(0), sunlit(k + 1), sunlit(k));
+    if (!(look.how >> 8 & 255)) look.how = (look.how & 0x1ffffu) | SLOPPY_SUNLIT(sunlit(0), sunlit(k + 1), sunlit(k));
     if (shaded) {                                                    // 48 numbers of 10 bits, and the material
       uint8_t* to = at(extras_) + 64 * size_t(count_);
       uint32_t bits[17] = {};

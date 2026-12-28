@@ -30,6 +30,7 @@ inline Tri triangle_at(const uint8_t* p, bool textured = true) {
   }
   if (textured) {
     memcpy(&t.texture, p + 44, 4); t.perspective = p[48] & 1; t.holes = p[48] & 2; t.fine = p[48] & 4; t.glow = p[48] & 8; t.surface = p[48] >> 4; t.opacity = p[49]; t.shadow = p[50] & 1;
+    t.adds = t.opacity && p[50] & 2; t.own_part = t.opacity && p[50] & 4;      // glass gets no shadows, so those bits are free
     for (int q = 0; q < 3; q++) t.sun[q] = half(50) >> (1 + 5 * q) & 31;
     memcpy(&t.light, p + 52, 4); memcpy(&t.lu, p + 56, 4); memcpy(&t.lv, p + 60, 4);
   }

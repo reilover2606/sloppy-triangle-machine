@@ -13,7 +13,7 @@
 #include "recipe.h"
 
 // x, y in 1/16 pixel; u, v in 1/16 texel. texture: 0 for the frame's, or as in texture_unit.
-struct Tri { int x[3], y[3], z[3]; uint8_t c[3][3]; int u[3] = {}, v[3] = {}; uint32_t texture = 0; bool perspective = false, holes = false, fine = false, glow = false; bool shadow = false; int opacity = 0, surface = 0;      // opacity: of glass, in 1/256, or 0 for solid; shadow: glass that a pixel has only once; surface: a number from 0 to 15, for outlines
+struct Tri { int x[3], y[3], z[3]; uint8_t c[3][3]; int u[3] = {}, v[3] = {}; uint32_t texture = 0; bool perspective = false, holes = false, fine = false, glow = false; bool shadow = false, adds = false, own_part = false; int opacity = 0, surface = 0;      // opacity: of glass, in 1/256, or 0 for solid; shadow: glass that a pixel has only once; surface: a number from 0 to 15, for outlines
              uint32_t light = 0; int lu = 0, lv = 0; int sun[3] = {}; };      // light: 0 for none, or as in texture_unit; with shine (bit 4) lu and lv have 10 bits for each corner
 // Shadows from a map, see shadow_place.v. place: across, down, start and eye, for each of right, down and near.
 struct Sun { bool on = false, map = false; int soft = 0, shift = 15, slack = 0, slack_far = 0; uint32_t base = 0; int place[3][4] = {}; };
@@ -29,6 +29,9 @@ struct Config {
   // graded: at the end all but lines and paper is looked up in a table in memory, see color_table.v
   // grade: something else in its place, that isn't in the circuit
   bool wide = false, squares = false, graded = false;
+  // mixing: a see-through layer is what it adds and how much it hides, so light can be added, recipes say how much each pixel hides, and two
+  // layers become one without losing anything. Not in the circuit yet
+  bool mixing = false;
   uint32_t table = 0;
   const std::function<void(const int*, uint8_t*)>* grade = nullptr;
 };
@@ -99,7 +102,11 @@ struct Paper {
 
 class Golden {
  public:
-  struct Layer { int z, cov; uint16_t c[3]; uint8_t surface = 0; bool line = false, glass = false, shadow = false; uint8_t sun = 0; };
+  struct Layer { int z, cov; uint16_t c[3]; uint8_t surface = 0; bool line = false, glass = false, shadow = false; uint8_t sun = 0; bool mixed = false; };      // mixed: c is what it adds, already times its part
+  // times a part of 256. With squares it's the light that is multiplied, so the color by the root
+  static int times(int c, int part, bool squares) { return (c * (squares ? int(isqrt(part * 256)) : part) + 128) >> 8; }
+  // added up; with squares about the root of both squares together, as for gloss
+  static uint16_t with(int a, int b, int top, bool squares) { return uint16_t(std::min(top, squares ? std::max({a, b, a - a / 8 + b / 2, b - b / 8 + a / 2}) : a + b)); }
   int W, H; size_t K; Counts n; const Textures* art;
   // what recipes were asked for, and what came out: {there's nothing, the sun's share of the light, blue, green, red}. For sim/kitchen.cpp
   struct Job { int x, y, z, u, v, wa, wb, pa, pb, smaller, block_size, size, block, tile; bool wide, glow; uint64_t want; };
@@ -174,7 +181,7 @@ class Golden {
       Shared& own = rate ? tile.color[block(rate)] : alone;
       Shared& lamp = light_rate ? tile.light[block(light_rate)] : alone_light;
       int64_t kept = own.color;
-      int recipe_sun = 0;
+      int recipe_sun = 0, hides = 0;
       int u = mix(t.u[0], t.u[1], t.u[2]), v = mix(t.v[0], t.v[1], t.v[2]);
       uint64_t zs = 0;
       if (t.perspective) {                        // u*z over z, both blended
@@ -230,6 +237,7 @@ class Golden {
         if (!(recipe->needs >> 16 & 1)) now.r[8].v[3] = in.color.v[3];
         kept = 0;
         for (int i = 0; i < 3; i++) kept |= int64_t(std::min(top, std::max(0, (now.r[8].v[i] * (255 * one) + 2048) >> 12))) << (10 * i);
+        hides = std::min(255, std::max(0, now.r[8].v[3] >> 4));
         recipe_sun = std::min(63, std::max(0, now.r[8].v[3] >> 6));
         if (jobs) jobs->push_back({x, y, z, u, v, int(wa), int(wb), int(part[0]), int(part[1]), smaller, smaller + size_for(rate), in.halvings, rate ? block(rate) : -1, int(&tile - &shared[0]), cfg.wide, t.glow,
                                    now.gone ? 1ull << 36 : uint64_t(recipe_sun) << 30 | uint64_t(kept)});
@@ -297,6 +305,14 @@ class Golden {
       else if (!(kept & GLOW)) it.sun = uint8_t((t.sun[0] * wa + t.sun[1] * wb + t.sun[2] * wc) >> 15);
       if (cov >= 255 && !it.glass) { s = it; n.solid++; continue; }
       if (cfg.sun.map) continue;                // only solid things throw shadows
+      if (cfg.mixing && it.glass) {
+        const int part = t.opacity + (t.opacity >> 7);                // 255 is all of it
+        it.mixed = true;
+        if (recipe && t.own_part) it.cov = hides * part >> 8;           // it has already multiplied its color
+        else if (t.adds) it.cov = 0;
+        for (uint16_t& c : it.c) c = uint16_t(times(c, part, cfg.squares));
+        if (!it.cov && !it.c[0] && !it.c[1] && !it.c[2]) continue;
+      }
       n.layers++;
       auto& l = layers[y * W + x];
       l.erase(std::remove_if(l.begin(), l.end(), [&](const Layer& q) { return q.z <= s.z; }), l.end());
@@ -310,6 +326,10 @@ class Golden {
         for (size_t i = 1; i < K; i++) if (l[i].z - l[i + 1].z <= l[j].z - l[j + 1].z) j = i;
         const Layer &near = l[j], &far = l[j + 1];
         Layer both = near.cov >= far.cov ? near : far;
+        if (near.mixed && far.mixed) {
+          both = near;
+          for (int i = 0; i < 3; i++) both.c[i] = with(near.c[i], times(far.c[i], 256 - near.cov, cfg.squares), top, cfg.squares);
+        }
         both.z = near.z; both.glass = near.glass || far.glass; both.shadow = near.shadow || far.shadow;
         both.cov = std::min(255, near.cov + far.cov - (both.glass ? near.cov * far.cov >> 8 : 0));
         l[j] = both; l.erase(l.begin() + j + 1); n.merged++;
@@ -337,13 +357,13 @@ class Golden {
       if (s.line) for (uint16_t& c : s.c) c = uint16_t(c * one);
       for (const Layer& l : layers[p]) if (l.z > s.z) {
         const int k = l.glass ? left * l.cov >> 8 : std::min(left, l.cov);
-        for (int i = 0; i < 3; i++) acc[i] += k * part(l.c[i]);
+        for (int i = 0; i < 3; i++) acc[i] += (l.mixed ? left : k) * part(l.c[i]);
         left -= k;
       }
       if (s.z) for (int i = 0; i < 3; i++) acc[i] += left * part(s.c[i]);
-      for (int& c : acc) c = style.squares ? int(isqrt(c >> 8 << 3)) : c >> 8;
+      for (int& c : acc) c = std::min(1023, style.squares ? int(isqrt(c >> 8 << 3)) : c >> 8);
       uint8_t shown[3];
-      const bool graded = (s.z || left < 256) && !(s.line && left == 256);
+      const bool graded = (s.z || left < 256 || (style.mixing && (acc[0] || acc[1] || acc[2]))) && !(s.line && left == 256);
       if (graded && style.grade) (*style.grade)(acc, shown);
       else if (graded && style.graded) look(acc, shown);
       else for (int i = 0; i < 3; i++) shown[i] = uint8_t(std::min(255, acc[i] / one));

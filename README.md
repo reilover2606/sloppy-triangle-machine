@@ -501,6 +501,36 @@ again with it.
 
 The candle and the window are by Eric Chadwick for Wayfair (CC BY 4.0). The vase is by Eric Chadwick, with flowers by Rico Cilliers (CC0).
 
+### Blending: a preview
+
+**This is only in the answer key so far, not in the circuit.** Glass can't add light, and when a pixel has too many panes one color gets lost. Both go away if a layer isn't a color and an opacity, but
+*what it adds* and *how much it hides*:
+
+| | It adds | It hides |
+|---|---|---|
+| Glass | its color times its opacity | its opacity |
+| Fire, sparks, glows: `SLOPPY_ADD(strength)` | its color | nothing |
+| Smoke, and anything a recipe wants: `SLOPPY_MIX(strength)` | what the recipe says, in `out.xyz` | what the recipe says, in `out.w` |
+| Dark marks | nothing | how dark they are |
+
+Two of those layers can be made into one of the same kind, and nothing is lost: it adds what the near one adds, and what's left of what the far one adds. It's still wrong if something later turns out to be
+in between the two. Things that only add light don't mind that either, so any number of them is right, in any order.
+
+`make blending` compares it with as many layers as it takes, for random things in random order. How far off colors are, of 255 on average, with two layers a pixel:
+
+| | 2 things | 4 | 8 | 16 |
+|---|---|---|---|---|
+| Glass and smoke, with the circuit's rule | 0.7 | 19.2 | 37.4 | 52.1 |
+| Glass and smoke, mixing | 0.0 | 1.4 | 6.5 | 11.5 |
+| Only added light, mixing | 0.0 | 0.0 | 0.0 | 0.0 |
+| Fire in smoke, mixing | 0.0 | 0.9 | 7.2 | 16.7 |
+
+Random order is the worst case. `make effects MODEL=build/models/Lantern.glb` draws a fire with sparks and smoke, 102 sprites that nobody sorted, and is 0.06 off on average, with 1 pixel in 1,000 off by more than 8.
+
+For the circuit: a layer takes as much memory as now plus one bit, as "adds" and "hides" go where the color and the opacity were. But a recipe's pixel keeps a ticket for its color until its tile is done, and
+two tickets can't be added up. So see-through pixels with recipes will have to wait for their colors, as those with `kill` do now. With soft edges, a layer from the edge of something solid still goes by the old rule.
+Tinted glass that colors what's behind it isn't possible, as a layer hides red, green and blue alike.
+
 ## Shadows
 
 ```
