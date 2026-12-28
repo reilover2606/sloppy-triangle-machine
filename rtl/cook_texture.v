@@ -110,7 +110,7 @@ module cook_texture #(
   reg  [5:0]  put_at, look_at, done_at;
   wire [5:0]  inside_ring = put_at - done_at;
   reg         ring_full;
-  reg  [4:0]  owed;                          // blocks on their way
+  reg  [5:0]  owed;                          // blocks on their way
   wire        q_hold;
   reg         clearing;
   reg  [S-1:0] clear_at;
@@ -131,7 +131,7 @@ module cook_texture #(
   reg  [3:0]  got;                           // of what's missing, asked for already
   wire [3:0]  need = ~here3 & ~got;
   wire        busy3 = l3 && need != 4'd0;    // one of them a clock
-  wire        ask_room = owed < 5'd28;
+  wire        ask_room = owed < 6'd60;
   wire [1:0]  which = need[0] ? 2'd0 : need[1] ? 2'd1 : need[2] ? 2'd2 : 2'd3;
   wire [29:0] missing = which[1] ? (which[0] ? lines3[119:90] : lines3[89:60]) : (which[0] ? lines3[59:30] : lines3[29:0]);
   wire        asks_now = busy3 && ask_room;
@@ -151,7 +151,7 @@ module cook_texture #(
     end
     got <= leaves || !l3 ? 4'd0 : asks_now ? got | same : got;
     ev_miss <= !reset && asks_now;
-    owed <= reset ? 5'd0 : owed + {4'd0, asks_now} - {4'd0, block_done};
+    owed <= reset ? 6'd0 : owed + {5'd0, asks_now} - {5'd0, block_done};
     if (reset) begin put_at <= 6'd0; look_at <= 6'd0; done_at <= 6'd0; {l1, l2, l3} <= 3'd0; clearing <= 1'b1; clear_at <= {S{1'b0}}; end
     else begin
       clear_at <= clear_at + 1'b1; if (&clear_at) clearing <= 1'b0;
@@ -186,20 +186,20 @@ module cook_texture #(
   wire [29:0] a_line;
   assign      ask_valid = !a_empty;
   assign      ask_addr = {a_line[29:1], 2'd0, a_line[0]};
-  sync_fifo #(.DW(30), .LOG(5)) asks (
+  sync_fifo #(.DW(30), .LOG(6)) asks (
     .clk(clk), .reset(reset), .push(asks4), .pop(ask_valid && ask_ready), .din(missing4), .head(a_line), .empty(a_empty), .quiet(), .nearly_full());
 
   // ------------------------------------------------------------ fill, and read
   // Lookups are numbered as they leave. A place is free for a new block when the last one that reads it has done so, and a lookup can read when
   // as many blocks are in place as had been asked for when it left.
-  localparam QW = TW + 23 + 6 + 4*S;
+  localparam QW = TW + 23 + 7 + 4*S;
   wire [QW-1:0] q_first;
   reg  [QW-1:0] q;                           // from a memory block, so it gets a register before anything is made of it
   reg         q_valid;
   wire        q_empty, r_empty, f_empty, f_wait;
   wire [127:0] r_data;
   reg  [7:0]  leaving, reading;              // numbers of the next to leave, and to read
-  reg  [5:0]  asked_for, arrived;
+  reg  [6:0]  asked_for, arrived;
   reg  [1:0]  beat;
   wire [7:0]  f_after;
   wire [S-1:0] f_place;
@@ -207,11 +207,11 @@ module cook_texture #(
   wire        fills_beat = !f_empty && !r_empty && (!f_wait || (passed != 8'd0 && !passed[7]));
   wire        block_done = fills_beat && beat == 2'd3;
   reg         done1;
-  wire [5:0]  enough = arrived - q[4*S +: 6];
-  wire        read = q_valid && !enough[5];
+  wire [6:0]  enough = arrived - q[4*S +: 7];
+  wire        read = q_valid && !enough[6];
   wire        q_next = !q_valid || read;
   always @(posedge clk) begin if (q_next) q <= q_first; q_valid <= !reset && (!q_next || !q_empty); end
-  wire [5:0]  asked_next = asked_for + {5'd0, asks_now};
+  wire [6:0]  asked_next = asked_for + {6'd0, asks_now};
   // who reads each place last. Neighbours' places end differently, so there are four of these
   wire [7:0]  last_of [0:3];
   // Looked up a clock after something is asked for, and noted a clock late too: so nobody waits for the one that asked
@@ -227,17 +227,17 @@ module cook_texture #(
     missing4 <= missing; place4 <= missing_place; place5 <= place4; places4 <= places3;
     leaving4 <= leaving; leaving5 <= leaving4; last5 <= last_of[place4[1:0]];
   end
-  sync_fifo #(.DW(S+9), .LOG(5)) to_fill (
+  sync_fifo #(.DW(S+9), .LOG(6)) to_fill (
     .clk(clk), .reset(reset), .push(asks5), .pop(block_done), .din({inside_still, last5, place5}), .head({f_wait, f_after, f_place}), .empty(f_empty), .quiet(), .nearly_full());
-  sync_fifo #(.DW(QW), .LOG(6), .ROOM(6)) lookups (
+  sync_fifo #(.DW(QW), .LOG(7), .ROOM(10)) lookups (
     .clk(clk), .reset(reset), .push(leaves), .pop(q_next && !q_empty), .din({look3[LW-1:120], asked_next, places3}), .head(q_first), .empty(q_empty), .quiet(), .nearly_full(q_hold));
-  sync_fifo #(.DW(128), .LOG(7)) answers (
+  sync_fifo #(.DW(128), .LOG(8)) answers (
     .clk(clk), .reset(reset), .push(rvalid), .pop(fills_beat), .din(rdata), .head(r_data), .empty(r_empty), .quiet(), .nearly_full());
   always @(posedge clk) begin
     beat <= reset ? 2'd0 : beat + {1'b0, fills_beat};
     done1 <= !reset && block_done;
-    arrived <= reset ? 6'd0 : arrived + {5'd0, done1};
-    asked_for <= reset ? 6'd0 : asked_next;
+    arrived <= reset ? 7'd0 : arrived + {6'd0, done1};
+    asked_for <= reset ? 7'd0 : asked_next;
     leaving <= reset ? 8'd0 : leaving + {7'd0, leaves};
     reading <= reset ? 8'd0 : reading + {7'd0, read};
   end
@@ -249,7 +249,7 @@ module cook_texture #(
     always @(posedge clk) if (leaves4 && mine != 4'd0) lasts[my_place[S-1:2]] <= leaving4;
   end endgenerate
   // {who, glows, odd_y, odd_x, fy, fx, inner y odd, inner y even, inner x odd, inner x even}
-  wire [TW+22:0] w = q[4*S+6 +: TW+23];
+  wire [TW+22:0] w = q[4*S+7 +: TW+23];
   reg         r1, r2, r3;
   wire [31:0] four3 [0:3];
   wire [TW+18:0] w3;

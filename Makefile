@@ -189,7 +189,7 @@ $(GLB)/bench: $(RTL) $(SYSTEM) sim/glb.cpp sim/recipe.h sim/as_recipes.h $(ENGIN
 	mkdir -p $(GLB)-circuit $(GLB)
 	$(subst /sim/system.cpp,/sim/glb.cpp $(CURDIR)/build/glb/scene.o $(CURDIR)/build/glb/glb.o -MAKEFLAGS "-W $(CURDIR)/sim/glb.cpp" $(if $(filter 1,$(RECIPES)),-GRECIPES=1 -GCOOKS_LOG=$(COOKS_LOG) -CFLAGS -DRECIPES=1),$(call BUILD_SYSTEM,1008,672,1,65536,$(REAL_SCREEN),$(GLB)-circuit))
 	cp $(GLB)-circuit/bench $@
-build/glb/test-recipes: sim/recipe.cpp sim/recipe.h sim/as_recipes.h sim/golden.h sim/settings.h engine/recipe.h engine/recipes.h software/sloppy.h
+build/glb/test-recipes: sim/recipe.cpp sim/recipe.h sim/random_recipe.h sim/as_recipes.h sim/golden.h sim/settings.h engine/recipe.h engine/recipes.h software/sloppy.h
 	mkdir -p build/glb && $(CXX) $(ENGINE_FLAGS) $< -o $@
 # the circuit for recipes by itself, with 1 << COOKS_LOG cooks
 

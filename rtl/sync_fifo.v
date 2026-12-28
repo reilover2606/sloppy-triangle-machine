@@ -6,8 +6,11 @@
 //
 // With LATE = 1, head is valid only a clock after empty goes low. That gives a wide
 // entry time to load. The sender must then leave a place free.
+//
+// STYLE says what it's made of: "distributed" keeps it out of the large memory blocks, where those are scarce.
 module sync_fifo #(parameter DW = 8, parameter LOG = 2, parameter ROOM = 0,
-                   parameter LATE = 0) (
+                   parameter LATE = 0,
+                   /* verilator lint_off UNUSEDPARAM */ parameter STYLE = "auto" /* verilator lint_on UNUSEDPARAM */) (
   input               clk, reset, push, pop,
   input  [DW-1:0]     din,
   output reg [DW-1:0] head,
@@ -15,7 +18,7 @@ module sync_fifo #(parameter DW = 8, parameter LOG = 2, parameter ROOM = 0,
   output reg          nearly_full
 );
   localparam [LOG:0] LIMIT = (1 << LOG) - ROOM;
-  reg [DW-1:0] mem [0:(1<<LOG)-1];
+  (* ram_style = STYLE *) reg [DW-1:0] mem [0:(1<<LOG)-1];
   reg [LOG:0]  wp, rp, count;    // count is what's in mem
   reg          valid;            // head holds something
   wire         take = wp != rp && (!valid || pop);

@@ -77,31 +77,79 @@ inline void what_it_reads(uint64_t s, int reg[3], uint32_t part[3]) {
     for (int c = 0; c < 4; c++) if (wants >> c & 1) part[k] |= 1u << (s >> (23 + 14 * k + 2 * c) & 3);
   }
 }
-// Marks steps the next one needn't wait for. A result takes 14 clocks, and one that isn't waited for lets its thread go on after 5, so the
+// Whether b needn't wait until a, some steps before it, is done
+inline bool steps_apart(uint64_t a, uint64_t b) {
+  int reg[3]; uint32_t part[3];
+  what_it_reads(b, reg, part);
+  for (int k = 0; k < 3; k++) if (reg[k] == int(a >> 10 & 15) && !(b >> (61 + k) & 1) && part[k] & uint32_t(a >> 14 & 15)) return false;
+  return Step(b & 15) == Step::kill || Step(a & 15) == Step::kill || (a >> 10 & 15) != (b >> 10 & 15) || !(a >> 14 & b >> 14 & 15);
+}
+// Which steps the next one needn't wait for. A result takes 14 clocks, and one that isn't waited for lets its thread go on after 5, so the
 // next two steps mustn't need it. Textures are asked for together if they have different images and none needs another; the last of them waits for all.
-inline void hurry_recipe(std::vector<uint64_t>& steps) {
-  auto apart = [&](size_t i, size_t j) {                      // j can start before i is done
-    const uint64_t a = steps[i], b = steps[j];
-    int reg[3]; uint32_t part[3];
-    what_it_reads(b, reg, part);
-    for (int k = 0; k < 3; k++) if (reg[k] == int(a >> 10 & 15) && !(b >> (61 + k) & 1) && part[k] & uint32_t(a >> 14 & 15)) return false;
-    return Step(b & 15) == Step::kill || (a >> 10 & 15) != (b >> 10 & 15) || !(a >> 14 & b >> 14 & 15);
-  };
+inline std::vector<char> hurried_steps(const std::vector<uint64_t>& steps) {
   const size_t n = steps.size();
-  std::vector<bool> goes(n, false);
+  std::vector<char> goes(n, 0);
   for (size_t i = n; i-- > 0;) {
     const Step kind = Step(steps[i] & 15);
-    if (i + 1 >= n || kind == Step::kill || !apart(i, i + 1)) continue;
+    if (i + 1 >= n || kind == Step::kill || !steps_apart(steps[i], steps[i + 1])) continue;
     if (kind == Step::tex) {
       bool fine = Step(steps[i + 1] & 15) == Step::tex;
-      for (size_t j = i + 1; fine && j < n && Step(steps[j] & 15) == Step::tex; j++) { fine = apart(i, j) && (steps[i] >> 5 & 3) != (steps[j] >> 5 & 3); if (!goes[j]) break; }
+      for (size_t j = i + 1; fine && j < n && Step(steps[j] & 15) == Step::tex; j++) { fine = steps_apart(steps[i], steps[j]) && (steps[i] >> 5 & 3) != (steps[j] >> 5 & 3); if (!goes[j]) break; }
       goes[i] = fine;
-    } else goes[i] = !goes[i + 1] || (i + 2 < n && apart(i, i + 2));
+    } else goes[i] = !goes[i + 1] || (i + 2 < n && steps_apart(steps[i], steps[i + 2]));
   }
-  for (size_t i = 0; i < n; i++) if (goes[i]) steps[i] |= 1ull << (Step(steps[i] & 15) == Step::tex ? 46 : 60);
+  return goes;
+}
+inline void hurry_recipe(std::vector<uint64_t>& steps) {
+  const std::vector<char> goes = hurried_steps(steps);
+  for (size_t i = 0; i < steps.size(); i++) if (goes[i]) steps[i] |= 1ull << (Step(steps[i] & 15) == Step::tex ? 46 : 60);
+}
+// Puts steps in the order that takes a thread the least time, without changing what comes out: a step stays behind those whose results it needs, or
+// writes over, and before those that write over what it reads. Everything is tried at every other place as long as that helps.
+inline void sort_recipe(std::vector<uint64_t>& steps) {
+  const int n = int(steps.size());
+  if (n < 3) return;
+  auto clocks = [&](const std::vector<int>& order) {
+    std::vector<uint64_t> now; for (int i : order) now.push_back(steps[size_t(i)]);
+    const std::vector<char> goes = hurried_steps(now);
+    int sum = 0;
+    for (size_t i = 0; i < now.size(); i++) sum += goes[i] ? 5 : Step(now[i] & 15) == Step::tex ? 60 : 14;
+    return sum + (Step(now.back() & 15) == Step::tex ? 14 : 0);
+  };
+  std::vector<char> before(size_t(n * n), 0);                // before[i * n + j]: i has to stay before j
+  for (int i = 0; i < n; i++) for (int j = i + 1; j < n; j++) {
+    int reg[3]; uint32_t part[3];
+    what_it_reads(steps[size_t(i)], reg, part);
+    bool keep = !steps_apart(steps[size_t(i)], steps[size_t(j)]);
+    if (Step(steps[size_t(j)] & 15) != Step::kill) for (int k = 0; k < 3; k++)
+      if (reg[k] == int(steps[size_t(j)] >> 10 & 15) && !(steps[size_t(i)] >> (61 + k) & 1) && part[k] & uint32_t(steps[size_t(j)] >> 14 & 15)) keep = true;
+    before[size_t(i * n + j)] = keep;
+  }
+  std::vector<int> order; for (int i = 0; i < n; i++) order.push_back(i);
+  int best = clocks(order);
+  for (int length = 1; length <= 3; length++) for (bool again = true; again;) {      // one step at a time, or two or three neighbours
+    again = false;
+    for (int i = 0; i + length <= n; i++) for (int way = -1; way <= 1; way += 2) {
+      std::vector<int> tried = order; int kept = best; std::vector<int> found;
+      for (int at = i, moves = 0; moves < 40; at += way, moves++) {
+        const int other = way > 0 ? at + length : at - 1;    // the one that they change places with
+        if (other < 0 || other >= n) break;
+        bool may = true;
+        for (int k = at; k < at + length; k++) may = may && !(way > 0 ? before[size_t(tried[size_t(k)] * n + tried[size_t(other)])] : before[size_t(tried[size_t(other)] * n + tried[size_t(k)])]);
+        if (!may) break;
+        if (way > 0) std::rotate(tried.begin() + at, tried.begin() + other, tried.begin() + other + 1);
+        else std::rotate(tried.begin() + other, tried.begin() + at, tried.begin() + at + length);
+        const int now = clocks(tried);
+        if (now < kept) { kept = now; found = tried; }
+      }
+      if (!found.empty()) { order = found; best = kept; again = true; }
+    }
+  }
+  std::vector<uint64_t> sorted; for (int i : order) sorted.push_back(steps[size_t(i)]);
+  steps = sorted;
 }
 // Which registers a step reads as the block left them, what inputs there are to bring, and which step is the last. Returns what's wrong.
-inline std::string finish_recipe(Recipe& out, const std::vector<int>& block_lines, const std::vector<int>& pixel_lines) {
+inline std::string finish_recipe(Recipe& out, const std::vector<int>& block_lines, const std::vector<int>& pixel_lines, bool sorted) {
   uint32_t from_block[9] = {}, own[9] = {};
   auto target = [](uint64_t s) { return int(s >> 10 & 15); };
   auto mask = [](uint64_t s) { return uint32_t(s >> 14 & 15); };
@@ -139,6 +187,7 @@ inline std::string finish_recipe(Recipe& out, const std::vector<int>& block_line
       if ((own[8] & 7) != 7) return "nothing is written to out." + std::string(own[8] & 1 ? own[8] & 2 ? "z" : "y" : "x");
       out.own_sun = own[8] >> 3;
     }
+    if (sorted) sort_recipe(done);
     if (!done.empty() && Step(done.back() & 15) == Step::tex) done.push_back(0);       // a mov that writes nothing: a texture can't be the last step
     if (!done.empty()) done.back() |= 16;
     hurry_recipe(done);
@@ -147,8 +196,8 @@ inline std::string finish_recipe(Recipe& out, const std::vector<int>& block_line
   return "";
 }
 
-// Returns what's wrong with it, or nothing.
-inline std::string write_recipe(const std::string& text, Recipe& out) {
+// Returns what's wrong with it, or nothing. Steps are put in a better order, unless sorted says not to.
+inline std::string write_recipe(const std::string& text, Recipe& out, bool sorted = true) {
   static const std::map<std::string, std::pair<Step, int>> kinds = {
     {"mov", {Step::mov, 1}}, {"add", {Step::add, 2}}, {"mul", {Step::mul, 2}}, {"mad", {Step::mad, 3}}, {"dp3", {Step::dp3, 2}}, {"min", {Step::min, 2}}, {"max", {Step::max, 2}},
     {"ge", {Step::ge, 2}}, {"mix", {Step::mix, 3}}, {"frc", {Step::frc, 1}}, {"rcp", {Step::rcp, 1}}, {"rsq", {Step::rsq, 1}}, {"log", {Step::log, 1}}, {"exp", {Step::exp, 1}},
@@ -247,7 +296,7 @@ inline std::string write_recipe(const std::string& text, Recipe& out) {
     step |= (image & 3) << 5;
     (every_pixel ? out.pixel : out.block).push_back(step); (every_pixel ? pixel_lines : block_lines).push_back(at);
   }
-  const std::string wrong = finish_recipe(out, block_lines, pixel_lines);
+  const std::string wrong = finish_recipe(out, block_lines, pixel_lines, sorted);
   return wrong.empty() && out.block.size() + out.pixel.size() > 256 ? "more than 256 steps" : wrong;
 }
 

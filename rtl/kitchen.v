@@ -12,7 +12,7 @@
 // Pixels can come from two sides, each with triangles, tiles and blocks of its own. For that there must be at least two cooks.
 module kitchen #(
   parameter COOKS_LOG = 3,           // 0 to 3
-  parameter LINE_LOG = 6,            // pixels in line for each cook, while their blocks are worked out: 64
+  parameter LINE_LOG = 7,            // pixels in line for each cook, while their blocks are worked out: 128
   parameter LINES_LOG = 8            // see cook_texture
 ) (
   input              clk, reset,
@@ -104,6 +104,7 @@ module kitchen #(
   // ------------------------------------------------------------ cooks, from outside
   wire [N-1:0] c_free, c_room, c_done, c_ask, c_step;
   wire [4:0]   c_thread [0:N-1];
+  wire [31:0]  c_soon [0:N-1];
   wire [5:0]   c_count [0:N-1];
   wire [45:0]  c_answer [0:N-1];
   wire [65:0]  c_asked [0:N-1];
@@ -142,22 +143,26 @@ module kitchen #(
   reg  [35:0]  p_recipe;
   reg  [31:0]  have;                         // for each side: blocks its triangle has colored in its tile
   reg  [CL+4:0] where [0:31];                // and in which cook's which thread
-  reg          p_more;                       // its block has a thread, but not yet everything it needs
-  reg  [7:0]   p_needs;
-  reg  [CL+4:0] p_at;
+  // A new block gets what it needs from a copy of its first pixel, so that others can come in meanwhile
+  reg          b_valid;
+  reg  [7:0]   b_needs;
+  reg  [CL+4:0] b_at;
+  reg  [PW-1:0] b;
+  reg  [566:0] b_corners;
+  reg  [35:0]  b_recipe;
   reg  [9:0]   number, first_out;            // of pixels, so that they come out in order
   wire         no_number = number[9] != first_out[9] && number[8:0] == first_out[8:0];
   wire [N-1:0] line_full;
   wire         blocks = p_recipe[18];
   wire         fresh_block = p_valid && blocks && !p_have;
-  wire         take_block = fresh_block && !load_put && quiet_free;
-  wire         block_goes = p_more && !load_put;                 // from the clock after
-  wire [7:0]   block_left = p_needs;
+  wire         take_block = fresh_block && !load_put && quiet_free && (!b_valid || block_ends);
+  wire         block_goes = b_valid && !load_put;                 // from the clock after
+  wire [7:0]   block_left = b_needs;
   wire [7:0]   block_others = block_left & (block_left - 8'd1);  // without the one that goes now
   wire         block_ends = block_goes && block_others == 8'd0;
-  wire [CL+4:0] block_at = p_at;
+  wire [CL+4:0] block_at = b_at;
   wire [CL+4:0] home = blocks ? where[{p_side, p_block}] : {quietest, 5'd0};
-  wire         enter = p_valid && !no_number && !line_full[home[CL+4:5]] && !fresh_block && !p_more;
+  wire         enter = p_valid && !no_number && !line_full[home[CL+4:5]] && !fresh_block;
   wire         close = enter && p_new && !blocks || take_block && p_new;        // those of the last tile get no more pixels
   assign       in_ready = !p_valid || enter;
   assign       load_ready = 1'b1;
@@ -168,12 +173,12 @@ module kitchen #(
       p_new <= in_new; p_block <= in_block; p_corners <= corners[0]; p_recipe <= recipes[in_material];
       p <= {in_triangle, in_material, in_glows, in_wide, in_smaller, in_level, in_block_level, in_x, in_y, in_z, in_uv, in_pb, in_pa, in_b, in_a};
     end
-    if (take_block) begin where[{p_side, p_block}] <= {quietest, quiet_thread}; p_at <= {quietest, quiet_thread}; end
-    if (take_block) p_needs <= p_recipe[26:19]; else if (block_goes) p_needs <= block_others;
-    if (reset) begin p_valid <= 1'b0; have <= 32'd0; p_more <= 1'b0; end
+    if (take_block) begin where[{p_side, p_block}] <= {quietest, quiet_thread}; b_at <= {quietest, quiet_thread}; b <= p; b_corners <= p_corners; b_recipe <= p_recipe; end
+    if (take_block) b_needs <= p_recipe[26:19]; else if (block_goes) b_needs <= block_others;
+    if (reset) begin p_valid <= 1'b0; have <= 32'd0; b_valid <= 1'b0; end
     else begin
       if (in_ready) p_valid <= in_valid;
-      if (take_block) p_more <= 1'b1; else if (block_ends) p_more <= 1'b0;
+      if (take_block) b_valid <= 1'b1; else if (block_ends) b_valid <= 1'b0;
       if (take_block) have[16*p_side +: 16] <= (p_new ? 16'd0 : have[16*p_side +: 16]) | 16'd1 << p_block;
       else if (enter && p_new && !blocks) have[16*p_side +: 16] <= 16'd0;
     end
@@ -200,14 +205,17 @@ module kitchen #(
   generate for (g = 0; g < N; g = g + 1) begin : g_line
     wire none;
     assign c_waits[g] = !none;
-    assign c_can[g] = !none && c_free[g] && room[g % GROUPS];
+    assign c_can[g] = due && c_free[g] && room[g % GROUPS];
+    // Waiting costs nothing in line, and a thread at the cook. So a pixel goes there when its block is about to be done
+    reg  due;
+    always @(posedge clk) due <= !reset && !none && !c_picked[g] && (!c_first[g][14] || c_soon[g][c_first[g][13:9]]);
     assign c_take[g] = c_picked[g] || (take_block && quietest == g[CL-1:0]);
     assign c_picked[g] = take_self && pick == g[CL-1:0];
-    sync_fifo #(.DW(15), .LOG(LINE_LOG), .ROOM(2)) line (
+    sync_fifo #(.DW(15), .LOG(LINE_LOG), .ROOM(2), .STYLE("distributed")) line (
       .clk(clk), .reset(reset), .push(enter && home[CL+4:5] == g[CL-1:0]), .pop(c_picked[g]), .din({blocks, home[4:0], number[8:0]}), .head(c_first[g]), .empty(none), .quiet(), .nearly_full(line_full[g]));
     always @(posedge clk) begin
       held[g] <= reset ? 10'd0 : held[g] + {9'd0, enter && home[CL+4:5] == g[CL-1:0]} - {9'd0, c_pop[g]};
-      busy_with[g] <= held[g] + {4'd0, 6'd32 - c_count[g]};
+      busy_with[g] <= {held[g][9] || !c_room[g], held[g][8:0]} + {4'd0, 6'd32 - c_count[g]};       // one that can't take a block comes last
     end
   end endgenerate
   always @(posedge clk) begin
@@ -236,7 +244,7 @@ module kitchen #(
     wire [3:0]   material;
     cook_entrance #(.CL(CL), .PW(PW)) entrance (
       .clk(clk), .reset(reset), .load_put(load_put), .load_at(load_at[7:0]), .load(load[71:0]),
-      .block_goes(block_goes && block_at[5] == g[0] || block_goes && GROUPS == 1), .block_ends(block_ends), .block_at(block_at), .block_left(block_left), .block(p), .block_corners(p_corners), .block_recipe(p_recipe),
+      .block_goes(block_goes && block_at[5] == g[0] || block_goes && GROUPS == 1), .block_ends(block_ends), .block_at(block_at), .block_left(block_left), .block(b), .block_corners(b_corners), .block_recipe(b_recipe),
       .picked(k2 && (at2[5] == g[0] || GROUPS == 1)), .pick(take_self && (GROUPS == 1 || pick[0] == g[0])), .room(room[g]), .in({at2, first2, read2}),
       .triangle(triangle), .material(material), .corners(corners[g+1]), .recipe(recipes[material]),
       .put(e_put[g]), .put_at(e_at[g]), .value(e_value[g]), .start(e_start[g]), .start_cook(e_cook[g]), .start_with(e_with[g]),
@@ -278,12 +286,12 @@ module kitchen #(
     if (reset) begin x_valid <= 1'b0; y_valid <= 1'b0; turn <= {CL{1'b0}}; end
     else begin if (x_go) x_valid <= any; if (y_go) y_valid <= x_valid; end
   end
-  wire         b_valid;
-  wire [CL+6:0] b_who;
-  wire [51:0]  b_texel;
+  wire         back_valid;
+  wire [CL+6:0] back_who;
+  wire [51:0]  back_texel;
   cook_texture #(.TW(CL+7), .LINES_LOG(LINES_LOG)) texture (
     .clk(clk), .reset(reset), .in_valid(y_valid), .in_ready(y_ready), .in_who(y_who), .in_image(y_image), .in_first(y_first), .in_at_uv(y_at_uv), .in_place(y_place), .in_pixel(y_pixel),
-    .out_valid(b_valid), .out_who(b_who), .out(b_texel), .ev_miss(ev_miss), .ask_valid(ask_valid), .ask_ready(ask_ready), .ask_addr(ask_addr), .rvalid(rvalid), .rdata(rdata));
+    .out_valid(back_valid), .out_who(back_who), .out(back_texel), .ev_miss(ev_miss), .ask_valid(ask_valid), .ask_ready(ask_ready), .ask_addr(ask_addr), .rvalid(rvalid), .rdata(rdata));
 
   // ---------------------------------------------------------------------- cooks
   wire [N-1:0] c_pop;
@@ -297,11 +305,11 @@ module kitchen #(
       .clk(clk), .reset(reset), .step_we(step_we), .step_at(step_at), .step_in(step),
       .put_we(load_put7 || (e_put[H] && e_at[H][CL+8:9] == g[CL-1:0])), .put_at(e_at[H][8:0]), .put(e_value[H]),
       .free(c_free[g]), .free_thread(c_thread[g]), .free_count(c_count[g]), .take(c_take[g]), .take_block(take_block), .room_for_block(c_room[g]),
-      .another(enter && blocks && home[CL+4:5] == g[CL-1:0]), .another_parent(home[4:0]), .take_side(p_side), .close(close), .close_side(p_side),
+      .another(enter && blocks && home[CL+4:5] == g[CL-1:0]), .soon(c_soon[g]), .another_parent(home[4:0]), .take_side(p_side), .close(close), .close_side(p_side),
       .start(e_start[H] && e_cook[H] == g[CL-1:0]), .start_thread(e_with[H][41:37]), .start_parent(e_with[H][36:32]), .start_block(e_with[H][31]), .start_child(e_with[H][30]),
       .start_material(e_with[H][29:26]), .start_pc(e_with[H][25:17]), .start_out(e_with[H][16:0]),
       .ask_valid(c_ask[g]), .ask(c_asked[g]), .ask_pop(x_go && any && turn_next == g[CL-1:0]),
-      .back_valid(b_valid && b_who[CL+6:7] == g[CL-1:0]), .back_thread(b_who[6:0]), .back(b_texel),
+      .back_valid(back_valid && back_who[CL+6:7] == g[CL-1:0]), .back_thread(back_who[6:0]), .back(back_texel),
       .done_valid(c_done[g]), .done(c_answer[g]), .done_pop(c_pop[g]), .ev_step(c_step[g]));
   end endgenerate
   reg  [3:0]   step_count;

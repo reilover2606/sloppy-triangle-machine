@@ -24,7 +24,7 @@ inline std::string random_recipe(std::mt19937& rng, int most) {
       const size_t k = rng() % 18;
       if (k == 17 && rng() % 3) continue;
       s += std::string(" ") + kinds[k];
-      if (k == 17) { s += " " + source(true) + ", -" + std::to_string(rng() % 20) + "\n"; continue; }
+      if (k == 17) { s += " " + source(true) + ", " + (rng() % 3 ? "-" + std::to_string(rng() % 20) : source(true)) + "\n"; continue; }     // often it hardly ever happens, or in every other block
       s += ends[rng() % 8];
       const int to = int(rng() % 9); unsigned mask = rng() % 2 ? 15 : 1 + rng() % 15;
       s += to == 8 ? " out." : " r" + std::to_string(to) + "."; for (unsigned c = 0; c < 4; c++) if (mask >> c & 1) s += "xyzw"[c];

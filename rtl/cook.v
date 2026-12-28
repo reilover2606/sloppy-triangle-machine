@@ -26,6 +26,7 @@ module cook (
   output reg         room_for_block, // not so many that pixels don't find a thread
   input              another,         // a pixel of the block in another_parent will come
   input      [4:0]   another_parent,
+  output reg [31:0]  soon,            // blocks whose last step has begun: it's time to bring their pixels
   input              take_side,      // which of the two it's for
   input              close,          // that one's blocks so far get no more pixels
   input              close_side,
@@ -237,9 +238,10 @@ module cook (
       if (start && start_thread == i[4:0]) begin waits[i] <= !parent_done; if (parent_done) ready[i] <= 1'b1; end
       // blocks
       if (close && side[i] == close_side) open[i] <= 1'b0;
+      if ((v3 && step3[4] && who3 == i[4:0]) || (end_block && who12 == i[4:0])) soon[i] <= 1'b1;       // the second for a kill, which can end it sooner
       if (end_block && who12 == i[4:0]) begin finished[i] <= 1'b1; gone[i] <= dies12; end
       if ((over && round == i[4:0]) || (leave && leave_thread == i[4:0])) busy[i] <= 1'b0;
-      if (take && free_thread == i[4:0]) begin busy[i] <= 1'b1; open[i] <= take_block; side[i] <= take_side; finished[i] <= 1'b0; end
+      if (take && free_thread == i[4:0]) begin busy[i] <= 1'b1; open[i] <= take_block; side[i] <= take_side; finished[i] <= 1'b0; soon[i] <= 1'b0; end
       if (reset) begin parked[i] <= 1'b0; {busy[i], ready[i], waits[i], open[i], finished[i], fresh[i]} <= 6'd0; end
     end
   end

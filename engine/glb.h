@@ -17,7 +17,7 @@ class Model {
   ~Model();
   // crease: see number_surfaces
   // recipe: from Scene::add_recipe, for everything in it that isn't glass or without light. image1 is the bumps, image2 how rough (y) and metal (z)
-  // it is, image3 what's around from add_surroundings, and c3.xyz go with the first two: rough, metal and 1
+  // it is, image3 what's around from add_surroundings, and c3 to c5 go with the first two: see metal_numbers in recipes.h
   std::string load(const std::string& file, Scene& scene, float crease = 35, int recipe = -1, int around = -1);
   int animations() const;
   std::string animation_name(int n) const;

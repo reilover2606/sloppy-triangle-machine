@@ -6,6 +6,7 @@
 #include <random>
 #include <string>
 #include "as_recipes.h"
+#include "random_recipe.h"
 #include "../engine/squeeze.h"
 using namespace sloppy;
 
@@ -202,11 +203,52 @@ static void blocks() {
   check(!wrong_ones, std::to_string(wrong_ones) + " pixels don't have what their block's first one left");
 }
 
+// The writer puts steps in a better order. What comes out has to stay the same, to the last bit, and it mustn't take longer
+static void order(int rounds) {
+  int moved = 0; double before = 0, after = 0;
+  auto clocks = [](const std::vector<uint64_t>& steps) {
+    int sum = 0;
+    for (uint64_t s : steps) { const bool tex = Step(s & 15) == Step::tex; sum += s >> (tex ? 46 : 60) & 1 ? 5 : tex ? 60 : 14; }
+    return sum;
+  };
+  for (int round = 0; round < rounds; round++) {
+    const std::string text = random_recipe(rng, 2 + int(rng() % 40));
+    Recipe r[2];
+    if (!write_recipe(text, r[0], false).empty() || !write_recipe(text, r[1]).empty()) continue;
+    for (int k = 0; k < 32; k++) put(MATERIAL + 32 + 4 * uint32_t(k), uint32_t(int(some(-8, 8) * 4096)));
+    for (uint32_t k = 0; k < 3; k++) put(MATERIAL + 4 + 4 * k, sloppy_texture(IMAGES + (k % 2) * (6u << 20), 3));
+    ShaderInputs in{};
+    in.u = int(some(0, 2000)); in.v = int(some(0, 2000)); in.smaller = 3; in.halvings = 3 + int(rng() % 4); in.glow = rng() % 2;
+    for (Four* f : {&in.color, &in.uv, &in.pos, &in.in[0], &in.in[1], &in.in[2], &in.in[3]}) for (int& v : f->v) v = int(some(-2, 2) * 4096);
+    Registers got[2]; bool there[2];
+    for (int k = 0; k < 2; k++) {
+      const auto b = r[k].bytes(); uint32_t steps = 0, looked = 0;
+      memcpy(&memory[PROGRAM], b.data(), b.size()); put(MATERIAL, PROGRAM); put(EXTRAS + 60, MATERIAL);
+      const Shaded s(memory.data(), EXTRAS);
+      Registers block;
+      Shader::run(s.block, s, memory.data(), in, block, block, steps, looked);
+      got[k].gone = block.gone;
+      Shader::run(s.pixel, s, memory.data(), in, block, got[k], steps, looked);
+      there[k] = !got[k].gone;
+    }
+    bool same = there[0] == there[1];
+    for (int i = 0; i < 4 && there[0]; i++) same = same && (i == 3 && !r[0].own_sun ? true : got[0].r[8].v[i] == got[1].r[8].v[i]);
+    const int a = clocks(r[0].block) + clocks(r[0].pixel), b = clocks(r[1].block) + clocks(r[1].pixel);
+    check(same, "in a better order something else comes out of " + text);
+    check(b <= a, "a better order takes longer: " + std::to_string(b) + " and not " + std::to_string(a) + " in " + text);
+    moved += r[0].block != r[1].block || r[0].pixel != r[1].pixel; before += a; after += b;
+    if (wrong > 5) return;
+  }
+  printf("order: %d of %d recipes changed, and a thread takes %.1f%% less time\n", moved, rounds, 100 * (1 - after / before));
+  check(moved * 2 > rounds, "hardly any recipe was put in a better order");
+}
+
 int main() {
   mistakes();
   arithmetic(140000);
   blocks();
   same_look(240);
+  order(20000);
   if (wrong) { printf("FAILED\n"); return 1; }
   printf("recipes: all fine\n");
 }

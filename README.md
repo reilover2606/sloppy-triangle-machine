@@ -934,14 +934,15 @@ reflections, and metal only for a whole triangle. `sloppier` is the same, but wo
 
 | 1008x672, budget of 4 pixels | `everything` | `sloppier` | Pixels that differ by more than 8 of 255 | `hatched`, without blocks |
 | --- | --- | --- | --- | --- |
-| Toy car | 23.3 million steps | 8.4 | 1.6% | 14.7 |
-| Damaged helmet | 8.2 | 2.5 | 9.7% | 5.2 |
-| Corset | 7.0 | 2.0 | 1.8% | 4.4 |
-| Water bottle | 7.6 | 2.0 | 4.8% | 4.8 |
+| Toy car | 20.7 million steps | 7.7 | 1.6% | 13.3 |
+| Damaged helmet | 7.3 | 2.3 | 9.7% | 4.7 |
+| Corset | 6.2 | 1.9 | 1.8% | 4.0 |
+| Water bottle | 6.7 | 1.9 | 4.8% | 4.3 |
 
-`everything` takes 35 steps for each pixel, and `sloppier` 9 to 13. The helmet shows what sharing costs: fine bumps in something that reflects get blocky.
+`everything` takes 31 steps for each pixel, and `sloppier` 9 to 12. For both, `metal_numbers` prepares the material's numbers, which saves steps. The helmet shows what sharing costs: fine bumps in something that reflects get blocky.
 
-`make test-recipes` checks the text's mistakes, 140,000 random steps against floating point, blocks, and 240 triangles as the circuit does them and as recipes.
+`make test-recipes` checks the text's mistakes, 140,000 random steps against floating point, blocks, and 240 triangles as the circuit does them and as recipes. It also
+checks on 20,000 random recipes that a better order of the steps never changes what comes out.
 
 ### The kitchen
 
@@ -949,7 +950,9 @@ reflections, and metal only for a whole triangle. `sloppier` is the same, but wo
 
 - **A cook** starts one step every clock, for four numbers at once. A step takes 14 clocks, so a cook has up to 32 pixels and blocks in hand and goes from one to the next. One that
   waits for a texture holds nobody up. If the next steps don't need a result, the recipe says so (`hurry_recipe` works that out), and they follow after 5 clocks.
+  `sort_recipe` puts the steps in the order where that happens most.
 - **Blocks** get a place at a cook of their own as soon as their first pixel comes. The block's pixels line up at the same cook, and read what it worked out.
+  They wait outside until the block's last step has begun, so that they don't take up places at the cook.
 - **The texture reader** blends four texels every clock, from a 16 KB cache. It asks for what's missing before it's needed, and puts it away while others still read.
 - **Colors come out in the order the pixels went in,** whichever cook is done first.
 
@@ -957,14 +960,14 @@ These are the times to color all of a frame's pixels, with a budget of 4 pixels,
 
 | | `everything` | `sloppier` | `hatched` |
 | --- | --- | --- | --- |
-| Toy car | 27.8 ms | 15.7 ms | 15.2 ms |
-| Damaged helmet | 8.3 | 4.5 | |
-| Corset | 6.5 | 3.5 | |
-| Water bottle | 6.7 | 3.6 | |
+| Toy car | 26.0 ms | 12.7 ms | 14.1 ms |
+| Damaged helmet | 7.7 | 3.2 | |
+| Corset | 6.1 | 2.5 | |
+| Water bottle | 6.3 | 2.6 | |
 
-- **Sharing work between pixels makes coloring 1.8 to 1.9 times as fast,** though it saves 64 to 74% of the steps. With so few steps, the cooks mostly wait: for blocks to be done and for textures.
-- **It's slower than first estimated.** That was 10 and 3.5 ms for the toy car, for sixteen cooks that never wait. Eight cooks do up to 7.5 steps a clock on the bottle, but 5.7 on the toy car. Its small
-  triangles use up the 64 places for triangles, and a fifth or more of its texture lookups miss the cache.
+- **Sharing work between pixels makes coloring 2.0 to 2.4 times as fast.** It was 1.8 to 1.9 times before pixels waited outside for their blocks.
+- **What limits it:** on the bottle, `everything` reads four textures for each pixel, and the one reader does one a clock. It's busy 92% of the time. On the toy car it's memory: a fifth or more of its
+  lookups miss the cache, and its small triangles use up the 64 places for triangles.
 - **These times are for colors alone.** For whole frames see below.
 - **Size,** as Yosys counts for a Kria's chip: about 48,000 LUTs, 41,000 registers, 70 multipliers and 88 of its 144 memory blocks. That's as much again as the rest of the machine, so whether both fit is open.
   The kitchen would make the fixed light, shine and bumps unnecessary.
@@ -992,19 +995,20 @@ Whole frames, 1008x672 at 150 MHz with a budget of 4 pixels, and every pixel is 
 
 | | Built-in, colors shared between pixels | Built-in, every pixel by itself | `everything` | `sloppier` | `hatched` |
 | --- | --- | --- | --- | --- | --- |
-| Toy car | 12.9 ms | 17.0 ms | 32.6 ms | 23.0 ms | 21.4 ms |
-| Damaged helmet | 5.1 | 6.0 | 11.9 | 7.9 | |
-| Corset | 4.5 | 5.4 | 9.8 | 6.9 | |
-| Water bottle | 4.2 | 4.7 | 9.6 | 6.6 | |
+| Toy car | 12.9 ms | 17.0 ms | 30.6 ms | 19.9 ms | 20.4 ms |
+| Damaged helmet | 5.1 | 6.0 | 11.3 | 6.8 | |
+| Corset | 4.5 | 5.4 | 9.4 | 6.1 | |
+| Water bottle | 4.2 | 4.7 | 9.1 | 5.7 | |
 
 - **What to compare:** `everything` works out every pixel by itself. `sloppier` shares the light and still reads the main texture for each pixel, so it looks sharper than the first column, where whole colors are shared.
-- **A program takes about twice as long as the same effects built in,** and 1.3 to 1.4 times as long when it shares the light between pixels.
-- **A frame takes longer than its colors.** The machine goes square by square. Where there's a model, it goes at the kitchen's speed, and where there's only paper, at the speed of writing the picture. While that's
-  going on, the kitchen has nothing to do: on the water bottle, a quarter to almost half of the time.
-- **It fits on a Kria, and runs at up to 162.4 MHz** with eight cooks, says Vivado's `timing.tcl` with `-tclargs recipes 1` when it aims for 150. So the times above are within reach. It uses 81% of the
-  logic, 93% of the small memory blocks, 81% of the large ones and 25% of the multipliers, and 98% of the chip's logic groups have something in them. So there's little room for more, and the design for the
-  whole board, with everything around the machine, still has to be built. The slowest path is a single wire across the chip, not a calculation.
-- With four cooks (`cooks 4`) the machine is smaller, and frames take 1.4 to 1.6 times as long.
+- **A program takes 1.7 to 1.9 times as long as the same effects built in,** and only 1.1 to 1.2 times as long when it shares the light between pixels.
+- **A frame takes longer than its colors.** The machine goes square by square. Where there's only paper, it goes at the speed of writing the picture, and
+  the kitchen has nothing to do. With `sloppier` it's completely empty for about half of the time on the bottle, helmet and corset, so a faster kitchen wouldn't help those much.
+- **It fits on a Kria, and runs at up to 162.4 MHz** with eight cooks, says Vivado's `timing.tcl` with `-tclargs recipes 1` when it aims for 150. That was before the kitchen's last changes, which add
+  a little logic and perhaps a few memory blocks, so it takes another run to be sure. It used 81% of the
+  logic, 93% of the small memory blocks, 81% of the large ones and 25% of the multipliers, and 98% of the chip's logic groups had something in them. So there's little room for more, and the design for the
+  whole board, with everything around the machine, still has to be built. The slowest path was a single wire across the chip, not a calculation.
+- With four cooks (`cooks 4`) the machine is smaller. Frames take 1.3 to 1.5 times as long with `everything`, but only 1.2 times with `sloppier`.
 
 ```bash
 make glb RECIPES=1 MODEL=build/models/ToyCar.glb LOOK=plain RUN="recipe sloppier zoom 3 color 1 budget 4"

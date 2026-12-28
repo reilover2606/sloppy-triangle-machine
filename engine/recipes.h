@@ -29,6 +29,11 @@ inline std::string as_recipe(Lit lit, bool glows, bool holes, bool squares) {
 //
 // Metal and other things in one, with bumps, sharp or blurred reflections and how rough it is, all from pixel to pixel. The machine's own circuit can
 // only have either bumps or reflections, and metal only by the triangle.
+// The material's numbers for it and the next one: c3 to c5. Some are there twice, or already multiplied, which saves steps.
+inline void metal_numbers(float numbers[5][4], float rough, float metal, float bumps = 1) {
+  const float all[3][4] = {{rough, metal, bumps, -.502f * bumps}, {-rough, rough, metal, -metal}, {1, 0, 0, 1}};
+  for (int i = 0; i < 12; i++) numbers[i / 4][i % 4] = all[i / 4][i % 4];
+}
 static const char* const EVERYTHING = R"(
 define normal in0
 define right in1
@@ -37,22 +42,22 @@ define view in3          ; towards the eye
 define sunward c0
 define sun c1
 define around c2
-define kind c3           ; x: how rough, y: how metal, z: how strong the bumps are
+define kind c3           ; see metal_numbers
+define parts c4
+define whole c5
 every pixel
   tex r0, uv, image0     ; the color
   tex r1, uv, image1     ; bumps
   tex r2, uv, image2     ; y: rough, z: metal
-  mul r2.yz, r2, kind.xxyx
-  add.x2 r1.xy, r1, -.502
-  mul r1.xy, r1, kind.z
+  mad r2, r2.yyzz, parts, whole      ; how smooth, rough, metal, and not metal
+  mad.x2 r1.xy, r1, kind.z, kind.w
   mad r3.xyz, right, r1.x, normal
   mad r3.xyz, up, r1.y, r3
   dp3 r3.w, r3, r3
   rsq r3.w, r3.w
   mul r3.xyz, r3, r3.w
-  dp3.sat r3.w, r3, view
-  mul.x2 r4.xyz, r3, r3.w
-  add r4.xyz, r4, -view  ; where a ray from the eye goes from here
+  dp3.x2 r3.w, r3, view
+  mad r4.xyz, r3, r3.w, -view        ; where a ray from the eye goes from here
   add.x2 r4.w, r4.y, 1
   rsq r4.w, r4.w
   mul r4.xy, r4.xzxx, r4.w
@@ -60,15 +65,13 @@ every pixel
   tex r5, r4, image3     ; what's there, blurred if it's rough
   dp3.sat r4.w, r3, sunward
   mad r6.xyz, sun, r4.w, around
-  add r3.w, 1, -r3.w     ; glossier seen from the side
+  mad.sat r3.w, r3.w, -.5, 1         ; glossier seen from the side
   mul r3.w, r3.w, r3.w
   mul r3.w, r3.w, r3.w
-  add r2.x, 1, -r2.y
   mad.half r3.w, r3.w, r2.x, .08
   mul r1.xyz, r0, color
   mix r7.xyz, r3.w, r1, r2.z          ; metal reflects in its own color
-  mad r1.w, r2.z, -1, 1
-  mul r1.xyz, r1, r1.w
+  mul r1.xyz, r1, r2.w
   mul.x2 r5.xyz, r5, r7
   mad r1.xyz, r1, r6, r5
   ge r1.w, r0.w, .75                  ; what glows gets no light, and no shadow
@@ -85,20 +88,20 @@ define sunward c0
 define sun c1
 define around c2
 define kind c3
+define parts c4
+define whole c5
 every block
   tex r1, uv, image1
   tex r2, uv, image2
-  mul r2.yz, r2, kind.xxyx
-  add.x2 r1.xy, r1, -.502
-  mul r1.xy, r1, kind.z
+  mad r2, r2.yyzz, parts, whole      ; how smooth, rough, metal, and not metal
+  mad.x2 r1.xy, r1, kind.z, kind.w
   mad r3.xyz, right, r1.x, normal
   mad r3.xyz, up, r1.y, r3
   dp3 r3.w, r3, r3
   rsq r3.w, r3.w
   mul r3.xyz, r3, r3.w
-  dp3.sat r3.w, r3, view
-  mul.x2 r4.xyz, r3, r3.w
-  add r4.xyz, r4, -view
+  dp3.x2 r3.w, r3, view
+  mad r4.xyz, r3, r3.w, -view
   add.x2 r4.w, r4.y, 1
   rsq r4.w, r4.w
   mul r4.xy, r4.xzxx, r4.w
@@ -106,16 +109,13 @@ every block
   tex r5, r4, image3
   dp3.sat r4.w, r3, sunward
   mad r6.xyz, sun, r4.w, around
-  add r3.w, 1, -r3.w
+  mad.sat r3.w, r3.w, -.5, 1
   mul r3.w, r3.w, r3.w
   mul r3.w, r3.w, r3.w
-  add r2.x, 1, -r2.y
   mad.half r3.w, r3.w, r2.x, .08
-  mad r1.w, r2.z, -1, 1
-  mul r6.xyz, r6, r1.w                ; light for what isn't metal
-  mad.x2 r7.xyz, r5, r2.z, 0          ; what metal reflects, in its own color
-  mad r6.xyz, r7, 1, r6
-  mul r3.w, r3.w, r1.w
+  mul.half r6.xyz, r6, r2.w           ; light for what isn't metal
+  mad.x2 r6.xyz, r5, r2.z, r6         ; and what metal reflects, in its own color
+  mul r3.w, r3.w, r2.w
   mul.x2 r5.xyz, r5, r3.w             ; gloss, in white
 every pixel
   tex r0, uv, image0
@@ -137,15 +137,13 @@ every pixel
   dp3 r1.w, r3, sunward
   mul r0.xyz, r0, color
   dp3 r0.w, r0, (.3 .5 .2)
-  mad.half r1.w, r1.w, .75, .55       ; how light it should look
-  mad r1.w, r0.w, .45, r1.w
-  frc r4.xyz, pos                     ; or it would get past 32
-  dp3 r2.x, r4, (8 8 0)               ; stripes one way, 5 or 6 pixels apart
-  dp3 r2.y, r4, (8 -8 0)              ; and the other
+  mad.half r3.xy, r1.w, -.75, (.89 .29 0)
+  mad r3.xy, r0.w, -.45, r3           ; how wide the lines are: more where it should look dark
+  frc.x2 r4.xy, pos                   ; or it would get past 32
+  mad.x4 r2.xy, r4.y, (1 -1 0), r4.x  ; stripes one way, 5 or 6 pixels apart, and the other
   frc r2.xy, r2
   add r2.xy, r2, -.5
   max.x2 r2.xy, r2, -r2               ; 0 in the middle of a line, 1 between two
-  add r3.xy, (.72 .42 0), -r1.w        ; how wide the lines are
   add.x4 r2.xy, r2, -r3               ; 4 times, for a soft edge
   min.sat r2.x, r2.x, r2.y
   mix r4.xyz, (.95 .91 .82), r0, .35

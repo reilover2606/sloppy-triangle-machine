@@ -1,4 +1,5 @@
 #include "glb.h"
+#include "recipes.h"
 #include <algorithm>
 #include <cmath>
 #include <map>
@@ -254,10 +255,10 @@ std::string Model::load(const std::string& name, Scene& scene, float crease, int
   auto with_recipe = [&](const cgltf_material* m, Material o, const Lean* lean) {
     o.recipe = recipe; o.images[2] = around;
     if (lean) o.images[0] = scene.image_of_bumps(lean->number);
-    o.numbers[0][0] = 1; o.numbers[0][2] = 1;
+    metal_numbers(o.numbers, 1, 0);
     if (!m || !m->has_pbr_metallic_roughness) return o;
     const cgltf_pbr_metallic_roughness& p = m->pbr_metallic_roughness;
-    o.numbers[0][0] = p.roughness_factor; o.numbers[0][1] = p.metallic_factor;
+    metal_numbers(o.numbers, p.roughness_factor, p.metallic_factor);
     const cgltf_image* image = p.metallic_roughness_texture.texture ? p.metallic_roughness_texture.texture->image : nullptr;
     if (!image) return o;
     if (!rough_images.count(image)) {
