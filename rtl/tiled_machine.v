@@ -23,6 +23,7 @@ module tiled_machine #(
   parameter K      = 2,      // see-through layers kept per pixel
   parameter TEXTURE = 0,     // 1 to multiply colors by textures
   parameter PIPES  = 1,      // pixels per clock, 1 or 2
+  parameter RECIPES = 0, parameter COOKS_LOG = 3, parameter TICKETS_LOG = 13,     // see recipe_desk
   parameter STORE_LOG = 11,  // texture blocks kept: 11 is 128 KB, 0 for none. See texture_store
   parameter CHUNKS = 65536   // memory for sorted triangles, in chunks of 16 with 4 bytes each, at most 2^18
 ) (
@@ -204,7 +205,7 @@ module tiled_machine #(
   wire [127:0] d_data;
   wire [31:0] m_tiles, m_ztests, m_colors, m_solid, m_layers, m_merged, m_misses;
   assign q_take = q_tri ? m_tri_ready : m_ready;
-  sloppy_machine #(.WIDTH(64), .HEIGHT(64), .K(K), .TEXTURE(TEXTURE), .PIPES(PIPES), .BUFFERS(2), .STORE_LOG(STORE_LOG), .MAP_W(WIDTH), .MAP_H(HEIGHT)) machine (
+  sloppy_machine #(.WIDTH(64), .HEIGHT(64), .K(K), .TEXTURE(TEXTURE), .PIPES(PIPES), .BUFFERS(2), .STORE_LOG(STORE_LOG), .RECIPES(RECIPES), .COOKS_LOG(COOKS_LOG), .TICKETS_LOG(TICKETS_LOG), .MAP_W(WIDTH), .MAP_H(HEIGHT)) machine (
     .tone(tone), .sun(sun), .sun_fresh(q_start), .sun_ask(sun_ask), .sun_ask_ready(sun_ask_ready), .sun_addr(sun_addr), .sun_rvalid(sun_rvalid), .sun_rdata(rdata),
     .clk(clk), .reset(reset), .budget(budget), .use_lod(use_lod), .use_coarse(use_coarse), .use_soft(use_soft), .use_coarse_light(use_coarse_light),
     .style(style),

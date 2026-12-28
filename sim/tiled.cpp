@@ -9,6 +9,7 @@
 #include <unistd.h>
 #include "Vtiled_machine.h"
 #include "memory.h"
+#include "random_recipe.h"
 #include "scene.h"
 #include "verilated.h"
 
@@ -70,7 +71,7 @@ static std::vector<Pixel> check(const std::vector<Pixel>& a, const Golden& g, co
   for (int i = 0; i < 7; i++) if (hw[i] != sw[i])
     die(name + ": " + what[i] + " is " + std::to_string(hw[i]) + ", answer key says " + std::to_string(sw[i]));
   if (m->n_clocks * uint64_t(PIPES) < uint64_t(g.n.colors) * c.shade_clocks) die(name + ": colors took too few clocks");
-  if (m->n_misses > uint64_t(g.n.colors) * c.textures + 4 * uint64_t(g.n.lights)) die(name + ": more textures were read than asked for");
+  if (m->n_misses > uint64_t(g.n.colors) * c.textures + 4 * uint64_t(g.n.lights) + 4 * uint64_t(g.n.lookups)) die(name + ": more textures were read than asked for");
   return b;
 }
 static void restart() {
@@ -86,13 +87,47 @@ static void power_on(size_t lists, Speed s, const Textures* art) {
   restart();
 }
 
+// Recipes, all new for a frame: more programs and materials than there's room for at once
+#ifndef RECIPES
+#define RECIPES 0
+#endif
+struct Cooks {
+  uint32_t extras, end; int left = 0; std::vector<uint32_t> materials;
+  template <class R> Cooks(uint32_t from, uint32_t bytes, uint32_t art, std::mt19937& rng, R pick) : extras(from), end(from + bytes) {
+    auto put = [&](uint32_t at, uint32_t v) { memcpy(ram->at(at), &v, 4); };
+    uint32_t at = from + 64 * 1000; std::vector<uint32_t> programs;
+    const bool nothing = pick(0, 1);                         // some may be nothing
+    for (int n = pick(1, 10); n > 0; n--) {
+      sloppy::Recipe r; std::string wrong;
+      do wrong = sloppy::write_recipe(random_recipe(rng, pick(0, 2) ? 12 : 100), r); while (!wrong.empty() || (!nothing && r.kills()));
+      const auto b = r.bytes();
+      memcpy(ram->at(at), b.data(), b.size()); programs.push_back(at); at += uint32_t(b.size());
+    }
+    for (int n = pick(1, 30); n > 0; n--, at += 192) {
+      put(at, programs[size_t(pick(0, int(programs.size()) - 1))]);
+      for (uint32_t i = 0; i < 4; i++) put(at + 4 + 4 * i, art + 64 * uint32_t(pick(0, int(Textures::BYTES / 64) - 87381)) + uint32_t(pick(0, 8)) + 16 * uint32_t(pick(0, 1)));
+      const int range = pick(0, 1) ? 131071 : 8192;
+      for (uint32_t i = 0; i < 32; i++) put(at + 32 + 4 * i, uint32_t(pick(-range, range)));
+      materials.push_back(at);
+    }
+    if (at > end) die("no room for recipes");
+  }
+  template <class R> void give(Tri& t, std::mt19937& rng, R pick) {
+    for (uint32_t i = 0; i < 15; i++) { const uint32_t v = rng(); memcpy(ram->at(extras + 4 * i), &v, 4); }
+    const uint32_t m = materials[size_t(pick(0, 3) ? int(extras / 64 / 16) % int(materials.size()) : pick(0, int(materials.size()) - 1))];
+    memcpy(ram->at(extras + 60), &m, 4);
+    t.light = extras | 15u | (rng() & 32); extras += 64;
+  }
+};
+
 static int run_random(int frames, unsigned seed) {
+  Verilated::randSeed(int(seed));
   std::mt19937 rng(seed);
   auto R = [&](int lo, int hi) { return lo + int(rng() % unsigned(hi - lo + 1)); };
   static const Textures* sets[2] = {TEXTURE ? new Textures(true, 1) : nullptr, TEXTURE ? new Textures(true, 2) : nullptr};
   const Textures* art = sets[0];
-  power_on(1 << 20, {"", 20, 5, 1}, art);
-  uint64_t triangles = 0, copies = 0, longest = 0, misses = 0, lookups = 0;
+  power_on(RECIPES ? 2 << 20 : 1 << 20, {"", 20, 5, 1}, art);
+  uint64_t triangles = 0, copies = 0, longest = 0, misses = 0, lookups = 0, all_cooked = 0, steps = 0;
   for (int f = 0; f < frames; f++) {
     Config c;
     static const int budgets[] = {0, 4, 8, 15, 16, 17, 32, 47, 48, 64, 127};
@@ -111,6 +146,10 @@ static int run_random(int frames, unsigned seed) {
     const int style = f % 5, n = style == 0 ? R(0, 120) : style == 4 ? R(0, 1) : R(100, 900);
     const int hx = R(0, WIDTH * 16), hy = R(0, HEIGHT * 16);
     uint32_t at = LISTS + REC * R(0, 31);
+    std::unique_ptr<Cooks> cooks;
+    if (RECIPES && f % 4) cooks.reset(new Cooks(LISTS + (1 << 20), 1 << 20, ART, rng, R));
+    const int share = R(0, 4);                                  // how many triangles have one, of 4
+    uint64_t cooked = 0;
     for (int left = n; left > 0;) {
       const int count = std::min(left, R(1, 70));
       for (int i = 0; i < count; i++) {
@@ -127,19 +166,22 @@ static int run_random(int frames, unsigned seed) {
         if (TEXTURE && f % 3) random_texture(t, R, ART);
         if (R(0, 4) && int64_t(t.x[1] - t.x[0]) * (t.y[2] - t.y[0]) - int64_t(t.y[1] - t.y[0]) * (t.x[2] - t.x[0]) < 0) {
           std::swap(t.x[1], t.x[2]); std::swap(t.y[1], t.y[2]); }
+        if (cooks && R(1, 4) <= share) cooks->give(t, rng, R);
         put(at + REC * i, t); g.draw(t, c);
       }
       draw(at, count);
       at += REC * (count + R(0, 20)); left -= count;
     }
     check(finish(5000000), g, c, "frame " + std::to_string(f) + " (seed " + std::to_string(seed) + ")");
+    cooked = g.n.cooked; all_cooked += cooked; steps += g.n.steps;
     triangles += g.n.triangles; copies += m->n_copies; 
-    if (f % 3 == 0) { misses += m->n_misses; lookups += uint64_t(g.n.colors) * c.textures; } longest = std::max<uint64_t>(longest, n);
+    if (f % 3 == 0 && !cooks) { misses += m->n_misses; lookups += uint64_t(g.n.colors) * c.textures; } longest = std::max<uint64_t>(longest, n);
   }
   // about one in sixteen, unless the cache has stopped working
   if (TEXTURE && frames >= 50 && misses * 10 > lookups) die("too many textures were read from memory");
   printf("PASSED: %d frames, %llu triangles, %llu sorted copies", frames, (unsigned long long)triangles, (unsigned long long)copies);
   if (TEXTURE) printf(", %llu texture lookups (%llu from memory)", (unsigned long long)lookups, (unsigned long long)misses);
+  if (RECIPES) printf(", %llu pixels from recipes with %llu steps", (unsigned long long)all_cooked, (unsigned long long)steps);
   printf("\n");
   return 0;
 }

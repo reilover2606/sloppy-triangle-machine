@@ -6,7 +6,7 @@
 // ends can't wait like that: if there is no room, or the last frame isn't done, the
 // write is ignored and STATUS says so.
 module control #(
-  parameter WIDTH = 360, parameter HEIGHT = 240, parameter K = 2, parameter TEXTURE = 0, parameter CHUNKS = 65536
+  parameter WIDTH = 360, parameter HEIGHT = 240, parameter K = 2, parameter TEXTURE = 0, parameter CHUNKS = 65536, parameter RECIPES = 0
 ) (
   input              clk, reset,
   // AXI4-Lite
@@ -172,7 +172,7 @@ module control #(
   reg  [3:0]  wait_left;
   reg         reading;
   reg  [5:0]  ra;
-  localparam [31:0] W32 = WIDTH, H32 = HEIGHT, K32 = K, T32 = TEXTURE, C32 = CHUNKS;
+  localparam [31:0] W32 = WIDTH, H32 = HEIGHT, K32 = K, T32 = TEXTURE, C32 = CHUNKS, R32 = RECIPES;
   assign arready = !reading && !rvalid && !reset;
   always @(posedge clk) begin
     if (arvalid && arready) ra <= araddr[7:2];
@@ -186,7 +186,7 @@ module control #(
         case (ra)
           6'h00: rdata <= 32'h534c5031;        // "SLP1"
           6'h01: rdata <= {H32[15:0], W32[15:0]};
-          6'h02: rdata <= {4'd0, C32[19:0], K32[3:0], 3'd0, T32[0]};
+          6'h02: rdata <= {4'd0, C32[19:0], K32[3:0], 2'd0, R32[0], T32[0]};
           6'h03: rdata <= {25'd0, status};
           6'h04: rdata <= {25'd0, irq_on};
           6'h05: rdata <= {8'd0, set[18:11], 4'd0, set[10:7], 1'b0, set[6:0]};

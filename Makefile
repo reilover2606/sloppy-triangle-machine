@@ -18,6 +18,8 @@ LAYERS ?= 2
 PIPES  ?= 2
 # small benches: blocks in the shared texture store, as a power of two. Few, so that it's always full
 STORE  ?= 5
+# with recipes: 1 << COOKS_LOG small processors
+COOKS_LOG ?= 3
 KIND   := $(LAYERS)$(if $(filter 1,$(PIPES)),-one)
 FRAMES ?= 600
 SEED   ?= 1
@@ -32,8 +34,8 @@ BUILD   = verilator --cc --exe --build -j 0 -O3 --x-assign unique --x-initial un
 	--Mdir $(3) -o bench $(RTL) $(CURDIR)/sim/bench.cpp
 
 BUILD_TILED = verilator --cc --exe --build -j 0 -O3 --x-assign unique --x-initial unique $(LINT) --top-module tiled_machine \
-	-GWIDTH=$(1) -GHEIGHT=$(2) -GK=$(LAYERS) -GPIPES=$(PIPES) -GCHUNKS=$(3) -GTEXTURE=$(5) $(if $(filter 4096,$(3)),-GSTORE_LOG=$(STORE)) \
-	-CFLAGS "-O2 -std=c++17 -DWIDTH=$(1) -DHEIGHT=$(2) -DLAYERS=$(LAYERS) -DPIPES=$(PIPES) -DCHUNKS=$(3) -DTEXTURE=$(5)" \
+	-GWIDTH=$(1) -GHEIGHT=$(2) -GK=$(LAYERS) -GPIPES=$(PIPES) -GCHUNKS=$(3) -GTEXTURE=$(5) $(if $(filter 4096,$(3)),-GSTORE_LOG=$(STORE)) $(6) \
+	-CFLAGS "$(if $(6),-DRECIPES=1) -O2 -std=c++17 -DWIDTH=$(1) -DHEIGHT=$(2) -DLAYERS=$(LAYERS) -DPIPES=$(PIPES) -DCHUNKS=$(3) -DTEXTURE=$(5)" \
 	--Mdir $(4) -o bench $(RTL) $(CURDIR)/sim/tiled.cpp
 TILED  := sim/tiled.cpp sim/memory.h sim/scene.h sim/golden.h sim/textures.h
 
@@ -50,6 +52,13 @@ tiled: build/tiled-$(KIND)/bench
 build/textures-$(KIND)/bench: $(RTL) $(TILED)
 	mkdir -p $(dir $@) && $(call BUILD_TILED,200,136,4096,$(dir $@),1)
 textures: build/textures-$(KIND)/bench
+	$< random $(FRAMES) $(SEED)
+# and with recipes: few tickets, so that they run out. Needs LAYERS=2 or so, and at least two cooks
+build/recipes-$(KIND)/bench: $(RTL) $(TILED) sim/recipe.h sim/random_recipe.h engine/recipe.h
+	mkdir -p $(dir $@) && $(call BUILD_TILED,200,136,4096,$(dir $@),1,-GRECIPES=1 -GCOOKS_LOG=$(COOKS_LOG) -GTICKETS_LOG=$(TICKETS))
+TICKETS ?= 10
+.PHONY: recipes
+recipes: build/recipes-$(KIND)/bench
 	$< random $(FRAMES) $(SEED)
 # whole system: size, textures, chunks, then the screen's timing across and down
 BUILD_SYSTEM = verilator --cc --exe --build -j 0 -O3 --x-assign unique --x-initial unique $(LINT) --top-module sloppy_system \
@@ -173,16 +182,19 @@ build/glb/preview: engine/preview.cpp $(ENGINE) sim/golden.h sim/recipe.h sim/as
 	$(CXX) $(ENGINE_FLAGS) $< build/glb/scene.o build/glb/glb.o -o $@
 build/glb/test: engine/test.cpp $(ENGINE) sim/golden.h sim/settings.h build/glb/scene.o
 	$(CXX) $(ENGINE_FLAGS) $< build/glb/scene.o -o $@
-build/glb/bench: $(RTL) $(SYSTEM) sim/glb.cpp $(ENGINE) build/glb/scene.o build/glb/glb.o
-	mkdir -p build/glb-circuit
-	$(subst /sim/system.cpp,/sim/glb.cpp $(CURDIR)/build/glb/scene.o $(CURDIR)/build/glb/glb.o -MAKEFLAGS "-W $(CURDIR)/sim/glb.cpp",$(call BUILD_SYSTEM,1008,672,1,65536,$(REAL_SCREEN),build/glb-circuit))
-	cp build/glb-circuit/bench $@
+# RECIPES=1: the machine has cooks, and a triangle's color can be a program
+RECIPES ?= 0
+GLB := build/glb$(if $(filter 1,$(RECIPES)),-recipes-$(COOKS_LOG))
+$(GLB)/bench: $(RTL) $(SYSTEM) sim/glb.cpp sim/recipe.h sim/as_recipes.h $(ENGINE) build/glb/scene.o build/glb/glb.o
+	mkdir -p $(GLB)-circuit $(GLB)
+	$(subst /sim/system.cpp,/sim/glb.cpp $(CURDIR)/build/glb/scene.o $(CURDIR)/build/glb/glb.o -MAKEFLAGS "-W $(CURDIR)/sim/glb.cpp" $(if $(filter 1,$(RECIPES)),-GRECIPES=1 -GCOOKS_LOG=$(COOKS_LOG) -CFLAGS -DRECIPES=1),$(call BUILD_SYSTEM,1008,672,1,65536,$(REAL_SCREEN),$(GLB)-circuit))
+	cp $(GLB)-circuit/bench $@
 build/glb/test-recipes: sim/recipe.cpp sim/recipe.h sim/as_recipes.h sim/golden.h sim/settings.h engine/recipe.h engine/recipes.h software/sloppy.h
 	mkdir -p build/glb && $(CXX) $(ENGINE_FLAGS) $< -o $@
 # the circuit for recipes by itself, with 1 << COOKS_LOG cooks
-COOKS_LOG ?= 3
+
 KITCHEN := build/kitchen-$(COOKS_LOG)
-$(KITCHEN)/bench: $(RTL) sim/kitchen.cpp sim/kitchen_top.v sim/memory.h sim/as_recipes.h sim/recipe.h sim/golden.h $(ENGINE) build/glb/scene.o build/glb/glb.o
+$(KITCHEN)/bench: $(RTL) sim/kitchen.cpp sim/kitchen_top.v sim/random_recipe.h sim/memory.h sim/as_recipes.h sim/recipe.h sim/golden.h $(ENGINE) build/glb/scene.o build/glb/glb.o
 	mkdir -p $(KITCHEN)
 	verilator --cc --exe --build -j 0 -O3 --x-assign unique --x-initial unique $(LINT) --top-module kitchen_top -GCOOKS_LOG=$(COOKS_LOG) $(KITCHEN_SIZES) \
 	  -CFLAGS "-O2 -std=c++17 -I$(CURDIR)/build/glb" --Mdir $(KITCHEN) -o bench $(RTL) sim/kitchen_top.v $(CURDIR)/sim/kitchen.cpp $(CURDIR)/build/glb/scene.o $(CURDIR)/build/glb/glb.o
@@ -192,7 +204,7 @@ test-kitchen: $(KITCHEN)/bench
 view: build/glb/preview $(MODEL)
 	mkdir -p build/pictures-view
 	$< $(MODEL) build/pictures-view $(LOOK) $(RUN)
-glb: build/glb/bench $(MODEL)
+glb: $(GLB)/bench $(MODEL)
 	mkdir -p build/pictures-glb
 	$< $(MODEL) build/pictures-glb $(LOOK) $(RUN)
 test-engine: build/glb/test
@@ -250,6 +262,8 @@ lint:
 	verilator --lint-only $(LINT) --top-module sloppy_system -GTEXTURE=0 $(RTL)
 	verilator --lint-only $(LINT) --top-module sloppy_system $(RTL)
 	verilator --lint-only $(LINT) --top-module sloppy_system -GPIPES=1 $(RTL)
+	verilator --lint-only $(LINT) --top-module sloppy_system -GRECIPES=1 $(RTL)
+	verilator --lint-only $(LINT) --top-module sloppy_system -GRECIPES=1 -GPIPES=1 $(RTL)
 timing:
 	mkdir -p build
 	yosys -q -p "read_verilog $(RTL) syn/$(TOP).v; chparam -set TEXTURE $(TEXTURE) $(TOP); synth_ecp5 -abc9 -top $(TOP) -json build/$(TOP)-$(TEXTURE).json"

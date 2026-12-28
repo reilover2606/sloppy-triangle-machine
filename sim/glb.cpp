@@ -5,18 +5,24 @@
 #include "system.cpp"
 #undef main
 #include "../engine/viewer.h"
+#include "as_recipes.h"
+#ifndef RECIPES
+#define RECIPES 0
+#endif
 
 int main(int argc, char** argv) {
   Viewer view(argc, argv);
   const uint32_t MOST = 1 << 20;
-  const size_t room = size_t(MOST) * 64 + (256u << 20);
+  const size_t room = size_t(MOST) * 64 + (256u << 20), more = RECIPES ? 96u << 20 : 0;
   Verilated::randReset(2);
   clk_half = 500000 / view.mhz;
-  power_on(room, {"", (view.mhz * 250 + 999) / 1000, (view.mhz * 50 + 999) / 1000, view.slower}, nullptr);
+  power_on(room + more, {"", (view.mhz * 250 + 999) / 1000, (view.mhz * 50 + 999) / 1000, view.slower}, nullptr);
   sloppy::Scene scene(ram->at(LISTS), LISTS, room, WIDTH, HEIGHT, MOST);
-  if (!view.recipe.empty() || view.as_recipes) { printf("FAILED: the circuit has no recipes yet, only the preview does\n"); return 1; }
+  if (!RECIPES && (!view.recipe.empty() || view.as_recipes)) { printf("FAILED: this machine was built without recipes. Add RECIPES=1\n"); return 1; }
+  AsRecipes recipes(ram->at(0), uint32_t(LISTS + room));
   view.load(scene);
   sloppy_textures(dev, ART, 1);
+  if (sloppy_has_recipes(dev) != RECIPES) die("SLOPPY_BUILD is wrong");
   ram->from = LISTS + MOST * 64; ram->to = scene.set_aside(16);            // the textures
   const uint32_t graded = view.stage ? scene.set_aside(SLOPPY_TABLE_BYTES) : 0;
   if (graded) sloppy::write_table(scene.memory(graded), view.grade);
@@ -41,6 +47,7 @@ int main(int argc, char** argv) {
     sloppy::apply(dev, view.look, scene, view.distance, view.seconds(i));
     if (map && !sloppy::apply_shadows(dev, scene, map)) die("no shadows, the numbers don't fit");
     sloppy::apply_colors(dev, scene, graded);
+    if (view.as_recipes) recipes.rewrite(scene.list_address(), scene.count(), view.stage >= 2);
     const Config config = settings_in([](uint32_t r) { return written[r]; });
     Golden g(WIDTH, HEIGHT, LAYERS); g.memory = ram->at(0);
     g.settings(config);
@@ -57,6 +64,7 @@ int main(int argc, char** argv) {
     check(to, g, "frame " + std::to_string(i));
     view.save(g.finish(), WIDTH, HEIGHT, i);
     printf("frame %3d: %6u triangles, %7u depth tests, %7u colors, %4.1f ms, %.2f MB of textures read\n", i, scene.count(), g.n.ztests, g.n.colors, ms, double(ram->beats_between) * 16e-6);
+    if (g.n.steps) printf("           %u pixels from recipes, %.1f steps and %.1f lookups each\n", g.n.cooked, double(g.n.steps) / g.n.cooked, double(g.n.lookups) / g.n.cooked);
     fflush(stdout);
     total += ms; worst = std::max(worst, ms);
   }

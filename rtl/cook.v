@@ -26,7 +26,9 @@ module cook (
   output reg         room_for_block, // not so many that pixels don't find a thread
   input              another,         // a pixel of the block in another_parent will come
   input      [4:0]   another_parent,
-  input              close,          // the blocks so far get no more pixels
+  input              take_side,      // which of the two it's for
+  input              close,          // that one's blocks so far get no more pixels
+  input              close_side,
   // its inputs are there: off it goes
   input              start,
   input      [4:0]   start_thread, start_parent,
@@ -52,7 +54,7 @@ module cook (
   integer i;
 
   // ------------------------------------------------------------------ threads
-  reg  [31:0] busy, ready, waits, open, finished, gone, is_block, fresh, parked;     // parked: waits for all its texels
+  reg  [31:0] busy, ready, waits, open, side, finished, gone, is_block, fresh, parked;     // parked: waits for all its texels
   reg  [4:0]  parent_of [0:31];
   // Two counts whose difference is what's still inside. A thread that's free has none, so they never need to go back to 0
   reg  [8:0]  came [0:31], went [0:31];      // pixels of a block
@@ -234,10 +236,10 @@ module cook (
       if (waits[i] && end_block && parent_of[i] == who12) begin waits[i] <= 1'b0; ready[i] <= 1'b1; end
       if (start && start_thread == i[4:0]) begin waits[i] <= !parent_done; if (parent_done) ready[i] <= 1'b1; end
       // blocks
-      if (close) open[i] <= 1'b0;
+      if (close && side[i] == close_side) open[i] <= 1'b0;
       if (end_block && who12 == i[4:0]) begin finished[i] <= 1'b1; gone[i] <= dies12; end
       if ((over && round == i[4:0]) || (leave && leave_thread == i[4:0])) busy[i] <= 1'b0;
-      if (take && free_thread == i[4:0]) begin busy[i] <= 1'b1; open[i] <= take_block; finished[i] <= 1'b0; end
+      if (take && free_thread == i[4:0]) begin busy[i] <= 1'b1; open[i] <= take_block; side[i] <= take_side; finished[i] <= 1'b0; end
       if (reset) begin parked[i] <= 1'b0; {busy[i], ready[i], waits[i], open[i], finished[i], fresh[i]} <= 6'd0; end
     end
   end
@@ -256,9 +258,12 @@ module cook (
   reg  [22:0] with_it [0:31];                // {child, parent, and what start_out has}
   wire        e_valid, e_dead, f_empty, f_dead;
   wire [4:0]  e_who;
-  delay #(.DW(7), .N(6)) hold_end (.clk(clk), .d({end_pixel && !reset, dies12, who12}), .q({e_valid, e_dead, e_who}));
+  delay #(.DW(6), .N(6)) hold_end (.clk(clk), .d({dies12, who12}), .q({e_dead, e_who}));
+  reg  [5:0]  ending;
+  assign      e_valid = ending[5];
+  always @(posedge clk) ending <= reset ? 6'd0 : {ending[4:0], end_pixel};
   sync_fifo #(.DW(6), .LOG(5)) ends (
-    .clk(clk), .reset(reset), .push(e_valid && !reset), .pop(leave), .din({e_dead, e_who}), .head({f_dead, leave_thread}), .empty(f_empty), .quiet(), .nearly_full());
+    .clk(clk), .reset(reset), .push(e_valid), .pop(leave), .din({e_dead, e_who}), .head({f_dead, leave_thread}), .empty(f_empty), .quiet(), .nearly_full());
   assign      {leave_child, leave_parent} = with_it[leave_thread][22:17];
   reg         x1, x2, x3;
   wire        go3 = !x3 || done_pop, go2 = !x2 || go3, go1 = !x1 || go2;

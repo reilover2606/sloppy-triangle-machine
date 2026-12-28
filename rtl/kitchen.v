@@ -7,7 +7,9 @@
 // the same cook, where they can read what it worked out.
 //
 // Before a triangle's pixels come, its corners must be in one of 64 slots, and its material in one of 16. Neither may change while pixels
-// that go by it are inside: a slot is free again when the last pixel that goes by it is out.
+// that go by it are inside: a slot is free again when the last pixel that goes by it is out. See pantry.
+//
+// Pixels can come from two sides, each with triangles, tiles and blocks of its own. For that there must be at least two cooks.
 module kitchen #(
   parameter COOKS_LOG = 3,           // 0 to 3
   parameter LINE_LOG = 6,            // pixels in line for each cook, while their blocks are worked out: 64
@@ -17,16 +19,20 @@ module kitchen #(
   // recipes, materials and triangles. kind 0: a step at at (512 of them).
   // 1: a material's four numbers, at {material, which}: c0 to c7, then the recipe's own. 2: its images, 32 bits each as in a triangle's record.
   // 3: its recipe {own_sun, what a pixel needs, what a block needs, it has a part for blocks, where a pixel's part is, a block's}
-  // 4: a triangle's corners {3 times {sun, blue, green, red}, 3 times in3 to in0}
+  // 4: a triangle's corners, 3 times in3 to in0: a quarter at {triangle, which}, 128 bits each. And apart from that their colors, 3 times {sun, blue, green, red}
   // It's there for pixels that come two clocks later.
   input              load_in_valid,
   output             load_ready,
   input      [2:0]   load_in_kind,
   input      [8:0]   load_in_at,
-  input      [566:0] load_in,
+  input      [127:0] load_in,
+  input              color_we,
+  input      [5:0]   color_at,
+  input      [86:0]  color,
   // pixels
   input              in_valid,
   output             in_ready,
+  input              in_side,
   input              in_new,         // the first of its triangle in this tile, or all pixels have their own color
   input      [3:0]   in_block,
   input      [5:0]   in_triangle,
@@ -42,6 +48,8 @@ module kitchen #(
   // colors
   output             out_valid,
   input              out_ready,
+  output             out_side,
+  output     [5:0]   out_triangle,
   output     [36:0]  out,            // {there's nothing, the sun's share, blue, green, red}
   output reg [3:0]   ev_steps,       // steps done in this clock
   output             ev_look, ev_miss,
@@ -61,19 +69,35 @@ module kitchen #(
   reg          load_valid;
   reg  [2:0]   load_kind;
   reg  [8:0]   load_at;
-  reg  [566:0] load;
+  reg  [127:0] load;
   always @(posedge clk) begin load_valid <= !reset && load_in_valid; load_kind <= load_in_kind; load_at <= load_in_at; load <= load_in; end
-`ifdef YOSYS
-  (* no_rw_check *) reg [566:0] corners [0:63];        // a slot is never written while it's read
-`else
-  (* ram_style = "distributed" *) reg [566:0] corners [0:63];      // wide and short: not worth memory blocks
-`endif
+  // wide and short: not worth memory blocks. A slot is never written while it's read
+  localparam EN = GROUPS + 1;                // who reads corners: a new pixel, and the entrances
+  wire [5:0]   read_at [0:EN-1];
+  wire [566:0] corners [0:EN-1];
+  generate for (g = 0; g < EN; g = g + 1) begin : g_corners
+    (* no_rw_check, ram_style = "distributed" *) reg [127:0] in0 [0:63];
+    (* no_rw_check, ram_style = "distributed" *) reg [127:0] in1 [0:63];
+    (* no_rw_check, ram_style = "distributed" *) reg [127:0] in2 [0:63];
+    (* no_rw_check, ram_style = "distributed" *) reg [95:0]  in3 [0:63];
+    (* no_rw_check, ram_style = "distributed" *) reg [86:0]  colors [0:63];
+    assign corners[g] = {colors[read_at[g]], in3[read_at[g]], in2[read_at[g]], in1[read_at[g]], in0[read_at[g]]};
+    always @(posedge clk) begin
+      if (load_valid && load_kind == 3'd4) case (load_at[1:0])
+        2'd0: in0[load_at[7:2]] <= load;
+        2'd1: in1[load_at[7:2]] <= load;
+        2'd2: in2[load_at[7:2]] <= load;
+        default: in3[load_at[7:2]] <= load[95:0];
+      endcase
+      if (color_we) colors[color_at] <= color;
+    end
+  end endgenerate
+  assign       read_at[0] = in_triangle;
   (* no_rw_check *) reg [35:0] recipes [0:15];       // {own_sun, a pixel's needs, a block's, it has a block's part, a pixel's start, a block's}
   (* no_rw_check *) reg [30:0] images [0:63];
   always @(posedge clk) if (load_valid) case (load_kind)
     3'd2: images[load_at[5:0]] <= {load[31:6], load[4:0]};
     3'd3: recipes[load_at[3:0]] <= load[35:0];
-    3'd4: corners[load_at[5:0]] <= load;
     default: ;
   endcase
 
@@ -111,13 +135,13 @@ module kitchen #(
   // ------------------------------------------- in: does its block have a thread yet?
   // A block starts as soon as its first pixel is here. The pixels themselves then wait in line, so that the block is done when they get a thread
   localparam PW = 160;                       // {triangle, material, glows, wide, smaller, level, block's level, x, y, z, v, u, pb, pa, b, a}
-  reg          p_valid, p_new, p_have;       // p_have: its block has a thread
+  reg          p_valid, p_side, p_new, p_have;       // p_have: its block has a thread
   reg  [3:0]   p_block;
   reg  [PW-1:0] p;
   reg  [566:0] p_corners;
   reg  [35:0]  p_recipe;
-  reg  [15:0]  have;                         // blocks this triangle has colored in this tile
-  reg  [CL+4:0] where [0:15];                // and in which cook's which thread
+  reg  [31:0]  have;                         // for each side: blocks its triangle has colored in its tile
+  reg  [CL+4:0] where [0:31];                // and in which cook's which thread
   reg          p_more;                       // its block has a thread, but not yet everything it needs
   reg  [7:0]   p_needs;
   reg  [CL+4:0] p_at;
@@ -132,7 +156,7 @@ module kitchen #(
   wire [7:0]   block_others = block_left & (block_left - 8'd1);  // without the one that goes now
   wire         block_ends = block_goes && block_others == 8'd0;
   wire [CL+4:0] block_at = p_at;
-  wire [CL+4:0] home = blocks ? where[p_block] : {quietest, 5'd0};
+  wire [CL+4:0] home = blocks ? where[{p_side, p_block}] : {quietest, 5'd0};
   wire         enter = p_valid && !no_number && !line_full[home[CL+4:5]] && !fresh_block && !p_more;
   wire         close = enter && p_new && !blocks || take_block && p_new;        // those of the last tile get no more pixels
   assign       in_ready = !p_valid || enter;
@@ -140,24 +164,25 @@ module kitchen #(
   always @(posedge clk) begin
     if (take_block) begin p_new <= 1'b0; p_have <= 1'b1; end
     if (in_valid && in_ready) begin
-      p_have <= !in_new && have[in_block] && !(p_valid && p_new && !blocks);
-      p_new <= in_new; p_block <= in_block; p_corners <= corners[in_triangle]; p_recipe <= recipes[in_material];
+      p_have <= !in_new && have[{in_side, in_block}] && !(p_valid && p_side == in_side && p_new && !blocks); p_side <= in_side;
+      p_new <= in_new; p_block <= in_block; p_corners <= corners[0]; p_recipe <= recipes[in_material];
       p <= {in_triangle, in_material, in_glows, in_wide, in_smaller, in_level, in_block_level, in_x, in_y, in_z, in_uv, in_pb, in_pa, in_b, in_a};
     end
-    if (take_block) begin where[p_block] <= {quietest, quiet_thread}; p_at <= {quietest, quiet_thread}; end
+    if (take_block) begin where[{p_side, p_block}] <= {quietest, quiet_thread}; p_at <= {quietest, quiet_thread}; end
     if (take_block) p_needs <= p_recipe[26:19]; else if (block_goes) p_needs <= block_others;
-    if (reset) begin p_valid <= 1'b0; have <= 16'd0; p_more <= 1'b0; end
+    if (reset) begin p_valid <= 1'b0; have <= 32'd0; p_more <= 1'b0; end
     else begin
       if (in_ready) p_valid <= in_valid;
       if (take_block) p_more <= 1'b1; else if (block_ends) p_more <= 1'b0;
-      if (take_block) have <= (p_new ? 16'd0 : have) | 16'd1 << p_block;
-      else if (enter && p_new && !blocks) have <= 16'd0;
+      if (take_block) have[16*p_side +: 16] <= (p_new ? 16'd0 : have[16*p_side +: 16]) | 16'd1 << p_block;
+      else if (enter && p_new && !blocks) have[16*p_side +: 16] <= 16'd0;
     end
   end
 
   // ------------------------------------------------------- out: a thread for itself
   // Pixels are kept by their numbers, and each cook has a line of those. One that has a thread for its first one is picked, and then the pixel is read
   reg  [PW-1:0] pixels_in [0:511];
+  reg  [6:0]   whose [0:511];                // {side, triangle}, until they're out
   wire [N-1:0] c_waits;
   wire [14:0]  c_first [0:N-1];              // {of a block, its thread, number}
   wire [N-1:0] c_picked;
@@ -186,7 +211,7 @@ module kitchen #(
     end
   end endgenerate
   always @(posedge clk) begin
-    if (enter) pixels_in[number[8:0]] <= p;
+    if (enter) begin pixels_in[number[8:0]] <= p; whose[number[8:0]] <= {p_side, p[PW-1 -: 6]}; end
     if (take_self) picked <= pick;
     ev_wait <= reset || take_self ? 3'd0 : {c_waits != {N{1'b0}} && !any_pick, any_pick, no_number};
     at1 <= {pick, c_thread[pick]}; first1 <= c_first[pick]; at2 <= at1; first2 <= first1; read2 <= pixels_in[first1[8:0]];
@@ -202,15 +227,18 @@ module kitchen #(
   wire [CL+4:0] e_pixel_at [0:GROUPS-1];
   wire [40:0]  e_pixel [0:GROUPS-1];
   wire         load_put7;
-  delay #(.DW(1), .N(7)) hold_load (.clk(clk), .d(load_put && !reset), .q(load_put7));
+  reg  [6:0]   load_puts;
+  assign       load_put7 = load_puts[6];
+  always @(posedge clk) load_puts <= reset ? 7'd0 : {load_puts[5:0], load_put};
   generate for (g = 0; g < GROUPS; g = g + 1) begin : g_entrance
     wire [5:0]   triangle;
+    assign       read_at[g+1] = triangle;
     wire [3:0]   material;
     cook_entrance #(.CL(CL), .PW(PW)) entrance (
       .clk(clk), .reset(reset), .load_put(load_put), .load_at(load_at[7:0]), .load(load[71:0]),
       .block_goes(block_goes && block_at[5] == g[0] || block_goes && GROUPS == 1), .block_ends(block_ends), .block_at(block_at), .block_left(block_left), .block(p), .block_corners(p_corners), .block_recipe(p_recipe),
       .picked(k2 && (at2[5] == g[0] || GROUPS == 1)), .pick(take_self && (GROUPS == 1 || pick[0] == g[0])), .room(room[g]), .in({at2, first2, read2}),
-      .triangle(triangle), .material(material), .corners(corners[triangle]), .recipe(recipes[material]),
+      .triangle(triangle), .material(material), .corners(corners[g+1]), .recipe(recipes[material]),
       .put(e_put[g]), .put_at(e_at[g]), .value(e_value[g]), .start(e_start[g]), .start_cook(e_cook[g]), .start_with(e_with[g]),
       .pixel_we(e_pixel_we[g]), .pixel_at(e_pixel_at[g]), .pixel(e_pixel[g]));
   end endgenerate
@@ -269,7 +297,7 @@ module kitchen #(
       .clk(clk), .reset(reset), .step_we(step_we), .step_at(step_at), .step_in(step),
       .put_we(load_put7 || (e_put[H] && e_at[H][CL+8:9] == g[CL-1:0])), .put_at(e_at[H][8:0]), .put(e_value[H]),
       .free(c_free[g]), .free_thread(c_thread[g]), .free_count(c_count[g]), .take(c_take[g]), .take_block(take_block), .room_for_block(c_room[g]),
-      .another(enter && blocks && home[CL+4:5] == g[CL-1:0]), .another_parent(home[4:0]), .close(close),
+      .another(enter && blocks && home[CL+4:5] == g[CL-1:0]), .another_parent(home[4:0]), .take_side(p_side), .close(close), .close_side(p_side),
       .start(e_start[H] && e_cook[H] == g[CL-1:0]), .start_thread(e_with[H][41:37]), .start_parent(e_with[H][36:32]), .start_block(e_with[H][31]), .start_child(e_with[H][30]),
       .start_material(e_with[H][29:26]), .start_pc(e_with[H][25:17]), .start_out(e_with[H][16:0]),
       .ask_valid(c_ask[g]), .ask(c_asked[g]), .ask_pop(x_go && any && turn_next == g[CL-1:0]),
@@ -299,15 +327,17 @@ module kitchen #(
   wire         round = a_answer[45:37] >= first_out[8:0] ? !first_out[9] : first_out[9];
   reg          o_valid;
   reg  [36:0]  o_answer;
+  reg  [6:0]   o_whose;
   wire         o_go = !o_valid || out_ready;
   wire         there = !clearing && first_out != number && rounds[first_out[8:0]] == !first_out[9];
   assign       out_valid = o_valid;
   assign       out = o_answer;
+  assign       {out_side, out_triangle} = o_whose;
   always @(posedge clk) begin
     a_answer <= c_answer[from_next]; if (any_done) from <= from_next;
     if (a_valid) answers[a_answer[45:37]] <= a_answer[36:0];
     if (clearing || a_valid) rounds[clearing ? clear_at : a_answer[45:37]] <= clearing ? 1'b0 : round;
-    if (o_go) o_answer <= answers[first_out[8:0]];
+    if (o_go) begin o_answer <= answers[first_out[8:0]]; o_whose <= whose[first_out[8:0]]; end
     if (reset) begin a_valid <= 1'b0; from <= {CL{1'b0}}; o_valid <= 1'b0; first_out <= 10'd0; clearing <= 1'b1; clear_at <= 9'd0; end
     else begin
       a_valid <= any_done && !clearing;

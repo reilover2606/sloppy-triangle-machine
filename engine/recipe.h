@@ -48,11 +48,15 @@ struct Recipe {
   uint32_t taken = 0;                  // which of those
   uint32_t block_needs = 0, pixel_needs = 0;      // which inputs each part reads: bit 0 color, 1 uv, 2 pos, 4 to 7 in0 to in3. A texture at uv needs none
   bool own_sun = false;                // it writes out.w
-  // in memory: {steps for a block | for a pixel << 16}, {what a block needs | a pixel << 8 | own_sun << 16}, 8 bytes of nothing, the numbers, the steps. A multiple of 64
+  // in memory: {steps for a block | for a pixel << 16}, {what a block needs | a pixel << 8 | own_sun << 16 | it can kill << 17}, 8 bytes of nothing, the numbers, the steps. A multiple of 64
+  bool kills() const {
+    for (auto* part : {&block, &pixel}) for (uint64_t s : *part) if (Step(s & 15) == Step::kill) return true;
+    return false;
+  }
   std::vector<uint8_t> bytes() const {
     std::vector<uint8_t> b((144 + 8 * (block.size() + pixel.size()) + 63) / 64 * 64);
     const uint32_t head = uint32_t(block.size() | pixel.size() << 16);
-    const uint32_t needs = block_needs | pixel_needs << 8 | uint32_t(own_sun) << 16;
+    const uint32_t needs = block_needs | pixel_needs << 8 | uint32_t(own_sun) << 16 | uint32_t(kills()) << 17;
     memcpy(&b[0], &head, 4); memcpy(&b[4], &needs, 4); memcpy(&b[16], numbers, sizeof numbers);
     if (!block.empty()) memcpy(&b[144], block.data(), 8 * block.size());
     if (!pixel.empty()) memcpy(&b[144 + 8 * block.size()], pixel.data(), 8 * pixel.size());

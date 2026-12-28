@@ -22,6 +22,8 @@ module tile_walker #(parameter EW = 36, parameter DW = 21, parameter SL = 5) (
   output                 tile_added,     // this slot has one more tile
   output     [SL-1:0]    slot_added,
   output                 idle,           // no tiles in here
+  output                 walking,        // this slot's triangle can get more tiles; for up to 9 clocks after that, some still come
+  output     [SL-1:0]    walking_slot,
   output reg             tile_tested
 );
   // The triangle being visited, and which of its tiles is next. The stages below never stop, so when the queue is
@@ -36,6 +38,8 @@ module tile_walker #(parameter EW = 36, parameter DW = 21, parameter SL = 5) (
   reg        row_start;
   reg  [3*EW-1:0] e_row;
   wire       go = busy && !hold;
+  assign     walking = busy;
+  assign     walking_slot = mine;
   // tiles after this one in the row, and rows after this one, counted down: whether this is the last one is
   // then known in advance
   reg  [6:0] cols_left, span, rows_left;

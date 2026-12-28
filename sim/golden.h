@@ -150,7 +150,7 @@ class Golden {
     std::vector<Tile> shared(across * (y1 / 8 - y0 / 8 + 1));
     // or a recipe in place of all that: see engine/recipe.h
     std::unique_ptr<Shaded> recipe;
-    if ((t.light & 31) == 15) recipe.reset(new Shaded(memory, t.light & ~63u));
+    if ((t.light & 31) == 15) { if (cfg.sun.map) t.light = 0; else recipe.reset(new Shaded(memory, t.light & ~63u)); }      // a shadow map has no colors
     std::vector<Registers> kept_by(recipe && most_color ? shared.size() * 16 : 0);
     for (int y = y0; y <= y1; y++) for (int x = x0; x <= x1; x++) {
       const int64_t e0 = edge(0, 1, x * 16 + 8, y * 16 + 8), e1 = edge(1, 2, x * 16 + 8, y * 16 + 8),

@@ -24,6 +24,9 @@ module pixel_pipe #(
   parameter PIPES = 1,                  // with 2, each works on every other tile
   parameter K = 2,
   parameter TEXTURE = 0,
+  parameter RECIPES = 0,                // 1: triangles can have a recipe, see recipe_desk
+  parameter TICKETS_LOG = 13,
+  parameter E = 56 + RECIPES,           // a solid or a layer in memory. With recipes there's a bit on top: its color is a ticket
   parameter SL = 5,                     // 2^SL triangles can be in here at once
   parameter TL = 4,                     // and 2^TL tiles
   parameter MEM = 4                     // clocks from mem_raddr to solid_q and layers_q
@@ -50,6 +53,21 @@ module pixel_pipe #(
   input  signed [11:0]   lod,           // with: see triangle_setup
   input  [63:0]          tex,           // which texture, how, how much glass hides, and how much light is the sun's: see texture_unit
   input  [91:0]          light,         // light map or shine: see light_unit, and bytes 52 to 63 in texture_unit
+  // recipes: see recipe_desk
+  input                  cooks,         // the triangle has one
+  input  [5:0]           shelf,         // and its corners are there
+  input  [7:0]           square,        // {row, column} of the picture's part being drawn, in 64 pixels
+  output [11:0]          look,          // {the next pixel's shelf, this one's}
+  output                 look_next,
+  input  [5:0]           know,          // {the shelf is ready, a pixel can turn out to be nothing, its material}
+  output                 cook_valid,
+  input                  cook_ready,
+  output [164:0]         cook_pixel,
+  input  [TICKETS_LOG:0] cook_done,     // how many of its tickets are finished,
+  input                  cook_old,      // but still the last picture's
+  output [8:0]           late_at,
+  input  [36:0]          late,          // two clocks later: {nothing, the sun's share, blue, green, red}
+  input                  turn,          // tickets start over
   // textures: see texture_unit. Only used if TEXTURE is 1.
   input  [31:0]          tex_base,
   input  [1:0]           tex_count_log,
@@ -71,12 +89,12 @@ module pixel_pipe #(
   // memory
   output [AW-1:0]        mem_raddr,
   input  [45:0]          solid_q,       // {z, rgb}
-  input  [K*56-1:0]      layers_q,
+  input  [K*E-1:0]      layers_q,
   output                 solid_we,
-  output [55:0]          solid_d,       // {how much light is the sun's, surface number, z, rgb}
+  output [E-1:0]         solid_d,       // {how much light is the sun's, surface number, z, rgb}
   input                  solid_only,        // a shadow map: glass and soft edges leave nothing
   output                 layers_we,
-  output [K*56-1:0]      layers_d,
+  output [K*E-1:0]      layers_d,
   output [AW-1:0]        mem_waddr,
   // events to count
   output reg             ev_ztest, ev_color,
@@ -368,7 +386,7 @@ module pixel_pipe #(
   reg [9:0]      cov17;               // {shadow, glass, coverage}
   reg [5:0]      sun17;
   reg [23:0]     rgb17;
-  reg [K*56-1:0] layers17;
+  reg [K*E-1:0] layers17;
   always @(posedge clk) begin
     visible  <= !reset && v[16] && cov16 != 0 && z16 > solid_q[45:30];
     ev_ztest <= v[16] && cov16 != 0;
@@ -392,7 +410,9 @@ module pixel_pipe #(
   function [1:0] lower(input [1:0] a, input [1:0] b);
     lower = a < b ? a : b;
   endfunction
-  localparam PW = TL+1+4+AW+16+16+6+10+K*56;     // what a pixel carries besides its color
+  localparam PW = TL+1+4+AW+16+16+6+10+K*E;     // what a pixel carries besides its color
+  localparam CW = RECIPES != 0 ? 57 : 1;         // and for a recipe: {it has one, shelf, correct for distance, x, y, how much smaller for itself, corners' parts}
+  wire [CW-1:0]  cook18, n_cook;
   reg  [1:0]     tile_far;
   wire [1:0]     far_here = !new_tile ? tile_far : !far17[0] ? 2'd0 : !far17[1] ? 2'd1 : !far17[2] ? 2'd2 : 2'd3;
   wire [1:0]     rate = fine17 ? 2'd0 : lower(coarse_log, far_here), light_rate = lower(light_log, far_here);
@@ -415,10 +435,33 @@ module pixel_pipe #(
     data18 <= {who[17][TL+SL-1:SL], opaque17, block_of(rate, at17[5:3], at17[2:0]), addr17, z17, solid_z17, sun17, cov17, layers17};
   end
 
+  generate
+    if (RECIPES != 0) begin : g_cook
+      wire [6:0]  shelf17;
+      wire        far17r;
+      wire [11:0] place17;
+      wire [33:0] parts17;
+      reg  [CW-1:0] c;
+      wire [1:0]  flat = fine17 ? 2'd0 : lower(flatten, far_here);
+      tri_field #(.SL(SL), .DW(8)) f_shelf (.clk(clk), .we(tri_we), .waddr(tri_slot), .d({cooks, shelf, tex[32]}), .raddr(who[16][SL-1:0]), .now(), .q({shelf17, far17r}));
+      delay #(.DW(12), .N(17)) hold_place (.clk(clk), .d({p_x[2:0], p_col, p_y[2:0], p_row}), .q(place17));
+      delay #(.DW(34), .N(5)) hold_shares (.clk(clk), .d({wb12, wa12}), .q(parts17));
+      always @(posedge clk) c <= {shelf17, far17r, place17, 1'b0, flat, parts17};
+      assign cook18 = c;
+      assign n_flat = n_cook[35:34];
+    end else begin : g_no_cook
+      assign cook18 = 1'b0;
+      assign n_flat = 2'd0;
+    end
+  endgenerate
+
   // ------------------------------------------------------------ queue and color
   wire            n_empty, n_quiet, n_take, n_new;
   wire [23:0]     n_rgb;
   wire [35:0]     n_uv;                      // place on the texture, and level
+  wire [3:0]      n_own;
+  wire [1:0]      n_flat;                    // how much smaller a texture may be read, without what blocks add
+  wire [33:0]     n_parts;                   // {corner 1's, corner 0's}
   wire [3:0]      n_level;                   // no smaller than the texture gets
   wire            uv_empty;
   wire [PW-1:0]   n_data;
@@ -438,13 +481,13 @@ module pixel_pipe #(
   wire [9:0]      q_cov;
   wire [5:0]      q_sun;
   wire [29:0]     q_rgb;
-  wire [K*56-1:0] q_layers;
+  wire [K*E-1:0] q_layers;
   // up to 20 more pixels can arrive after hold goes high, and textured ones wait
   // here for 16 clocks
-  sync_fifo #(.DW(36+SL+10+24+PW), .LOG(6), .ROOM(21)) queue (
+  sync_fifo #(.DW(CW+36+SL+10+24+PW), .LOG(6), .ROOM(21)) queue (
     .clk(clk), .reset(reset), .push(visible18), .pop(n_take),
-    .din({shine18, slot18, new18, alone18, l_alone18, l_block18, shrink18, rgb18, data18}),
-    .head({n_shine, n_slot, n_new, n_alone, n_l_alone, n_l_block, n_shrink, n_rgb, n_data}),
+    .din({cook18, shine18, slot18, new18, alone18, l_alone18, l_block18, shrink18, rgb18, data18}),
+    .head({n_cook, n_shine, n_slot, n_new, n_alone, n_l_alone, n_l_block, n_shrink, n_rgb, n_data}),
     .empty(n_empty), .quiet(n_quiet), .nearly_full(hold));
 
   // The place on the texture has a queue of its own, in step with that one. It comes
@@ -507,12 +550,39 @@ module pixel_pipe #(
         .clk(clk), .reset(reset), .push(divided), .pop(n_take),
         .din(plain33[36] ? {level33, v33, u33} : plain33[35:0]),
         .head(n_uv), .empty(uv_empty), .quiet(), .nearly_full());
+      if (RECIPES != 0) begin : g_parts
+        // how much of the triangle's corners 0 and 1 there is: right for the distance, so it's their part times z over all of those together
+        wire [15:0] p33, q33;
+        wire        whole_p33, whole_q33;
+        reg  [16:0] wa13, wb13;
+        reg  [32:0] az14, bz14, az15, bz15, az16, bz16, az17, bz17;
+        always @(posedge clk) begin
+          wa13 <= wa12; wb13 <= wb12;
+          az14 <= wa13 * z13[15:0]; bz14 <= wb13 * z13[31:16];
+          az15 <= az14; bz15 <= bz14; az16 <= az15; bz16 <= bz15; az17 <= az16; bz17 <= bz16;
+        end
+        perspective_divide parts (
+          .clk(clk), .reset(reset), .in_valid(1'b0), .in_u({az17[31:0], 16'd0}), .in_v({bz17[31:0], 16'd0}), .in_d(d17), .out_valid(), .out_u(p33), .out_v(q33));
+        // all of it is one more than fits
+        reg         whole_p18, whole_q18;
+        always @(posedge clk) begin whole_p18 <= az17[31:0] == d17; whole_q18 <= bz17[31:0] == d17; end
+        delay #(.DW(2), .N(15)) hold_whole (.clk(clk), .d({whole_q18, whole_p18}), .q({whole_q33, whole_p33}));
+        sync_fifo #(.DW(34), .LOG(6)) shares (
+          .clk(clk), .reset(reset), .push(divided), .pop(n_take), .din({whole_q33 || whole_p33 ? {whole_q33, 16'd0} : {1'b0, q33}, whole_p33 ? 17'h10000 : whole_q33 ? 17'd0 : {1'b0, p33}}),
+          .head(n_parts), .empty(), .quiet(), .nearly_full());
+      end else begin : g_no_parts
+        assign n_parts = 34'd0;
+      end
       wire [3:0] shrunk = n_uv[35:32] + {1'b0, n_shrink};       // at most 8 + 6
       assign n_level = shrunk > n_look[37:34] ? n_look[37:34] : shrunk;
+      wire [3:0] own_shrunk = n_uv[35:32] + {2'd0, n_flat};
+      assign n_own = own_shrunk > n_look[37:34] ? n_look[37:34] : own_shrunk;
     end else begin : g_no_uv
       assign n_uv = 36'd0;
+      assign n_parts = 34'd0;
       assign shine18 = 36'd0;
       assign n_level = 4'd0;
+      assign n_own = 4'd0;
       assign uv_empty = 1'b0;
     end
   endgenerate
@@ -523,13 +593,13 @@ module pixel_pipe #(
     if (TEXTURE != 0) begin : g_look
       reg         look_we;
       reg  [SL-1:0] look_slot;
-      reg  [106:0] look;
+      reg  [106:0] about;
       always @(posedge clk) begin
         look_we <= tri_we; look_slot <= tri_slot;
-        look <= {tex[4], light[79:62], light[49:0], 4'd8 - tex[3:0], tex[35], tex[33], tex[3:0],
+        about <= {tex[4], light[79:62], light[49:0], 4'd8 - tex[3:0], tex[35], tex[33], tex[3:0],
                  tex[31:0] == 0 ? {tex_count_log, tex_base[31:6]} : {2'd0, tex[31:6]}};
       end
-      tri_field #(.SL(SL), .DW(107)) f_look (.clk(clk), .we(look_we), .waddr(look_slot), .d(look), .raddr(n_slot), .now(n_look), .q());
+      tri_field #(.SL(SL), .DW(107)) f_look (.clk(clk), .we(look_we), .waddr(look_slot), .d(about), .raddr(n_slot), .now(n_look), .q());
     end else begin : g_no_look
       assign n_look = 107'd0;
     end
@@ -556,26 +626,76 @@ module pixel_pipe #(
   reg  [23:0]   m_rgb;
   reg  [31:0]   m_uv;
   reg  [35:0]   m_shine;
-  reg  [3:0]    m_level;
+  reg  [3:0]    m_level, m_own;              // m_own: for a pixel by itself
   reg  [PW-1:0] m_data;
+  wire          m_go;                        // a recipe's pixel has to wait for its shelf, and for room at the desk
+  reg           m_new;
+  reg  [33:0]   m_parts;
+  reg  [CW-1:0] m_cook;
   assign        n_take = !n_empty && !uv_empty && (!m_valid || m_ready);
   always @(posedge clk) begin
     if (!m_valid || m_ready) begin
       m_fresh <= n_fresh; m_rgb <= n_rgb; m_uv <= n_uv[31:0]; m_shine <= n_shine; m_data <= n_data;
+      m_own <= n_own; m_new <= n_new || n_alone; m_parts <= n_parts; m_cook <= n_cook;
       m_level <= n_level; m_l_fresh <= n_l_fresh; m_l_block <= n_l_block; m_look <= n_look;
     end
     if (reset) m_valid <= 1'b0; else if (!m_valid || m_ready) m_valid <= !n_empty && !uv_empty;
   end
+  // A recipe's pixel gets a ticket and goes to the desk. Its color is waited for, further on, if it may turn out to be nothing, or there are no more tickets
+  localparam AL = RECIPES != 0 ? TICKETS_LOG+4 : 1;     // {it has a recipe, its color is waited for, the first of its block, ticket}
+  wire [AL-1:0] m_along, q_along;
+  wire [TICKETS_LOG-1:0] q_ticket;
+  wire          x_fresh;
+  assign        q_fresh = RECIPES != 0 && q_cooks ? q_along[AL > 3 ? AL-3 : 0] : x_fresh;
+  wire          x_ready_l;                   // both of the units below take one
+  wire          m_cooks, q_cooks, q_waits, q_there;
+  reg  [36:0]   q_late;
+  generate
+    if (RECIPES != 0) begin : g_cooks
+      reg  [TICKETS_LOG:0] ticket;
+      reg                  over;
+      wire                 known = know[5];
+      assign m_cooks = m_cook[CW-1];
+      assign m_go = !m_cooks || (known && cook_ready);
+      assign look = {n_cook[CW-2 -: 6], m_cook[CW-2 -: 6]};
+      assign look_next = n_take;
+      assign cook_valid = m_valid && m_cooks && known && x_ready_l;
+      assign m_along = {m_cooks, know[4] || over || ticket[TICKETS_LOG], m_fresh, ticket};
+      wire [3:0] own = m_own + m_look[31:28];
+      assign cook_pixel = {m_cook[CW-2 -: 6], know[3:0], m_look[33], wide, m_new, m_data[PW-TL-2 -: 4], m_look[31:28], own, m_level + m_look[31:28],
+                           square[3:0], m_cook[CW-9 -: 6], square[7:4], m_cook[CW-15 -: 6], m_data[K*E+32 +: 16], m_uv,
+                           m_cook[CW-8] ? m_parts : m_cook[33:0], m_cook[33:0]};
+      always @(posedge clk)
+        if (reset || turn) begin ticket <= 0; over <= 1'b0; end
+        else if (cook_valid && cook_ready) begin ticket <= ticket + 1'b1; over <= over || ticket[TICKETS_LOG]; end
+      // the other end: its answer is there when that many have come. Then it's read
+      wire [TICKETS_LOG:0] ahead = cook_done - q_along[TICKETS_LOG:0] - 1'b1;
+      reg  [3:0] read;
+      assign q_cooks = q_along[AL-1];
+      assign q_ticket = q_along[TICKETS_LOG-1:0];
+      assign q_waits = q_along[AL-1] && q_along[AL-2];
+      assign late_at = q_along[8:0];
+      assign q_there = read[3];
+      always @(posedge clk) begin
+        read <= reset || q_pop || !(q_valid && q_waits) ? 4'd0 : {read[2:0], !ahead[TICKETS_LOG] && !cook_old};
+        q_late <= late;
+      end
+    end else begin : g_no_cooks
+      assign {m_cooks, m_along, m_go, look, look_next, cook_valid, cook_pixel, q_cooks, q_waits, q_there, late_at, q_ticket} = {1'b0, {AL{1'b0}}, 1'b1, {(191+TICKETS_LOG){1'b0}}};
+      always @(posedge clk) q_late <= 37'd0;
+    end
+  endgenerate
   generate
     if (TEXTURE != 0) begin : g_texture
+      assign x_ready_l = x_ready && l_ready;
       wire        x_ready, x_valid, x_ask, x_ask_ready, x_rvalid, l_ready, l_valid, l_ask, l_ask_ready, l_rvalid, x_miss, l_miss;
       wire [31:0] x_addr, l_addr;
       // a pixel goes to both at once, and comes out of both at once
-      assign m_ready = x_ready && l_ready;
+      assign m_ready = x_ready && l_ready && m_go;
       assign q_valid = x_valid && l_valid;
       light_unit lights (
         .clk(clk), .reset(reset), .in_light(m_look[105:38]),
-        .in_valid(m_valid && x_ready), .in_ready(l_ready), .in_fresh(m_l_fresh), .in_block(m_l_block),
+        .in_valid(m_valid && x_ready && m_go), .in_ready(l_ready), .in_fresh(m_l_fresh), .in_block(m_l_block),
         .in_u(m_uv[15:0]), .in_v(m_uv[31:16]), .in_shine(m_shine), .in_level(m_level), .in_smaller(m_look[31:28]), .out_valid(l_valid), .out_ready(q_pop), .out_light(q_light), .ev_miss(l_miss),
         .ask_valid(l_ask), .ask_ready(l_ask_ready), .ask_addr(l_addr), .rvalid(l_rvalid), .rdata(tex_rdata));
       ask_share share (
@@ -585,21 +705,23 @@ module pixel_pipe #(
       reg [1:0] misses;
       always @(posedge clk) misses <= {1'b0, x_miss} + {1'b0, l_miss};
       assign ev_miss = misses;
-      texture_unit #(.PW(PW+2)) texture (
+      texture_unit #(.PW(PW+2+AL)) texture (
         .clk(clk), .reset(reset), .in_start(m_look[25:0]), .in_squeezed(m_look[106]), .in_count_log(m_look[27:26]), .in_smaller(m_look[31:28]),
         .in_see_through(m_look[32]), .in_glows(m_look[33]),
         .in_level(m_level), .smooth(smooth), .in_block(m_data[PW-TL-2 -: 4]),
-        .in_valid(m_valid && l_ready), .in_ready(x_ready), .in_fresh(m_fresh), .in_u(m_uv[15:0]), .in_v(m_uv[31:16]),
-        .wide(wide), .in_rgb(m_rgb), .in_data({m_look[43], m_look[69:38] != 0, m_data}),
-        .out_valid(x_valid), .out_ready(q_pop), .out_fresh(q_fresh), .out_hole(q_hole), .out_glow(q_glow), .out_rgb(q_rgb),
-        .out_data({q_add, q_any, q_tile, q_opaque, q_block, q_addr, q_z, q_solid_z, q_sun, q_cov, q_layers}),
+        .in_valid(m_valid && l_ready && m_go), .in_ready(x_ready), .in_skip(m_cooks), .in_fresh(m_fresh), .in_u(m_uv[15:0]), .in_v(m_uv[31:16]),
+        .wide(wide), .in_rgb(m_rgb), .in_data({m_along, m_look[43], m_look[69:38] != 0, m_data}),
+        .out_valid(x_valid), .out_ready(q_pop), .out_fresh(x_fresh), .out_hole(q_hole), .out_glow(q_glow), .out_rgb(q_rgb),
+        .out_data({q_along, q_add, q_any, q_tile, q_opaque, q_block, q_addr, q_z, q_solid_z, q_sun, q_cov, q_layers}),
         .quiet(q_quiet), .ev_miss(x_miss),
         .ask_valid(x_ask), .ask_ready(x_ask_ready), .ask_addr(x_addr),
         .rvalid(x_rvalid), .rdata(tex_rdata));
     end else begin : g_plain
+      assign x_ready_l = 1'b1;
       assign q_valid = m_valid;
       assign m_ready = q_pop;
-      assign q_fresh = m_fresh;
+      assign q_along = {AL{1'b0}};
+      assign x_fresh = m_fresh;
       assign q_rgb   = {2'd0, m_rgb[23:16], 2'd0, m_rgb[15:8], 2'd0, m_rgb[7:0]};
       assign q_hole  = 1'b0;
       assign q_glow  = 1'b0;
@@ -621,7 +743,7 @@ module pixel_pipe #(
   reg         slow;                  // left isn't 0
   wire        reuse = !q_fresh;
   wire        fresh = q_valid && q_fresh;
-  assign      q_pop = q_valid && (reuse || !slow);
+  assign      q_pop = q_valid && (reuse || !slow) && (!q_waits || q_there);
 
   reg            s_valid, s_opaque, s_hole, s_glow, s_any, s_add;
   reg [TL-1:0]   s_tile;
@@ -636,12 +758,18 @@ module pixel_pipe #(
   reg [9:0]      s_cov;
   reg [5:0]      s_sun;
   reg [29:0]     s_rgb;
-  reg [K*56-1:0] s_layers;
+  reg            s_ticket;                   // the color is one
+  reg [K*E-1:0] s_layers;
   always @(posedge clk) begin
     s_valid <= !reset && q_pop;
     s_opaque <= q_opaque; s_tile <= q_tile; s_any <= q_any; s_add <= q_add; s_addr <= q_addr; s_z <= q_z; s_solid_z <= q_solid_z; s_cov <= q_cov; s_sun <= q_sun;
     {s_glow, s_hole, s_rgb} <= reuse && !(smooth && TEXTURE != 0) ? kept[q_block] : {q_glow, q_hole, q_rgb}; s_layers <= q_layers; s_light <= q_light;
     s_surface <= in_surface[q_tile];
+    s_ticket <= q_cooks && !q_waits;
+    if (q_cooks) begin
+      s_any <= 1'b0; s_add <= 1'b0; s_glow <= 1'b0;
+      {s_hole, s_sun, s_rgb} <= q_waits ? q_late : {7'd0, {(30-TICKETS_LOG){1'b0}}, q_ticket};
+    end
     ev_color <= q_pop && fresh;
     if (q_pop && fresh) kept[q_block] <= {q_glow, q_hole, q_rgb};
     extra <= shade_clocks == 0 ? 8'd0 : shade_clocks - 8'd1; any_extra <= shade_clocks > 8'd1;
@@ -655,14 +783,14 @@ module pixel_pipe #(
   //
   // With wide, colors come here with 510 for white, and are only kept within 1023. With squares, adding should be the root of
   // both squares together. That's close to the most of: either of them, and 7/8 of either with half of the other.
-  localparam LW = 1+AW+16+16+6+10+K*56;         // what goes along
-  wire            t_valid4, t_opaque4;
+  localparam LW = 1+30+1+AW+16+16+6+10+K*E;         // what goes along
+  wire            t_valid4, t_opaque4, t_ticket4;
   wire [AW-1:0]   t_addr4;
   wire [15:0]     t_z4, t_solid_z4;
   wire [9:0]      t_cov4;
   wire [5:0]      t_sun4;
   wire [29:0]     t_rgb4;
-  wire [K*56-1:0] t_layers4;
+  wire [K*E-1:0] t_layers4;
   wire            lighting;
   generate
     if (TEXTURE != 0) begin : g_light
@@ -706,13 +834,15 @@ module pixel_pipe #(
         end
       end
       assign t_valid4 = on[6];
-      assign t_rgb4   = rgb4;
+      assign t_rgb4   = t_ticket4 ? kept4 : rgb4;         // tickets go around the light
+      wire [29:0] kept4;
       assign lighting = on != 0;
-      delay #(.DW(LW), .N(6)) along (.clk(clk), .d({s_opaque, s_addr, s_z, s_solid_z, s_glow ? 6'd0 : s_sun, s_cov, s_layers}),
-        .q({t_opaque4, t_addr4, t_z4, t_solid_z4, t_sun4, t_cov4, t_layers4}));
+      delay #(.DW(LW), .N(6)) along (.clk(clk), .d({s_ticket, RECIPES != 0 ? s_rgb : 30'd0, s_opaque, s_addr, s_z, s_solid_z, s_glow ? 6'd0 : s_sun, s_cov, s_layers}),
+        .q({t_ticket4, kept4, t_opaque4, t_addr4, t_z4, t_solid_z4, t_sun4, t_cov4, t_layers4}));
     end else begin : g_no_light
       assign t_valid4 = s_valid && !s_hole;
       assign t_rgb4   = s_rgb;
+      assign t_ticket4 = 1'b0;
       assign lighting = 1'b0;
       assign {t_opaque4, t_addr4, t_z4, t_solid_z4, t_sun4, t_cov4, t_layers4} = {s_opaque, s_addr, s_z, s_solid_z, s_sun, s_cov, s_layers};
     end
@@ -725,13 +855,15 @@ module pixel_pipe #(
   wire            opaque_near;
   wire            merged;
   always @(posedge clk) w <= reset ? {INSERT{1'b0}} : {w[INSERT-1:1], t_valid4};
-  layer_insert #(.K(K)) insert (
+  wire [56:0]     item = { t_ticket4, t_cov4[9:8], t_z4, t_cov4[7:0], t_rgb4};
+  wire [56:0]     solid = { t_ticket4, t_sun4, t_surface4, t_z4, t_rgb4};
+  layer_insert #(.K(K), .E(E)) insert (
     .clk(clk), .old_list(t_layers4), .solid_z(t_solid_z4),
-    .item({t_cov4[9:8], t_z4, t_cov4[7:0], t_rgb4}), .new_list(layers_d), .merged(merged));
+    .item(item[E-1:0]), .new_list(layers_d), .merged(merged));
   delay #(.DW(1), .N(INSERT-1)) hold_opaque (.clk(clk), .d(t_opaque4), .q(opaque_near));
   always @(posedge clk) w_opaque <= opaque_near;
-  delay #(.DW(AW+56), .N(INSERT)) hold_write (
-    .clk(clk), .d({t_addr4, t_sun4, t_surface4, t_z4, t_rgb4}), .q({mem_waddr, solid_d}));
+  delay #(.DW(AW+E), .N(INSERT)) hold_write (
+    .clk(clk), .d({t_addr4, solid[E-1:0]}), .q({mem_waddr, solid_d}));
   assign solid_we  = w[INSERT] && w_opaque;
   assign layers_we = w[INSERT] && !w_opaque && !solid_only;
   assign ev_merged = layers_we && merged;

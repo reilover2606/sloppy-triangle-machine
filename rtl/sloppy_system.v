@@ -11,6 +11,7 @@
 module sloppy_system #(
   parameter WIDTH = 1008, parameter HEIGHT = 672,      // the picture: see tiled_machine
   parameter K = 2, parameter TEXTURE = 1, parameter CHUNKS = 65536, parameter PIPES = 2, parameter STORE_LOG = 11,
+  parameter RECIPES = 0, parameter COOKS_LOG = 3, parameter TICKETS_LOG = 13,
   parameter H_SHOW = 1280, parameter H_FRONT = 110, parameter H_SYNC = 40, parameter H_BACK = 220,
   parameter V_SHOW = 720,  parameter V_FRONT = 5,   parameter V_SYNC = 5,  parameter V_BACK = 20
 ) (
@@ -127,7 +128,7 @@ module sloppy_system #(
   wire [23:0]  draw_count, background;
   wire         screen_on, between;
   wire [351:0] counts;
-  control #(.WIDTH(WIDTH), .HEIGHT(HEIGHT), .K(K), .TEXTURE(TEXTURE), .CHUNKS(CHUNKS)) registers (
+  control #(.WIDTH(WIDTH), .HEIGHT(HEIGHT), .K(K), .TEXTURE(TEXTURE), .CHUNKS(CHUNKS), .RECIPES(RECIPES)) registers (
     .clk(aclk), .reset(reset),
     .awvalid(s_axi_awvalid), .awready(s_axi_awready), .awaddr(s_axi_awaddr[7:0]),
     .wvalid(s_axi_wvalid), .wready(s_axi_wready), .wdata(s_axi_wdata), .wstrb(s_axi_wstrb),
@@ -144,7 +145,7 @@ module sloppy_system #(
     .screen_on(screen_on), .screen_base(screen_base), .background(background),
     .shown(shown), .missed(missed), .between(between));
 
-  tiled_machine #(.WIDTH(WIDTH), .HEIGHT(HEIGHT), .K(K), .TEXTURE(TEXTURE), .CHUNKS(CHUNKS), .PIPES(PIPES), .STORE_LOG(STORE_LOG)) machine (
+  tiled_machine #(.WIDTH(WIDTH), .HEIGHT(HEIGHT), .K(K), .TEXTURE(TEXTURE), .CHUNKS(CHUNKS), .PIPES(PIPES), .STORE_LOG(STORE_LOG), .RECIPES(RECIPES), .COOKS_LOG(COOKS_LOG), .TICKETS_LOG(TICKETS_LOG)) machine (
     .clk(aclk), .reset(machine_reset), .budget(budget), .use_lod(use_lod), .use_coarse(use_coarse), .use_soft(use_soft), .use_coarse_light(use_coarse_light), .style(style), .sun(sun), .tone(tone),
     .shade_clocks(shade_clocks), .obj_err0(err0), .obj_err1(err1), .obj_err2(err2), .obj_focal_scale(scale),
     .obj_distance(distance), .obj_level(level), .sort_base(sort_base), .picture_base(picture_base),

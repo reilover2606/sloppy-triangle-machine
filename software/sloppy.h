@@ -29,7 +29,7 @@ typedef volatile uint32_t *sloppy_t;      /* where the registers are */
 enum {
   SLOPPY_ID = 0x00,            /* reads 0x534c5031 */
   SLOPPY_SIZE = 0x04,          /* picture: width, height << 16 */
-  SLOPPY_BUILD = 0x08,         /* textures | layers << 4 | sort chunks << 8 */
+  SLOPPY_BUILD = 0x08,         /* textures | recipes << 1 | layers << 4 | sort chunks << 8 */
   SLOPPY_STATUS = 0x0c,        /* the bits below; writing ones clears those marked * */
   SLOPPY_IRQ = 0x10,           /* which status bits raise the interrupt */
   SLOPPY_SET = 0x14,           /* budget (1/16 pixel) | switches | clocks per color << 16 */
@@ -81,6 +81,8 @@ static inline int sloppy_found(sloppy_t m) { return SLOPPY_READ(m, SLOPPY_ID) ==
 static inline uint32_t sloppy_status(sloppy_t m) { return SLOPPY_READ(m, SLOPPY_STATUS); }
 
 /* how much memory to set aside, and the size of one triangle in it */
+/* can a triangle's color be a program? See engine/recipe.h */
+static inline int sloppy_has_recipes(sloppy_t m) { return SLOPPY_READ(m, SLOPPY_BUILD) >> 1 & 1; }
 static inline uint32_t sloppy_triangle_bytes(sloppy_t m) { return SLOPPY_READ(m, SLOPPY_BUILD) & 1 ? 64 : 32; }
 static inline uint32_t sloppy_sort_bytes(sloppy_t m) {
   return (SLOPPY_READ(m, SLOPPY_BUILD) >> 8 & 0xfffff) * 64;

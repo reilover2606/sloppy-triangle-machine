@@ -52,6 +52,7 @@ module texture_unit #(
   input      [1:0]   in_count_log,   // 0, 1, 2: average 1, 2 or 4 textures
   input      [3:0]   in_smaller,     // halvings from 1024x1024, 0 to 8
   input              in_see_through, in_glows,
+  input              in_skip,        // needs nothing, it only goes along
   input              in_fresh,       // needs a color; the first of its block
   input      [3:0]   in_block,
   input      [3:0]   in_level,       // 0 is full size, up to 8 - smaller
@@ -91,14 +92,15 @@ module texture_unit #(
   wire        two_wide = s_cell[1:0] == 2'd3, two_high = s_cell[11:10] == 2'd3;
   wire        final_block = (corner[0] || !two_wide) && (corner[1] || !two_high);
   wire        s_look = smooth && !s_empty && !clearing && !hold_miss && !hold_l;
-  wire        look = smooth ? s_look : in_valid && in_fresh && !stall;
-  assign in_ready = smooth ? s_ready && !hold_f : !stall && (!in_fresh || final_image);
+  wire        wants = in_fresh && !in_skip;
+  wire        look = smooth ? s_look : in_valid && wants && !stall;
+  assign in_ready = smooth ? s_ready && !hold_f : !stall && (!wants || final_image);
   wire [25:0] s_start;
   wire        s_squeezed;
   wire [3:0]  s_smaller;
   cell_pick #(.TW(31)) pick (
     .clk(clk), .reset(reset), 
-    .in_on(1'b1), .in_tag({in_squeezed, in_start, in_smaller}), .in_off_u(-21'd128), .in_off_v(-21'd128),
+    .in_on(!in_skip), .in_tag({in_squeezed, in_start, in_smaller}), .in_off_u(-21'd128), .in_off_v(-21'd128),
     .in_valid(smooth && in_valid && !hold_f), .in_ready(s_ready), .in_fresh(in_fresh), .in_block(in_block), .in_level(in_level), .in_u({in_u, 4'd0}), .in_v({in_v, 4'd0}),
     .out_valid(s_valid), .out_miss(s_miss), .out_place(s_place), .out_fu(s_fu), .out_fv(s_fv), .out_hold(s_hold),
     .want_empty(s_empty), .want(s_cell), .want_tag({s_squeezed, s_start, s_smaller}), .want_pop(s_look && final_block));
@@ -259,7 +261,7 @@ module texture_unit #(
     .head({f_see, f_glows, f_rgb, f_data}), .empty(f_empty), .quiet(f_quiet), .nearly_full(hold_f));
   // moves in step with pixels; on its own it fits in faster memory
   sync_fifo #(.DW(1), .LOG(6)) kinds (
-    .clk(clk), .reset(reset), .push(in_valid && in_ready), .pop(f_pop), .din(in_fresh),
+    .clk(clk), .reset(reset), .push(in_valid && in_ready), .pop(f_pop), .din(wants),
     .head(f_fresh), .empty(), .quiet(), .nearly_full());
   sync_fifo #(.DW(26), .LOG(4), .ROOM(5)) texels (
     .clk(clk), .reset(reset), .push(w3 && !smooth), .pop(f_pop && f_fresh && !smooth), .din({glow3, hole3, average}),

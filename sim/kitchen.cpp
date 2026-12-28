@@ -12,6 +12,7 @@ static std::map<uint32_t, uint32_t> registers;
 #include "../engine/squeeze.h"
 #include "as_recipes.h"
 #include "memory.h"
+#include "random_recipe.h"
 #include "Vkitchen_top.h"
 #include "verilated.h"
 #ifndef ROUGH
@@ -90,16 +91,21 @@ class Bench {
             const uint64_t r = uint64_t(s.needs >> 16 & 1) << 35 | uint64_t(s.needs >> 8 & 255) << 27 | uint64_t(s.needs & 255) << 19 | uint64_t(!s.block.empty()) << 18 | uint64_t(at + s.block.size()) << 9 | at;
             Load l{3, uint32_t(slot), {}}; memcpy(l.v, &r, 8); loads.push_back(l);
           }
-          Load l{4, uint32_t(prepared % 64), {}};
-          memcpy(l.v, mem + w.extras, 60);
-          for (int q = 0; q < 3; q++) { const uint64_t v = uint64_t(w.sun[q] & 31) << 24 | w.c[q][2] << 16 | w.c[q][1] << 8 | w.c[q][0]; for (int b = 0; b < 29; b++) l.v[(480 + 29 * q + b) / 32] |= uint32_t(v >> b & 1) << ((480 + 29 * q + b) % 32); }
+          for (uint32_t q = 0; q < 4; q++) { Load l{4, uint32_t(prepared % 64) << 2 | q, {}}; memcpy(l.v, mem + w.extras + 16 * q, 16); loads.push_back(l); }
+          Load l{8, uint32_t(prepared % 64), {}};                     // colors have a way in of their own
+          for (int q = 0; q < 3; q++) { const uint64_t v = uint64_t(w.sun[q] & 31) << 24 | w.c[q][2] << 16 | w.c[q][1] << 8 | w.c[q][0]; for (int b = 0; b < 29; b++) l.v[(29 * q + b) / 32] |= uint32_t(v >> b & 1) << ((29 * q + b) % 32); }
           loads.push_back(l);
           slots[slot].last = first[prepared + 1] - 1; triangle_last[prepared % 64] = slots[slot].last; material_of[prepared] = slot;
           prepared++;
         }
       }
       m.load_valid = load_next < loads.size() && !(chaos && rng() % 4 == 0);
-      if (m.load_valid) { const Load& l = loads[load_next]; m.load_kind = l.kind; m.load_at = l.at; for (int k = 0; k < 18; k++) m.load[k] = l.v[k]; m.load[17] &= (1u << 23) - 1; }
+      m.color_we = 0; const bool loading = m.load_valid;
+      if (loading) {
+        const Load& l = loads[load_next];
+        if (l.kind == 8) { m.load_valid = 0; m.color_we = 1; m.color_at = l.at; for (int k = 0; k < 3; k++) m.color[k] = l.v[k]; }
+        else { m.load_kind = l.kind; m.load_at = l.at; for (int k = 0; k < 4; k++) m.load[k] = l.v[k]; }
+      }
       while (now < ready && in_job == work[now].jobs.size()) { now++; in_job = 0; last_tile = -1; }
       if (chaos && !offered && rng() % 1500 == 0) pause = 1500;             // long enough for everything inside to finish
       if (pause) pause--;
@@ -107,7 +113,7 @@ class Bench {
       m.in_valid = offered;
       if (offered) {
         const Golden::Job& j = work[now].jobs[in_job];
-        m.in_new = j.block < 0 || j.tile != last_tile; m.in_block = j.block < 0 ? 0 : j.block; m.in_triangle = now % 64; m.in_material = material_of[now];
+        m.in_side = j.tile * 7 / 3 & 1; m.in_new = j.block < 0 || j.tile != last_tile; m.in_block = j.block < 0 ? 0 : j.block; m.in_triangle = now % 64; m.in_material = material_of[now];
         m.in_a = j.wa; m.in_b = j.wb; m.in_pa = j.pa; m.in_pb = j.pb; m.in_uv = uint32_t(j.v) << 16 | uint32_t(j.u); m.in_smaller = j.smaller; m.in_level = j.size; m.in_block_level = j.block_size;
         m.in_glows = j.glow; m.in_wide = j.wide; m.in_x = j.x; m.in_y = j.y; m.in_z = j.z;
       } else if (now < work.size()) idle_in++;
@@ -116,12 +122,13 @@ class Bench {
       ram.before(&port);
       if (!ram.problem.empty()) return ram.problem;
       ready = loaded;                                          // a clock later
-      if (m.load_valid && m.load_ready) { load_next++; if (load_next == loads.size()) loaded = prepared; }
+      if (loading && m.load_ready) { load_next++; if (load_next == loads.size()) loaded = prepared; }
       if (offered && m.in_ready) { last_tile = work[now].jobs[in_job].tile; in_job++; offered = false; }
       if (m.out_valid && m.out_ready) {
         size_t w = size_t(std::upper_bound(first.begin(), first.end(), came) - first.begin()) - 1;
         const Golden::Job& j = work[w].jobs[size_t(came - first[w])];
         const uint64_t got = m.out;
+        if (m.out_triangle != w % 64 || m.out_side != (j.tile * 7 / 3 & 1)) return "a color came out for something else";
         if (j.want >> 36 ? !(got >> 36) : got != j.want) {
           char b[300]; snprintf(b, sizeof b, "triangle %zu, pixel %d, %d: got %09llx and not %09llx {nothing, sun, blue, green, red}", w, j.x, j.y, (unsigned long long)got, (unsigned long long)j.want);
           return b;
@@ -151,41 +158,8 @@ static void add(std::vector<Work>& work, Golden& g, const Tri& t, const Config& 
   work.push_back(std::move(w));
 }
 
-static std::string random_recipe(std::mt19937& rng, int most) {
-  static const char* const kinds[] = {"mov", "add", "mul", "mad", "dp3", "min", "max", "ge", "mix", "frc", "rcp", "rsq", "log", "exp", "tex", "tex", "tex", "kill"};
-  static const int sources[] = {1, 2, 2, 3, 2, 2, 2, 2, 3, 1, 1, 1, 1, 1, 0, 0, 0, 2};
-  static const char* const inputs[] = {"color", "uv", "pos", "in0", "in1", "in2", "in3", "c0", "c1", "c2", "c3", "c4", "c5", "c6", "c7"};
-  static const char* const ends[] = {"", "", "", ".x2", ".x4", ".half", ".sat", ".half.sat"};
-  std::string s; std::vector<int> full;                    // registers with all four written
-  auto source = [&](bool minus) {
-    std::string r = minus && rng() % 3 == 0 ? "-" : "";
-    if (rng() % 8 == 0) return std::string(rng() % 2 ? "" : "-") + std::to_string(rng() % 32) + "." + std::to_string(rng() % 100);
-    r += !full.empty() && rng() % 3 ? "r" + std::to_string(full[rng() % full.size()]) : inputs[rng() % 15];
-    if (rng() % 2) { r += "."; for (unsigned k = 1 + rng() % 4; k; k--) r += "xyzw"[rng() % 4]; }
-    return r;
-  };
-  auto part = [&](int n) {
-    for (int i = 0; i < n; i++) {
-      const size_t k = rng() % 18;
-      if (k == 17 && rng() % 3) continue;
-      s += std::string(" ") + kinds[k];
-      if (k == 17) { s += " " + source(true) + ", -" + std::to_string(rng() % 20) + "\n"; continue; }
-      s += ends[rng() % 8];
-      const int to = int(rng() % 9); unsigned mask = rng() % 2 ? 15 : 1 + rng() % 15;
-      s += to == 8 ? " out." : " r" + std::to_string(to) + "."; for (unsigned c = 0; c < 4; c++) if (mask >> c & 1) s += "xyzw"[c];
-      if (k >= 14) { const bool uv = rng() % 2; s += ", " + (uv ? "uv" : source(true)) + ", image" + std::to_string(rng() % 4); if (uv && rng() % 2) s += ", " + source(true); }
-      for (int q = 0; q < sources[k]; q++) s += ", " + source(true);
-      s += "\n";
-      if (to < 8 && mask == 15 && std::find(full.begin(), full.end(), to) == full.end()) full.push_back(to);
-    }
-  };
-  if (rng() % 2) { s += "every block\n"; part(1 + int(rng() % unsigned(most))); }
-  s += "every pixel\n"; part(int(rng() % unsigned(most)));
-  if (rng() % 3) s += " mov.half out.xyz, " + source(true) + "\n"; else s += " mul out, " + source(true) + ", .3\n";
-  return s;
-}
-
 static int random_test(int rounds, unsigned seed) {
+  Verilated::randReset(2); Verilated::randSeed(int(seed));      // memories and registers start with random values
   const uint32_t EXTRAS = 1 << 16, MATERIALS = 2 << 16, PROGRAMS = 3 << 16, IMAGES = 1 << 20, BYTES = 32u << 20;
   Bench bench(BYTES, {"random", 60, 30, 1});
   uint64_t pixels = 0, steps = 0, looks = 0; int recipes = 0;
