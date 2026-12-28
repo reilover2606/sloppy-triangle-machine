@@ -175,6 +175,51 @@ QUAKE_RUN ?= frames 3 skip 30 every 300
 quake: $(QUAKE_AT)/bench | $(QUAKE_DATA)
 	mkdir -p build/pictures-quake
 	$< $(QUAKE_DATA) build/pictures-quake $(QUAKE_RUN) -- playdemo demo1
+# Quake III, on the small OpenGL in gl/: ioquake3's code, and OpenArena's levels. To use your own, name them with QUAKE3_CODE=,
+# QUAKE3_DATA=, the directory that has the game's in it, and QUAKE3_GAME=, which is that one's name.
+QUAKE3_COMMIT := d145e39361b1463814d27476c319438b9e65877e
+QUAKE3_CODE ?= build/ioq3/code
+QUAKE3_DATA ?= build/openarena/openarena-0.8.8
+QUAKE3_GAME ?= baseoa
+OPENARENA := 5a8faf7f5b51f351b0a1618c06b6b98a5f1a6758f1d39818de2c87df2a0bac4a
+build/ioq3/code:
+	mkdir -p build/ioq3
+	cd build/ioq3 && git init -q && git fetch -q --depth 1 https://github.com/ioquake/ioq3 $(QUAKE3_COMMIT) && git checkout -q FETCH_HEAD
+build/openarena/openarena-0.8.8:
+	mkdir -p build/openarena
+	curl -fsSL -o build/openarena.zip https://downloads.sourceforge.net/project/oarena/openarena-0.8.8.zip
+	echo "$(OPENARENA)  build/openarena.zip" | sha256sum -c
+	unzip -qo build/openarena.zip 'openarena-0.8.8/baseoa/*' openarena-0.8.8/COPYING openarena-0.8.8/CREDITS -d build/openarena
+QUAKE3_PARTS := thirdparty/jpeg-9f thirdparty/zlib-1.3.1 asm sys renderergl1 renderercommon client server botlib qcommon
+vpath %.c $(addprefix $(QUAKE3_CODE)/,$(QUAKE3_PARTS))
+QUAKE3_FLAGS = -O2 -fno-strict-aliasing -DUSE_INTERNAL_SDL_HEADERS -DUSE_INTERNAL_JPEG -DBOTLIB -DNDEBUG -DARCH_STRING='"sloppy"' \
+	$(addprefix -I$(QUAKE3_CODE)/,thirdparty/SDL2-2.32.8/include thirdparty/jpeg-9f thirdparty/zlib-1.3.1)
+QUAKE3_FILES = $(foreach d,thirdparty/jpeg-9f/j renderergl1/ renderercommon/ client/cl_ server/ botlib/ qcommon/,$(wildcard $(QUAKE3_CODE)/$(d)*.c)) \
+	$(addprefix $(QUAKE3_CODE)/,client/libmumblelink.c sys/con_log.c sys/sys_unix.c asm/snapvector.c asm/ftola.c $(patsubst %,thirdparty/zlib-1.3.1/%.c,adler32 crc32 inffast inflate inftrees zutil))
+QUAKE3_NAMES = $(filter-out vm_none sv_rankings tr_subs cl_http_windows,$(basename $(notdir $(QUAKE3_FILES))))
+build/quake3/quake3.a: quake3/host.c quake3/host.h gl/card.c gl/card.h software/sloppy.h | $(QUAKE3_CODE)
+	mkdir -p build/quake3
+	+$(MAKE) quake3-objects
+	$(CC) -O2 -std=gnu99 -Wall -Wextra -c gl/card.c -o build/quake3/gl_card.o
+	$(CC) $(QUAKE3_FLAGS) -Wall -Wextra $(addprefix -isystem $(QUAKE3_CODE)/,client renderergl1 sys) -c quake3/host.c -o build/quake3/host.o
+	rm -f $@ && ar rcs $@ build/quake3/*.o
+.PHONY: quake3-objects
+quake3-objects: $(patsubst %,build/quake3/%.o,$(QUAKE3_NAMES))
+# time is the program's around it, so that every run is the same
+build/quake3/sys_unix.o: QUAKE3_FLAGS += -DSys_Milliseconds=Sys_NotThisOne -DSys_Sleep=Sys_NorThisOne -DSys_RandomBytes=Sys_NorThat -I$(QUAKE3_CODE)/thirdparty/SDL2-2.32.8/include
+build/quake3/%.o: %.c
+	$(CC) $(QUAKE3_FLAGS) -w -c $< -o $@
+QUAKE3_AT := build/quake3$(if $(filter 1,$(RECIPES)),-recipes)
+$(QUAKE3_AT)-bench/bench: $(RTL) $(SYSTEM) sim/quake3.cpp engine/recipe.h build/quake3/quake3.a
+	mkdir -p $(QUAKE3_AT)-circuit $(QUAKE3_AT)-bench
+	$(subst /sim/system.cpp,/sim/quake3.cpp $(CURDIR)/build/quake3/quake3.a -MAKEFLAGS "-W $(CURDIR)/sim/quake3.cpp" $(WITH_RECIPES),$(call BUILD_SYSTEM,1008,672,1,65536,$(REAL_SCREEN),$(QUAKE3_AT)-circuit))
+	cp $(QUAKE3_AT)-circuit/bench $@
+# it needs recipes for smoke, glass and writing
+.PHONY: quake3
+QUAKE3_RUN ?= frames 3 skip 300 every 300
+quake3: $(QUAKE3_AT)-bench/bench | $(QUAKE3_DATA)
+	mkdir -p build/pictures-quake3
+	$< $(QUAKE3_DATA) $(QUAKE3_GAME) build/pictures-quake3 $(QUAKE3_RUN) -- +demo demo088-test1
 # Any GLB file: make view shows it at once, drawn by the answer key; make glb has the circuit draw it.
 #   make view MODEL=thing.glb LOOK=chalk RUN="frames 60 spin 3"
 MODEL ?= build/models/Fox.glb
