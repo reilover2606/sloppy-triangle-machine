@@ -181,6 +181,17 @@ the time instead of half. Pictures are 0.3 to 1% off for it, on average. Some th
 - Doom's sprites: they have few texels and come close, so it would show.
 - What a game repaints every frame, such as Quake's water, sky and status bar. Squeezing takes the processor time, which isn't in these numbers.
 
+**Sloppy triangles** (this branch, `wobbly`). Corners may be off as well: `corner_snap.v` moves each one to the nearest place on a grid, so by up to 1, 2, 4, 8, 16 or 32 pixels each way. Small triangles then have no
+area and are never drawn, and corners that were shared still are. Writing and status bars stay. It hasn't been through Vivado. Frames a second, with sloppy colors, over the same clips:
+
+| Corners up to | 0 px | 1 px | 2 px | 4 px | 8 px | 16 px |
+|---|---|---|---|---|---|---|
+| Doom | 831 | 839 | 848 | 852 | 874 | 896 |
+| Quake | 554 | 569 | 586 | 598 | 618 | 647 |
+| Quake III | 243 | 262 | 281 | 295 | 315 | 340 |
+
+1 is hard to see. From 4 on, people and weapons fall apart. In Doom, where a wall's corner meets the middle of a floor's edge, black cracks open up. Pictures wobble as things move: `chip/benchmark.py film OUT GAME wobbly`.
+
 ### How large
 
 On a Kria's chip, as Yosys counts (`make size`):
