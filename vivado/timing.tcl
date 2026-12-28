@@ -32,6 +32,14 @@ if {$machine >= [dict get $s mhz]} { lappend lines "It reached the goal, so the 
 set f [open [file join $root build vivado timing.txt] w]
 puts $f [join $lines \n]
 puts $f "\n[report_utilization -return_string]"
+# The slowest paths. Many are the same but for one bit, so first a line for each of the 300 slowest, by where they start and end, and then the ten slowest in full
+catch {
+  set seen [dict create]
+  foreach p [get_timing_paths -delay_type max -max_paths 300 -nworst 1] {
+    set name "[regsub -all {[0-9]+} [get_property STARTPOINT_PIN $p] #] -> [regsub -all {[0-9]+} [get_property ENDPOINT_PIN $p] #]"
+    if {![dict exists $seen $name]} { dict set seen $name 1; puts $f [format "%.3f ns left: %s" [get_property SLACK $p] $name] }
+  }
+}
 puts $f [report_timing -delay_type max -max_paths 10 -nworst 1 -unique_pins -return_string]
 close $f
 puts "\n==================================================\n[join $lines \n]"

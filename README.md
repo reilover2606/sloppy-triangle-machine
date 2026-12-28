@@ -174,19 +174,20 @@ be an eighth of the size. The games don't use them yet.
 
 On a Kria's chip, as Yosys counts (`make size`):
 
-| | All of it | Before textures were blended | The chip has |
+| | Vivado | Yosys | The chip has |
 |---|---|---|---|
-| Lookup tables | 76,000 | 70,600 | 117,120 |
-| Registers | 71,100 | 60,500 | 234,240 |
-| Multipliers | 327 | 193 | 1,248 |
-| Memory blocks | 156 | 152 | 144 |
+| Lookup tables | 59,656 (51%) | 76,000 | 117,120 |
+| Registers | 55,969 (24%) | 71,100 | 234,240 |
+| Multipliers | 187 (15%) | 327 | 1,248 |
+| Memory blocks | 101 (70%) | 156 | 144 |
+| Larger memory blocks | 9 (14%) | doesn't count them | 64 |
 
-The first machine with everything, recipes and the way to a screen included, was 96,000 lookup tables. Of the memory blocks, 64 are the larger store of texels, which Vivado is told to put into 8 of the chip's 64 larger
-blocks. Yosys isn't told about those. So it should fit, but only Vivado can say.
+So it fits, with half of the chip's lookup tables left. The first machine with everything, recipes and the way to a screen included, was 96,000 lookup tables by Yosys, and this one was 70,600 before textures were blended.
 
 **Clock speed:** `syn/speed.py` tries parts on a Lattice chip, with free tools. The slowest of those tried is `cell_reader`, with 102 MHz. `square_writer` reached 125, `texture_store` 130, `square_colors` 134, `light_blend` 150, `piece_writer` 153
 and `texel_blend` 167. A whole pixel line with textures in it hasn't finished there. The first machine's slowest parts reached 101 to 105 there, and 173.7 on a Kria by Vivado.
-**Vivado, on a Kria K26: 177.9 MHz,** when aimed at 150 (`vivado -mode batch -source vivado/timing.tcl`). That was before or just after small writing got its own pixels, a tiny change. It's the whole machine by itself, placed and routed, but not on a board.
+**Vivado, on a Kria K26: 177.9 MHz,** when aimed at 150 (`vivado -mode batch -source vivado/timing.tcl`). It's the whole machine by itself, placed and routed, but not on a board. The slowest path was almost all wire: the number of the slot
+that a triangle goes to, sent to 1,392 places. `tri_field.v` keeps copies of it since then, which hasn't been through Vivado yet.
 
 ## What this doesn't say
 
