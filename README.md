@@ -6,13 +6,13 @@ for those that would look wrong.** How wrong they may be is the budget.
 There is a model in whole numbers that draws real games and counts what a circuit would have to do, and [a circuit](#the-circuit) that draws Doom, Quake and Quake III
 completely, in simulation: from triangles in memory to a picture in memory, every pixel checked against the model.
 
-| Frames a second in 1024x768, blended textures | Exact | Sloppy |
+| Frames a second in 1024x768, blended and squeezed textures | Exact | Sloppy |
 |---|---|---|
-| Doom | 237 | 465 |
-| Quake | 162 | 314 |
-| Quake III | 80 | 132 |
+| Doom | 404 | 831 |
+| Quake | 270 | 554 |
+| Quake III | 146 | 243 |
 
-That's simulated, at 150 MHz. Vivado says 256.2 is possible: see [how fast](#how-fast).
+That's simulated, at 256 MHz, which Vivado says is possible on a Kria K26: see [how fast](#how-fast).
 
 The first machine, with its circuit in Verilog, is on the branches `main` and `shaders`. It visits every pixel of every triangle, one at a time, and its sloppiness
 only saves work inside a visit. That made pictures blockier, but Doom hardly faster (4.5 ms a frame, 4.3 with sloppiness), because the visits were what took the time.
@@ -142,20 +142,26 @@ against the model.
 
 | | Textures | A frame, on average | The slowest | Frames a second |
 |---|---|---|---|---|
-| Doom | blended, exact | 4.2 ms | 5.0 ms | 237 |
-| Doom | blended, sloppy | 2.1 ms | 2.8 ms | 465 |
-| Doom | nearest, sloppy | 2.0 ms | 2.5 ms | 508 |
-| Quake | blended, exact | 6.2 ms | 8.3 ms | 162 |
-| Quake | blended, sloppy | 3.2 ms | 4.2 ms | 314 |
-| Quake | nearest, sloppy | 2.9 ms | 3.8 ms | 348 |
-| Quake III | blended, exact | 12.5 ms | 16.3 ms | 80 |
-| Quake III | blended, sloppy | 7.6 ms | 9.5 ms | 132 |
-| Quake III | nearest, sloppy | 7.5 ms | 9.5 ms | 134 |
+| Doom | whole, blended, exact | 2.7 ms | 3.2 ms | 373 |
+| Doom | whole, blended, sloppy | 1.3 ms | 1.7 ms | 745 |
+| Doom | whole, nearest, sloppy | 1.2 ms | 1.6 ms | 819 |
+| Doom | squeezed, blended, exact | 2.5 ms | 2.9 ms | 404 |
+| Doom | squeezed, blended, sloppy | 1.2 ms | 1.5 ms | 831 |
+| Quake | whole, blended, exact | 4.0 ms | 5.4 ms | 250 |
+| Quake | whole, blended, sloppy | 2.0 ms | 2.7 ms | 489 |
+| Quake | whole, nearest, sloppy | 1.8 ms | 2.4 ms | 545 |
+| Quake | squeezed, blended, exact | 3.7 ms | 5.0 ms | 270 |
+| Quake | squeezed, blended, sloppy | 1.8 ms | 2.5 ms | 554 |
+| Quake III | whole, blended, exact | 8.2 ms | 10.5 ms | 122 |
+| Quake III | whole, blended, sloppy | 5.0 ms | 6.2 ms | 200 |
+| Quake III | whole, nearest, sloppy | 5.0 ms | 6.3 ms | 199 |
+| Quake III | squeezed, blended, exact | 6.8 ms | 9.2 ms | 146 |
+| Quake III | squeezed, blended, sloppy | 4.1 ms | 5.1 ms | 243 |
 
-These times were taken at an assumed 150 MHz, before Vivado gave 256.2, and with a simulated memory: 16 bytes a clock, 250 ns until an answer, 50 ns more for another row. The game's own work, on a processor, isn't in it, and neither is
+These times are at 256 MHz, with a simulated memory: 16 bytes a clock, up to 4.1 GB/s, 250 ns until an answer, 50 ns more for another row. The game's own work, on a processor, isn't in it, and neither is
 showing the picture. Sloppy is a budget of 24 of 255.
 
-Before that, both machines drew the same clips in 1008x672, which is 14% fewer pixels, without blended textures and with the same memory. The first machine's sloppiest setting is 4x4 pixels with one color and light. Its times are ten
+Before that, at 150 MHz, both machines drew the same clips in 1008x672, which is 14% fewer pixels, without blended textures and with the same memory. The first machine's sloppiest setting is 4x4 pixels with one color and light. Its times are ten
 other moments, from its own benchmark on the branch `shaders`. Frames a second:
 
 | | First machine, exact | First, sloppy | New machine, exact | New, sloppy |
@@ -167,8 +173,13 @@ other moments, from its own benchmark on the branch `shaders`. Frames a second:
 **A wider way for texels.** A block of 4x4 texels used to take four clocks to get from the larger store to a line's own, and lines spent about half their time waiting. Now it takes one, the store
 answers every clock and is twice as large. With that, frames with light are faster than they were without: Quake III's slowest of three went from 10.6 to 8.2 ms.
 
-**What holds it up now** is mostly memory, in Quake III: texels, triangles and the picture take more than half of all the clocks that memory has. Squeezed textures, which the circuit can read, would
-be an eighth of the size. The games don't use them yet.
+**Squeezed textures.** 4x4 texels are two colors, and 2 bits for each texel that pick one of them or something in between: 8 bytes instead of 64, the format that's called BC1 or DXT1. The games squeeze
+their textures when they load them (`games/squeezed.h`, `chip/squeeze.h`), and that takes 9 to 18% off a frame. In one frame of Quake III, 14,000 blocks of texels were read instead of 122,000, and memory was busy for a third of
+the time instead of half. Pictures are 0.3 to 1% off for it, on average. Some things stay whole:
+
+- Light maps, whose address has no room to say that they're squeezed.
+- Doom's sprites: they have few texels and come close, so it would show.
+- What a game repaints every frame, such as Quake's water, sky and status bar. Squeezing takes the processor time, which isn't in these numbers.
 
 ### How large
 

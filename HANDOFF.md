@@ -50,9 +50,9 @@ Everything goes through in order, also things without a texture, so `square_writ
 
 ## Next
 
-1. **Memory** is what holds Quake III up: more than half of its clocks are taken. Squeezed textures are an eighth of the size, and the circuit reads them already (`engine/squeeze.h` on `shaders` makes them); the games' side would have to
-   write them, and pictures get a little worse. Doom is close to another limit: the picture alone takes 1.1 ms to go out.
-2. **Clock speed,** if more is wanted: Vivado reached its goal of 250, so the limit may be higher still. The list at the top of the paths in `build/vivado/timing.txt` says what's slowest. Commit 6042737 shortened two of them and hasn't been timed. After those come
+1. **What holds it up now** isn't measured since textures are squeezed, which took 18% off Quake III's frames. In one of its frames memory was then busy for a third of the time, and the picture going out is half of that. In Doom the picture
+   alone takes 0.8 ms of 1.2.
+2. **Clock speed.** The owner is done with it for now. If more is wanted: Vivado reached its goal of 250, so the limit may be higher still. The list at the top of the paths in `build/vivado/timing.txt` says what's slowest. Commit 6042737 shortened two of them and hasn't been timed. After those come
    `far_blocks` (`four2`), the way out from the depth memory to `pixel_finish`, and `cell_reader`'s choice of texels.
 3. **Registers and a screen,** once there is a board.
 
@@ -74,6 +74,7 @@ After that, in no fixed order: a steady frame rate, by letting the budget follow
 
 ## What isn't obvious
 
+- **Squeezed is the default** in the games' benches, and `unsqueezed` turns it off. `exact` is then exact for the squeezed textures. What stays whole, and why, is in the README.
 - **Two exact pictures.** `exact` is the first machine's, with the nearest texel. `exact-blend` is the same with blended textures, which the first machine doesn't have, so only the model says what's right there.
 - **Verilator and Yosys let a wire be used before it's declared;** Vivado takes it for a new one of a single bit. `iverilog -g2005 -Wall -s frame_machine -o /dev/null rtl/*.v` warns of that ("implicit definition"). Try it before Vivado.
 - **Don't write `all[which*24 +: 24]`.** Yosys can make a multiplier of it. `one_of` in `square_colors.v` is a plain choice.
