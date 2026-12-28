@@ -1,5 +1,5 @@
 // Unpacks a row of four texels from a squeezed block: 8 bytes for 4x4 texels, instead of 64. Everything else passes
-// through. Answers 6 clocks later. engine/squeeze.h makes these blocks, and so does anything that makes BC1 (DXT1) textures.
+// through. Answers 6 clocks later. chip/squeeze.h makes these blocks, and so does anything that makes BC1 (DXT1) textures.
 //
 //   bytes 0 to 3: two colors, a and b, with 5 bits of red, 6 of green and 5 of blue, red highest
 //   bytes 4 to 7: 2 bits for each texel, row by row

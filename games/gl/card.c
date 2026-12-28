@@ -17,7 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "../../chip/sloppy.h"
+#include "../squeezed.h"
 #include "card.h"
 
 enum { G_ZERO = 0, G_ONE = 1, G_TRIANGLES = 4, G_TRIANGLE_STRIP = 5, G_TRIANGLE_FAN = 6, G_QUADS = 7, G_POLYGON = 9, G_DEPTH_BIT = 0x100,
@@ -37,10 +37,11 @@ int gl_card_veils;
 /* ---------------------------------------------------------------- textures ---- */
 
 /* What the machine needs of one picture depends on how it's drawn. Each of these is made when it's first asked for */
-enum form { PLAIN, HOLES_ZERO, HOLES_BELOW, HOLES_ABOVE, TIMES_ALPHA, ALPHA, BRIGHTNESS, DARKNESS, FORMS };
+enum form { PLAIN, HOLES_ZERO, HOLES_BELOW, HOLES_ABOVE, TIMES_ALPHA, ALPHA, BRIGHTNESS, DARKNESS, LIGHT, FORMS };        /* LIGHT: PLAIN, but never squeezed: light maps can't be */
 typedef struct {
   rgba *pixels;                    /* a square, side texels wide */
   int side, w, h, clamps, clear;   /* clear: some of it isn't opaque */
+  int changes;                     /* parts of it have been replaced since it was loaded */
   uint32_t made[FORMS];            /* what to put in a triangle, or 0 */
   uint8_t old[FORMS];              /* the picture has changed since */
   float average[3]; int averaged;
@@ -67,23 +68,25 @@ static rgba shaped(rgba c, int form) {
 static uint32_t texture_of(picture *p, int form) {
   const int smaller = 10 - log_of(p->side);
   static rgba canvas[1024 * 1024];
+  static uint32_t texels[1024 * 1024];
+  int squeezed;
   uint32_t at;
   int size, level, x, y;
   if (p->made[form] && !p->old[form]) return p->made[form];
+  /* One that changes stays as it is from then on: squeezing it again and again would take the processor too long */
+  if (p->made[form] & 16 && p->changes) p->made[form] = 0;
+  squeezed = p->made[form] ? p->made[form] >> 4 & 1 : form != LIGHT && !p->changes && squeezable((uint32_t)smaller, 1, 0);
   if (!p->made[form]) {
     at = (textures_free + 63) & ~63u;
-    if (at + sloppy_texture_bytes((uint32_t)smaller) > textures_end) { printf("FAILED: the textures don't fit\n"); exit(1); }
-    textures_free = at + sloppy_texture_bytes((uint32_t)smaller);
-    p->made[form] = sloppy_texture(at, (uint32_t)smaller);
-  } else at = (p->made[form] & ~63u) + sloppy_level_start(0, (uint32_t)smaller);
+    if (at + picture_bytes((uint32_t)smaller, squeezed) > textures_end) { printf("FAILED: the textures don't fit\n"); exit(1); }
+    textures_free = at + picture_bytes((uint32_t)smaller, squeezed);
+    p->made[form] = picture_name(at, (uint32_t)smaller, squeezed);
+  } else at = (p->made[form] & ~63u) + sloppy_level_start(0, (uint32_t)smaller) / (squeezed ? 8 : 1);
   p->old[form] = 0;
   for (x = 0; x < p->side * p->side; x++) canvas[x] = shaped(p->pixels[x], form);
   for (size = p->side, level = 0; size >= 4; size /= 2, level++) {
-    for (y = 0; y < size; y++) for (x = 0; x < size; x++) {
-      const rgba c = canvas[y * size + x];
-      const uint32_t texel = (uint32_t)c.r << 16 | (uint32_t)c.g << 8 | c.b | (c.a >= 128 ? 255u << 24 : 0);
-      memcpy(card_memory(at + sloppy_texel((uint32_t)smaller, (uint32_t)level, (uint32_t)x, (uint32_t)y)), &texel, 4);
-    }
+    for (x = 0; x < size * size; x++) { const rgba c = canvas[x]; texels[x] = (uint32_t)c.r << 16 | (uint32_t)c.g << 8 | c.b | (c.a >= 128 ? 255u << 24 : 0); }
+    put_level(card_memory(at), (uint32_t)smaller, (uint32_t)level, size, texels, squeezed, 0);
     for (y = 0; y < size / 2; y++) for (x = 0; x < size / 2; x++) {        /* half the size. Each row is read before it's written */
       const rgba *a = &canvas[2 * y * size + 2 * x], *b = a + size;
       rgba c;
@@ -92,7 +95,7 @@ static uint32_t texture_of(picture *p, int form) {
       canvas[y * (size / 2) + x] = c;
     }
   }
-  card_flush(at, sloppy_texture_bytes((uint32_t)smaller));
+  card_flush(at, picture_bytes((uint32_t)smaller, squeezed));
   return p->made[form];
 }
 /* its color all in all, as part of 1 */
@@ -364,7 +367,7 @@ static void draw_part(const part *t, int step, int steps) {
   d.scale = (lit >= 0 ? 64.25f : 127.5f) * (float)brighter * twice;
   if (!flat() && far_end - near_end > .99f && slab == 0) d.look.how |= SLOPPY_PERSPECTIVE;
   if (flat()) d.look.how |= SLOPPY_FINE | SLOPPY_NO_INK;
-  if (light) { d.lit = 1; d.world = (float)light->side; d.look.light = sloppy_shine((texture_of(light, PLAIN) & ~63u) + sloppy_level_start(0, 10 - (uint32_t)log_of(light->side)), 10 - (uint32_t)log_of(light->side), 1); }
+  if (light) { d.lit = 1; d.world = (float)light->side; d.look.light = sloppy_shine((texture_of(light, LIGHT) & ~63u) + sloppy_level_start(0, 10 - (uint32_t)log_of(light->side)), 10 - (uint32_t)log_of(light->side), 1); }
   if (t->kind != SOLID) { d.cut_picture = d.clamps; d.cut_light = light && light->clamps; }
   if (t->kind == SOLID) {
     int form = PLAIN;
@@ -668,7 +671,7 @@ static void glTexSubImage2D_(unsigned target, int level, int x0, int y0, int w, 
   finish_group();
   up = p->side / p->h; across = p->side / p->w;
   for (y = y0 * up; y < (y0 + h) * up && y < p->side; y++) for (x = x0 * across; x < (x0 + w) * across && x < p->side; x++) p->pixels[y * p->side + x] = in[(y / up - y0) * w + x / across - x0];
-  for (i = 0; i < FORMS; i++) p->old[i] = 1;
+  for (i = 0; i < FORMS; i++) { p->old[i] = 1; p->changes |= p->made[i] != 0; }
   p->averaged = 0;
 }
 static void glTexImage2D_(unsigned target, int level, int inside, int w, int h, int border, unsigned format, unsigned type, const void *pixels) {

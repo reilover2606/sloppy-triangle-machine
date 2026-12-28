@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Doom, Quake and Quake III on the circuit: how long a frame takes, and videos of that.
 
-  chip/benchmark.py time OUT [JOBS [GAME]]    30 moments of each clip on the circuit, every pixel checked
-  chip/benchmark.py film OUT [GAME]           every frame, nearest texels and blended ones side by side, with frames a second as they were at the last of those moments. Needs the times, Pillow and ffmpeg
+  chip/benchmark.py time OUT [JOBS [GAME]]    30 moments of each clip on the circuit, every pixel checked. Skips settings that OUT has already
+  chip/benchmark.py film OUT [GAME]           every frame, whole textures and squeezed ones side by side, with frames a second as they were at the last of those moments. Needs the times, Pillow and ffmpeg
   chip/benchmark.py table OUT                 what came out
 
 Clips are 10 seconds at 30 frames a second, in 1024x768. The benches come from make: see `make benchmark`."""
@@ -14,7 +14,9 @@ GAMES = {  # name, what it needs, first frame, what the game is told
     "quake": ("Quake", ["build/librequake-0.09/lite"], 30, open(HERE + "/chip/quake_walk.txt").read().split()),
     "quake3": ("Quake III", ["build/openarena/openarena-0.8.8", "baseoa"], 200, ["+demo", "demo088-test1"]),
 }
-NEW = {"blended, exact": "exact-blend", "blended, sloppy": "mask-24-chip-blend", "nearest, sloppy": "mask-24-chip"}
+NEW = {  # name: setting, and what else the bench is told
+    "whole, blended, exact": ("exact-blend", "unsqueezed"), "whole, blended, sloppy": ("mask-24-chip-blend", "unsqueezed"), "whole, nearest, sloppy": ("mask-24-chip", "unsqueezed"),
+    "squeezed, blended, exact": ("exact-blend", ""), "squeezed, blended, sloppy": ("mask-24-chip-blend", "")}
 FRAMES, MOMENTS, CHUNK = 300, 30, 5
 EVERY = FRAMES // MOMENTS
 
@@ -32,20 +34,23 @@ def time_all(out, jobs, only):
     file = f"{out}/new.json"
     times = json.load(open(file)) if os.path.exists(file) else {}
 
-    def chunk(game, i):
-        at, text = run(out, f"new-{game}-{i}", f"{HERE}/build/{game}-circuit-bench", game, f"frames {CHUNK} skip {GAMES[game][2] + i * EVERY} every {EVERY} time try {' '.join(NEW.values())}")
-        got = {s: [float(m) for m in re.findall(rf"^time {t} \d+ ([\d.]+) ms", text, re.M)] for s, t in NEW.items()}
+    def chunk(game, i, how):
+        todo = {s: t for s, (t, h) in NEW.items() if h == how and s not in times.get(game, {})}
+        if not todo:
+            return game, i, {}
+        at, text = run(out, f"new-{game}-{i}-{how}", f"{HERE}/build/{game}-circuit-bench", game, f"frames {CHUNK} skip {GAMES[game][2] + i * EVERY} every {EVERY} time {how} try {' '.join(todo.values())}")
+        got = {s: [float(m) for m in re.findall(rf"^time {t} \d+ ([\d.]+) ms", text, re.M)] for s, t in todo.items()}
         shutil.rmtree(at)
         print(game, i, *(f"{s}: {' '.join(map(str, t))}" for s, t in got.items()), flush=True)
         return game, i, got
 
     with concurrent.futures.ThreadPoolExecutor(jobs) as pool:              # the longest first
-        for f in [pool.submit(chunk, g, i) for g in reversed([only] if only else list(GAMES)) for i in range(0, MOMENTS, CHUNK)]:
-            game, i, got = f.result()
-            for s, t in got.items():
-                if len(t) != CHUNK:
-                    sys.exit(f"FAILED: {game} has {len(t)} times, not {CHUNK}")
-                times.setdefault(game, {}).setdefault(s, [0] * MOMENTS)[i:i + CHUNK] = t
+        done = [f.result() for f in [pool.submit(chunk, g, i, h) for g in reversed([only] if only else list(GAMES)) for i in range(0, MOMENTS, CHUNK) for h in ("unsqueezed", "")]]
+    for game, i, got in done:
+        for s, t in got.items():
+            if len(t) != CHUNK:
+                sys.exit(f"FAILED: {game} has {len(t)} times, not {CHUNK}")
+            times.setdefault(game, {}).setdefault(s, [0] * MOMENTS)[i:i + CHUNK] = t
     json.dump(times, open(file, "w"), indent=1)
 
 
@@ -53,14 +58,15 @@ def film(out, only):
     from PIL import Image, ImageDraw, ImageFont
     big, small = ImageFont.load_default(40), ImageFont.load_default(22)
     times = json.load(open(f"{out}/new.json"))
-    sides = [("nearest texels", "sloppy, budget 24. 256 MHz", "nearest, sloppy", (255, 170, 90)), ("blended textures", "sloppy, budget 24. 256 MHz", "blended, sloppy", (120, 230, 140))]
+    sides = [("whole textures", "blended, sloppy, budget 24. 256 MHz", "whole, blended, sloppy", (255, 170, 90)), ("squeezed textures", "blended, sloppy, budget 24. 256 MHz", "squeezed, blended, sloppy", (120, 230, 140))]
     for game in [only] if only else GAMES:
         w, h, top = 1024, 768, 64
         made = subprocess.Popen(["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{2 * w + 8}x{h + top}", "-framerate", "30", "-i", "-", "-c:v", "libx264", "-preset", "medium",
                                  "-crf", "20", "-pix_fmt", "yuv420p", "-movflags", "+faststart", f"{out}/{game}.mp4"], stdin=subprocess.PIPE)
         for part in range(0, FRAMES, 50):                                 # a few at a time: they're large
             def draw(side):
-                return run(out, f"film-{game}-{NEW[side[2]]}", f"{HERE}/build/{game}-bench", game, f"frames 50 skip {GAMES[game][2] + part} every 1 movie try {NEW[side[2]]}")[0]
+                setting, how = NEW[side[2]]
+                return run(out, f"film-{game}-{setting}-{how}", f"{HERE}/build/{game}-bench", game, f"frames 50 skip {GAMES[game][2] + part} every 1 movie {how} try {setting}")[0]
             with concurrent.futures.ThreadPoolExecutor(2) as pool:
                 at = list(pool.map(draw, sides))
             for i in range(50):

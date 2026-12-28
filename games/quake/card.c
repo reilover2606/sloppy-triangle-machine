@@ -21,7 +21,7 @@
 #include "d_local.h"
 #include "quakegeneric.h"
 #include "card.h"
-#include "../../chip/sloppy.h"
+#include "../squeezed.h"
 
 #define PI 3.14159265358979323846
 enum { SEE_THROUGH = 255, FIRST_GLOWING = 224 };         /* places in Quake's palette */
@@ -55,8 +55,9 @@ static uint32_t room_for(uint32_t bytes) {
 }
 
 /* Turns the canvas, size by size texels, into a texture with all its smaller versions.
+ * glows: it will be drawn with SLOPPY_GLOW, which only matters if it's squeezed.
  * The fourth byte is 255, or 254 where it glows, or 0 where there's nothing. */
-static void fill_texture(uint32_t at, int smaller, int see_through) {
+static void fill_texture(uint32_t at, int smaller, int see_through, int squeezed, int glows) {
   int size = 1024 >> smaller, level, x, y, k;
   uint32_t *from = shades, *to;
   byte *memory = card_memory(at);
@@ -66,8 +67,7 @@ static void fill_texture(uint32_t at, int smaller, int see_through) {
                 (uint32_t)host_basepal[3 * c] << 16 | (uint32_t)host_basepal[3 * c + 1] << 8 | host_basepal[3 * c + 2];
   }
   for (level = 0; size >= 4; level++, size /= 2) {
-    for (y = 0; y < size; y++) for (x = 0; x < size; x++)
-      memcpy(memory + sloppy_texel((uint32_t)smaller, (uint32_t)level, (uint32_t)x, (uint32_t)y), &from[y * size + x], 4);
+    put_level(memory, (uint32_t)smaller, (uint32_t)level, size, from, squeezed, glows);
     to = from + size * size;
     for (y = 0; y < size / 2; y++) for (x = 0; x < size / 2; x++) {
       uint32_t sum[3] = {0, 0, 0}, n = 0, glowing = 0, t = 0;
@@ -81,7 +81,7 @@ static void fill_texture(uint32_t at, int smaller, int see_through) {
     }
     from = to;
   }
-  card_flush(at, sloppy_texture_bytes((uint32_t)smaller));
+  card_flush(at, picture_bytes((uint32_t)smaller, squeezed));
 }
 
 static int smaller_for(int size) {
@@ -105,6 +105,13 @@ static made *look_up(const void *what, int part) {
   return 0;
 }
 
+/* Does any of it glow? */
+static int glowing(const byte *pixels, int n, int see_through) {
+  int i;
+  for (i = 0; i < n; i++) if (pixels[i] >= FIRST_GLOWING && !(see_through && pixels[i] == SEE_THROUGH)) return 1;
+  return 0;
+}
+
 /* A picture of w by h, in the corner of a square. repeat: fill the square with it. */
 static uint32_t picture_texture(const void *what, int part, const byte *pixels, int w, int h, int repeat, int see_through) {
   made *m = look_up(what, part);
@@ -112,18 +119,20 @@ static uint32_t picture_texture(const void *what, int part, const byte *pixels, 
     /* a square that isn't a whole number of pictures wide needs room for the longest surface */
     const int whole = !(w & (w - 1)) && !(h & (h - 1)), large = w > h ? w : h;
     const int smaller = smaller_for(repeat && !whole ? large + 272 : large), size = 1024 >> smaller;
-    const uint32_t at = room_for(sloppy_texture_bytes((uint32_t)smaller));
+    const int glows = glowing(pixels, w * h, see_through), squeezed = squeezable((uint32_t)smaller, see_through, glows);
+    const uint32_t at = room_for(picture_bytes((uint32_t)smaller, squeezed));
     int x, y;
     for (y = 0; y < size; y++) for (x = 0; x < size; x++)
       canvas[y * size + x] = repeat || (x < w && y < h) ? pixels[y % h * w + x % w] : see_through ? SEE_THROUGH : pixels[(y < h ? y : h - 1) * w + (x < w ? x : w - 1)];
-    fill_texture(at, smaller, see_through);
-    m->texture = sloppy_texture(at, (uint32_t)smaller);
+    fill_texture(at, smaller, see_through, squeezed, glows);
+    m->texture = picture_name(at, (uint32_t)smaller, squeezed);
   }
   return m->texture;
 }
 
 /* Water, slime, lava and gates: Quake bends them as it draws. 128 texels are a whole wave
- * both ways, so a texture of that size, made again every frame, can hold the result. */
+ * both ways, so a texture of that size, made again every frame, can hold the result.
+ * It's never squeezed, and neither is the sky: that would take the processor too long. */
 static uint32_t water_texture(texture_t *t) {
   made *m = look_up(t, 0);
   if (!m->texture) m->texture = sloppy_texture(room_for(sloppy_texture_bytes(3)), 3);
@@ -133,7 +142,7 @@ static uint32_t water_texture(texture_t *t) {
     int x, y;
     for (y = 0; y < 128; y++) for (x = 0; x < 128; x++)
       canvas[y * 128 + x] = pixels[(((y << 16) + wave[x]) >> 16 & 63) * 64 + (((x << 16) + wave[y]) >> 16 & 63)];
-    fill_texture((m->texture & ~63u) + sloppy_level_start(0, 3), 3, 0);
+    fill_texture((m->texture & ~63u) + sloppy_level_start(0, 3), 3, 0, 0, 0);
     m->time = cl.time;
   }
   return m->texture;
@@ -151,7 +160,7 @@ static uint32_t sky_texture(texture_t *t) {
       const byte front = pixels[((y + shift) & 127) * 256 + ((x + shift) & 127)];
       canvas[y * 128 + x] = front ? front : pixels[y * 256 + 128 + x];
     }
-    fill_texture((m->texture & ~63u) + sloppy_level_start(0, 3), 3, 0);
+    fill_texture((m->texture & ~63u) + sloppy_level_start(0, 3), 3, 0, 0, 0);
     m->time = cl.time;
   }
   return m->texture;

@@ -5,6 +5,7 @@
 //   save             saves each frame's triangles and textures too, for sim/circuit.cpp
 //   time             the circuit draws it too, at every setting it has (exact, and mask-C-chip), and says how long that took. Every pixel has to be like the model's. Only in the
 //                    benches with -circuit of their name
+//   unsqueezed       textures stay as they are, instead of an eighth of the size. squeezed N: only those at least N texels wide are squeezed
 //   try NAME ...     settings to draw it with: exact, or guess or mask with numbers, see dial() below. One picture and one line for each
 #pragma once
 #include <unistd.h>
@@ -12,11 +13,13 @@
 #include <fstream>
 #include <string>
 #include "model.h"
+#include "squeeze.h"
 #ifdef CIRCUIT
 #include "../sim/whole.h"
 #endif
 
 enum { WIDTH = 1024, HEIGHT = 768 };
+extern "C" { int card_squeezed = 8; uint64_t card_squeeze(const uint32_t* texels, int glows) { return sloppy::Squeezer::block(texels, glows); } }     // see games/squeezed.h
 [[noreturn]] inline void die(const std::string& why) { printf("FAILED: %s\n", why.c_str()); fflush(stdout); _exit(1); }
 
 struct Game {
@@ -66,7 +69,7 @@ struct Game {
       const std::string a = argv[i];
       auto number = [&] { return i + 1 < argc ? std::max(0, atoi(argv[++i])) : 0; };
       if (a == "frames") want = std::max(1, number()); else if (a == "skip") skip = number(); else if (a == "every") every = std::max(1, number());
-      else if (a == "movie") movie = true; else if (a == "save") save = true; else if (a == "check") check = true; else if (a == "time") timed = true; else if (a == "sharp") sharp = true;
+      else if (a == "movie") movie = true; else if (a == "save") save = true; else if (a == "check") check = true; else if (a == "time") timed = true; else if (a == "sharp") sharp = true; else if (a == "unsqueezed") card_squeezed = 0; else if (a == "squeezed") card_squeezed = number();
       else if (a == "try") { while (i + 1 < argc && std::string(argv[i + 1]) != "--") { tries.push_back(argv[++i]); dial(tries.back()); } }
       else die("don't know what " + a + " means");
     }

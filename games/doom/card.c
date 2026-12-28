@@ -27,7 +27,7 @@
 #include "w_wad.h"
 #include "z_zone.h"
 #include "card.h"
-#include "../../chip/sloppy.h"
+#include "../squeezed.h"
 
 #define PI 3.14159265358979323846
 enum { SEE_THROUGH = 247 };        /* a palette entry that no status bar, menu or letter uses */
@@ -54,26 +54,27 @@ static uint32_t rgb_of(const byte *palette, int i) {
   return 0xff000000u | (uint32_t)palette[3 * i] << 16 | (uint32_t)palette[3 * i + 1] << 8 | palette[3 * i + 2];
 }
 
-static uint32_t texture_room(int smaller) {
+static uint32_t texture_room(int smaller, int squeezed) {
   const uint32_t at = textures_free;
-  textures_free += (sloppy_texture_bytes((uint32_t)smaller) + 4095) & ~4095u;
+  textures_free += (picture_bytes((uint32_t)smaller, squeezed) + 4095) & ~4095u;
   if (textures_free > textures_end) I_Error("card: out of memory for textures");
   return at;
 }
 
-/* Turns the canvas, size by size texels, into a texture with all its smaller versions. */
-static uint32_t make_texture(int size) {
+/* Turns the canvas, size by size texels, into a texture with all its smaller versions. squeeze: it may be squeezed. Sprites aren't: they
+ * have few texels and come close, so that would show, and leaving them whole costs little */
+static uint32_t make_texture(int size, int squeeze) {
   const byte *palette = W_CacheLumpName("PLAYPAL", PU_CACHE);
-  int smaller = 0, level, x, y, k;
+  int smaller = 0, squeezed, level, x, y, k;
   uint32_t at, *from = shades, *to;
   byte *memory;
   while (1024 >> smaller > size) smaller++;
-  at = texture_room(smaller);
+  squeezed = squeeze && squeezable((uint32_t)smaller, 1, 0);
+  at = texture_room(smaller, squeezed);
   memory = card_memory(at);
   for (x = 0; x < size * size; x++) shades[x] = solid[x] ? rgb_of(palette, canvas[x]) : 0;
   for (level = 0; size >= 4; level++, size /= 2) {
-    for (y = 0; y < size; y++) for (x = 0; x < size; x++)
-      memcpy(memory + sloppy_texel((uint32_t)smaller, (uint32_t)level, (uint32_t)x, (uint32_t)y), &from[y * size + x], 4);
+    put_level(memory, (uint32_t)smaller, (uint32_t)level, size, from, squeezed, 0);
     to = from + size * size;
     for (y = 0; y < size / 2; y++) for (x = 0; x < size / 2; x++) {
       uint32_t sum[3] = {0, 0, 0}, n = 0, t = 0;
@@ -87,8 +88,8 @@ static uint32_t make_texture(int size) {
     }
     from = to;
   }
-  card_flush(at, sloppy_texture_bytes((uint32_t)smaller));
-  return sloppy_texture(at, (uint32_t)smaller);
+  card_flush(at, picture_bytes((uint32_t)smaller, squeezed));
+  return picture_name(at, (uint32_t)smaller, squeezed);
 }
 
 static int texture_size(int w, int h) {
@@ -133,7 +134,7 @@ static uint32_t wall_texture(int number) {
     for (y = 0; y < size; y++) for (x = 0; x < size; x++) if (x >= w || y >= h) {
       canvas[y * size + x] = canvas[y % h * size + x % w]; solid[y * size + x] = solid[y % h * size + x % w];
     }
-    walls[number] = make_texture(size);
+    walls[number] = make_texture(size, 1);
   }
   return walls[number];
 }
@@ -141,7 +142,7 @@ static uint32_t wall_texture(int number) {
 static uint32_t flat_texture(int number) {
   if (!flats[number]) {
     memcpy(canvas, W_CacheLumpNum(firstflat + number, PU_CACHE), 64 * 64); memset(solid, 1, 64 * 64);
-    flats[number] = make_texture(64);
+    flats[number] = make_texture(64, 1);
   }
   return flats[number];
 }
@@ -155,7 +156,7 @@ static uint32_t sprite_texture(int lump, const patch_t *patch, int player) {
     memset(solid, 0, (size_t)size * size); memset(canvas, 0, (size_t)size * size);
     paint_patch(patch, 0, 0, w, h, size);
     if (player) for (i = 0; i < size * size; i++) canvas[i] = translationtables[(player - 1) * 256 + canvas[i]];
-    patches[number] = make_texture(size);
+    patches[number] = make_texture(size, 0);
   }
   return patches[number];
 }
@@ -688,7 +689,7 @@ static void put_overlay(void) {
   static const double plain[3] = {1, 1, 1};
   int first = 0, last = SCREENHEIGHT, x, y, k, part;
   byte *memory;
-  if (!overlay) overlay = sloppy_texture(texture_room(1), 1);
+  if (!overlay) overlay = sloppy_texture(texture_room(1, 0), 1);
   memory = card_memory((overlay & ~63u) + sloppy_level_start(0, 1));
   for (y = 0; y < SCREENHEIGHT; y++) for (x = 0; x < SCREENWIDTH; x++) {
     const int c = I_VideoBuffer[y * SCREENWIDTH + x];

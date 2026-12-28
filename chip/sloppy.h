@@ -153,7 +153,7 @@ static inline uint32_t sloppy_texture(uint32_t address, uint32_t smaller) {
 
 /* A squeezed texture takes an eighth of that, and is read that much faster. Each 4x4 texels are one block of 8 bytes, in the
  * format called BC1 or DXT1: two colors with 5, 6 and 5 bits, and 2 bits for each texel. With SLOPPY_SEE_THROUGH its holes are
- * holes. With SLOPPY_GLOW, see engine/squeeze.h. The size can be 1024 to 8 texels
+ * holes. With SLOPPY_GLOW, see chip/squeeze.h. The size can be 1024 to 8 texels
  * wide. The block with the texel at x, y is sloppy_squeezed_block bytes from the start. Bumps can be squeezed too. */
 static inline uint32_t sloppy_squeezed_bytes(uint32_t smaller) { return (sloppy_texture_bytes(smaller) / 8 + 63) & ~63u; }
 static inline uint32_t sloppy_squeezed_block(uint32_t smaller, uint32_t level, uint32_t x, uint32_t y) { return sloppy_texel(smaller, level, x & ~3u, y & ~3u) / 8; }

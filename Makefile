@@ -1,6 +1,6 @@
 # The new machine: a model in software, and the first part of its circuit. See README.md
 CXXFLAGS := -std=c++17 -O2 -Wall -Wextra
-MODEL := chip/model.h chip/game.h chip/sloppy.h $(wildcard old/*.h)
+MODEL := chip/model.h chip/game.h chip/squeeze.h chip/sloppy.h $(wildcard old/*.h)
 .PHONY: all
 all: random doom quake quake3
 
@@ -29,7 +29,7 @@ build/freedoom-0.13.0/freedoom1.wad:
 # Doom without its ways to reach a screen or speaker, and with its own view renamed
 DOOM_FILES = $(filter-out %/i_sdlsound.c %/i_sdlmusic.c %/i_allegrosound.c %/i_allegromusic.c,$(filter-out $(DOOM_CODE)/doomgeneric_%,$(wildcard $(DOOM_CODE)/*.c)))
 DOOM_FLAGS := -O2 -DCMAP256 -DDOOMGENERIC_RESX=320 -DDOOMGENERIC_RESY=200 -DNORMALUNIX -DLINUX -D_DEFAULT_SOURCE
-build/doom/doom.a: games/doom/card.c games/doom/card.h chip/sloppy.h | $(DOOM_CODE)
+build/doom/doom.a: games/doom/card.c games/doom/card.h games/squeezed.h chip/sloppy.h | $(DOOM_CODE)
 	mkdir -p build/doom
 	+$(MAKE) doom-objects
 	$(CC) $(DOOM_FLAGS) -Wall -Wextra -isystem $(DOOM_CODE) -c games/doom/card.c -o build/doom/card.o
@@ -63,7 +63,7 @@ build/librequake-0.09/lite:
 	unzip -qo build/librequake.zip -d build/librequake-0.09
 QUAKE_FILES = $(filter-out $(QUAKE_CODE)/quakegeneric%,$(wildcard $(QUAKE_CODE)/*.c))
 QUAKE_FLAGS := -O2 -std=gnu99
-build/quake/quake.a: games/quake/card.c games/quake/host.c games/quake/card.h chip/sloppy.h | $(QUAKE_CODE)
+build/quake/quake.a: games/quake/card.c games/quake/host.c games/quake/card.h games/squeezed.h chip/sloppy.h | $(QUAKE_CODE)
 	mkdir -p build/quake
 	+$(MAKE) quake-objects
 	$(CC) $(QUAKE_FLAGS) -Wall -Wextra -isystem $(QUAKE_CODE) -c games/quake/card.c -o build/quake/card.o
@@ -103,7 +103,7 @@ QUAKE3_FLAGS = -O2 -fno-strict-aliasing -DUSE_INTERNAL_SDL_HEADERS -DUSE_INTERNA
 QUAKE3_FILES = $(foreach d,thirdparty/jpeg-9f/j renderergl1/ renderercommon/ client/cl_ server/ botlib/ qcommon/,$(wildcard $(QUAKE3_CODE)/$(d)*.c)) \
 	$(addprefix $(QUAKE3_CODE)/,client/libmumblelink.c sys/con_log.c sys/sys_unix.c asm/snapvector.c asm/ftola.c $(patsubst %,thirdparty/zlib-1.3.1/%.c,adler32 crc32 inffast inflate inftrees zutil))
 QUAKE3_NAMES = $(filter-out vm_none sv_rankings tr_subs cl_http_windows,$(basename $(notdir $(QUAKE3_FILES))))
-build/quake3/quake3.a: games/quake3/host.c games/quake3/host.h games/gl/card.c games/gl/card.h chip/sloppy.h | $(QUAKE3_CODE)
+build/quake3/quake3.a: games/quake3/host.c games/quake3/host.h games/gl/card.c games/gl/card.h games/squeezed.h chip/sloppy.h | $(QUAKE3_CODE)
 	mkdir -p build/quake3
 	+$(MAKE) quake3-objects
 	$(CC) -O2 -std=gnu99 -Wall -Wextra -c games/gl/card.c -o build/quake3/gl_card.o
