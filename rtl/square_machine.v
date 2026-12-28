@@ -1,4 +1,4 @@
-// The machine, for a piece of 64x64 pixels of the picture. First part: shapes, depth, see-through layers and memory. Colors are the corners', blended.
+// The machine, for a piece of 64x64 pixels of the picture: shapes, depth, see-through layers, textures and the corrector. Light maps and recipes aren't in it yet.
 //
 //   corners -> triangle_setup -> tile_walker (tests 8x8 pixels a clock) -> two pixel_lines, each with every second block -> memory -> pixel_finish
 //
@@ -7,6 +7,7 @@
 module square_machine #(parameter LW = 10) (
   input              clk, reset,
   input              single,          // no budget: every pixel gets a color of its own
+  input      [7:0]   colors,          // the budget: how far off a color may be, of 255, before the corrector goes there. From 1
   input      [9:0]   x_first, y_first,    // multiples of 64
   input      [9:0]   x_last, y_last,      // up to 63 more
   input              tri_valid,
@@ -14,6 +15,8 @@ module square_machine #(parameter LW = 10) (
   input      [47:0]  tri_x, tri_y, tri_z, // {c, b, a}
   input      [71:0]  tri_rgb,
   input      [LW-1:0] tri_look,           // {it only adds light, it's a shadow, how much it hides, or 0 for solid}
+  input      [47:0]  tri_u, tri_v,    // texels, 4 fraction bits
+  input      [35:0]  tri_tex,         // {glows, fine, has holes, correct for distance, which texture: see chip/sloppy.h, or 0}
   input              end_frame,
   output             ready_for_frame,
   output             frame_taken,
@@ -23,13 +26,20 @@ module square_machine #(parameter LW = 10) (
   output     [95:0]  pix_rgb,
   output     [35:0]  pix_back,        // see pixel_finish
   output             frame_done,
+  // textures: memory, 64 bytes at a time in 4 beats. Answers in order, and never refused. A reset forgets what was read
+  output             ask_valid,
+  input              ask_ready,
+  output     [31:0]  ask_addr,
+  input              rvalid,
+  input      [127:0] rdata,
   // what happened, for counting
   output             ev_tile,
-  output     [1:0]   ev_visit, ev_skip, ev_merge, ev_wait,
+  output     [1:0]   ev_visit, ev_skip, ev_merge, ev_wait, ev_back, ev_clash, ev_miss,
+  output             ev_read,
   output             drawing
 );
   localparam EW = 36, DW = 21, SL = 5, L = 49, BITS = 12;
-  localparam BW = 40 + 6*EW + 6*DW + EW + 83 + 32 + LW + 120;
+  localparam BW = 40 + 6*EW + 6*DW + EW + 61 + 84 + 100 + 192 + 32 + 36 + LW + 120;
   localparam S_DRAW = 2'd0, S_FLUSH = 2'd1, S_WIPE = 2'd2;
   reg  [1:0] state;
   reg        front;
@@ -41,19 +51,23 @@ module square_machine #(parameter LW = 10) (
   assign tri_ready = setup_ready && state == S_DRAW;
   triangle_setup #(.EW(EW), .DW(DW), .LW(LW), .BW(BW)) setup (
     .clk(clk), .reset(reset), .x_first(x_first), .x_last(x_last), .y_first(y_first), .y_last(y_last),
-    .in_valid(tri_valid && state == S_DRAW), .in_ready(setup_ready), .in_x(tri_x), .in_y(tri_y), .in_z(tri_z), .in_rgb(tri_rgb), .in_look(tri_look),
+    .in_valid(tri_valid && state == S_DRAW), .in_ready(setup_ready), .in_x(tri_x), .in_y(tri_y), .in_z(tri_z), .in_rgb(tri_rgb), .in_look(tri_look), .in_u(tri_u), .in_v(tri_v), .in_tex(tri_tex),
     .out_empty(q_empty), .out_pop(q_pop), .out_data(t), .idle(setup_idle));
   wire [9:0]      x0, x1, y0, y1;
   wire [3*EW-1:0] e_first, bias;
   wire [3*DW-1:0] dex, dey;
   wire [EW-1:0]   area;
   wire [40:0]     recip;
-  wire [41:0]     slopes;
+  wire [41:0]     slopes, uvz_slopes;
+  wire [19:0]     size;
+  wire [99:0]     uv_slopes;
+  wire [191:0]    uv;
+  wire [35:0]     tex;
   wire [31:0]     ends;
   wire [LW-1:0]   look;
   wire [47:0]     z;
   wire [71:0]     rgb;
-  assign {x0, x1, y0, y1, e_first, bias, dex, dey, area, recip, slopes, ends, look, z, rgb} = t;
+  assign {x0, x1, y0, y1, e_first, bias, dex, dey, area, size, recip, uvz_slopes, slopes, uv_slopes, uv, ends, tex, look, z, rgb} = t;
 
   wire            tile_valid, tile_ready, walker_idle, slot_we, tile_added;
   wire [SL-1:0]   slot, slot_filled, slot_added, tile_slot;
@@ -92,6 +106,18 @@ module square_machine #(parameter LW = 10) (
   wire [9:0]      out_end;                  // and when they're finished
   delay #(.DW(10), .N(2)) out_1 (.clk(clk), .d(out_count), .q(out_late));
   delay #(.DW(10), .N(6)) out_2 (.clk(clk), .d(out_late), .q(out_end));
+  // the lines' own small stores ask a larger one, and that asks memory
+  wire [1:0]      l_ask, l_ask_ready, l_rvalid;
+  wire [63:0]     l_addr;
+  wire            s_ask, s_ready, s_valid;
+  wire [31:0]     s_addr;
+  wire [127:0]    s_data;
+  ask_share share (
+    .clk(clk), .reset(reset), .a_ask(l_ask[0]), .b_ask(l_ask[1]), .a_ready(l_ask_ready[0]), .b_ready(l_ask_ready[1]), .a_addr(l_addr[31:0]), .b_addr(l_addr[63:32]),
+    .a_rvalid(l_rvalid[0]), .b_rvalid(l_rvalid[1]), .ask(s_ask), .ask_ready(s_ready), .addr(s_addr), .rvalid(s_valid));
+  texture_store store (
+    .clk(clk), .reset(reset), .ask(s_ask), .ask_ready(s_ready), .addr(s_addr), .out_valid(s_valid), .out_data(s_data), .ev_miss(ev_read),
+    .m_ask(ask_valid), .m_ask_ready(ask_ready), .m_addr(ask_addr), .m_rvalid(rvalid), .m_rdata(rdata));
   genvar g, h;
   generate
     for (g = 0; g < 2; g = g + 1) begin : g_line
@@ -99,12 +125,14 @@ module square_machine #(parameter LW = 10) (
       wire [95:0]    out_rgb;
       wire [8*L-1:0] out_layers;
       pixel_line #(.EW(EW), .DW(DW), .SL(SL), .LW(LW), .L(L), .BITS(BITS)) line (
-        .clk(clk), .reset(reset), .single(single), .tile_valid(tile_valid && owner == g[0]), .tile_ready(l_ready[g]), .tile_mask(tile_mask),
+        .clk(clk), .reset(reset), .single(single), .colors(colors), .tile_valid(tile_valid && owner == g[0]), .tile_ready(l_ready[g]), .tile_mask(tile_mask),
         .tile_x(tile_x[2:0]), .tile_y(tile_y[2:0]), .tile_e(tile_e), .tile_slot(tile_slot), .gone(gone[2*g +: 2]), .gone_slot(gone_slot[2*SL*g +: 2*SL]),
         .tri_we(slot_we), .tri_slot(slot_filled), .dex(dex), .dey(dey), .area(area), .recip(recip), .slopes(slopes), .ends(ends), .z(z), .rgb(rgb), .look(look),
+        .tex(tex), .uv(uv), .uv_slopes(uv_slopes), .uvz_slopes(uvz_slopes), .size(size),
+        .ask_valid(l_ask[g]), .ask_ready(l_ask_ready[g]), .ask_addr(l_addr[g*32 +: 32]), .rvalid(l_rvalid[g]), .rdata(s_data),
         .fresh(turn), .front(front), .out_wipe(v_out[1] && out_late[0]), .out_waddr(out_late[9:1]), .out_raddr(out_count[9:1]),
         .out_depths(out_depths), .out_rgb(out_rgb), .out_layers(out_layers), .idle(l_idle[g]),
-        .ev_visit(ev_visit[g]), .ev_merge(ev_merge[g]), .ev_wait(ev_wait[g]), .ev_skip(ev_skip[g]));
+        .ev_visit(ev_visit[g]), .ev_merge(ev_merge[g]), .ev_wait(ev_wait[g]), .ev_skip(ev_skip[g]), .ev_back(ev_back[g]), .ev_clash(ev_clash[g]), .ev_miss(ev_miss[g]));
       for (h = 0; h < 2; h = h + 1) begin : g_finish
         localparam UP = 32 + 16*h, UC = 48 + 24*h, UL = 4*L + 2*L*h;
         pixel_finish #(.L(L)) finish (.clk(clk), .z(out_late[0] ? out_depths[UP +: 16] : out_depths[16*h +: 16]), .rgb(out_late[0] ? out_rgb[UC +: 24] : out_rgb[24*h +: 24]),

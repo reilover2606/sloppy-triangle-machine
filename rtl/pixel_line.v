@@ -1,12 +1,17 @@
 // One of two pixel lines. Blocks of 8x8 pixels come in, and it does a square of 2x2 pixels every clock:
 //
-//   hidden altogether? -> squares -> where is its first pixel in the triangle -> depth, color -> the others' depths -> a queue -> square_writer
+//   hidden altogether? -> block_book -> squares -> where is its first pixel in the triangle -> depth, light -> the others' depths  --.
+//                                          ^                                                                                         |
+//                                          |                `-> place on the texture -> the others' -> cell_reader -> square_colors -> a queue -> square_writer
+//                                          `------------------------ pixels that need a color of their own <----------------'
 //
 // The first pixel speaks for the square: it's the only one that needs to know exactly where it is in the triangle, and so the only one that takes
-// multipliers. The others take its color, and their depths are a step to the side or down from its own.
-module pixel_line #(parameter EW = 36, parameter DW = 21, parameter SL = 5, parameter LW = 10, parameter L = 49, parameter BITS = 12) (
+// a division. The others' depths and places on the texture are a step to the side or down from its own. They take its color, unless their texel is too
+// different. Then the corrector sends them back to the start, where each is a square with only one pixel.
+module pixel_line #(parameter EW = 36, parameter DW = 21, parameter SL = 5, parameter LW = 10, parameter L = 49, parameter BITS = 12, parameter TL = 4) (
   input               clk, reset,
   input               single,          // each pixel by itself
+  input      [7:0]    colors,          // the corrector's budget, see square_colors
   // blocks. Of the ones in a row, and in a column, this line has every second one
   input               tile_valid,
   output              tile_ready,
@@ -14,7 +19,7 @@ module pixel_line #(parameter EW = 36, parameter DW = 21, parameter SL = 5, para
   input      [2:0]    tile_x, tile_y,
   input      [3*EW-1:0] tile_e,        // of the first pixel
   input      [SL-1:0] tile_slot,
-  output reg [1:0]    gone,            // done with a block: hidden, or all its squares are on their way
+  output reg [1:0]    gone,            // done with a block: hidden, or all its pixels have their colors
   output reg [2*SL-1:0] gone_slot,
   // the numbers of the triangle in each slot
   input               tri_we,
@@ -27,6 +32,11 @@ module pixel_line #(parameter EW = 36, parameter DW = 21, parameter SL = 5, para
   input      [47:0]   z,
   input      [71:0]   rgb,
   input      [LW-1:0] look,            // {it only adds light, it's a shadow, how much it hides, or 0 for solid}
+  input      [35:0]   tex,             // {glows, fine, has holes, correct for distance, which texture}
+  input      [191:0]  uv,              // {v, u} of {c, b, a}, times depth if it's correct for distance
+  input      [99:0]   uv_slopes,       // see texel_steps
+  input      [41:0]   uvz_slopes,
+  input      [19:0]   size,            // which version of the texture: {up, the same everywhere, or what goes on top of depth's part}. See triangle_setup
   // the pictures
   input               fresh,           // the next one starts
   input               front,
@@ -36,13 +46,19 @@ module pixel_line #(parameter EW = 36, parameter DW = 21, parameter SL = 5, para
   output     [95:0]   out_rgb,
   output     [8*L-1:0] out_layers,
   output              idle,
-  output              ev_visit, ev_merge, ev_wait,
+  // textures: 64 bytes at a time, see cell_reader
+  output              ask_valid,
+  input               ask_ready,
+  output     [31:0]   ask_addr,
+  input               rvalid,
+  input      [127:0]  rdata,
+  output              ev_visit, ev_merge, ev_wait, ev_back, ev_clash, ev_miss,
   output reg          ev_skip
 );
   integer i;
   genvar  k;
   // ------------------------------------------------ is all of the block hidden?
-  wire            b_empty, b_full, b_quiet, p_ready;
+  wire            b_empty, b_full, b_quiet, g_ready;
   wire [63:0]     b_mask;
   wire [2:0]      b_x, b_y;
   wire [3*EW-1:0] b_e;
@@ -56,7 +72,7 @@ module pixel_line #(parameter EW = 36, parameter DW = 21, parameter SL = 5, para
   reg  [15:0]     g_high;
   wire [BITS-1:0] far;
   wire            g_hidden = g_high <= {g_far, {(16-BITS){1'b0}}};
-  wire            g_next = !g_valid || g_hidden || p_ready;
+  wire            g_next = !g_valid || g_hidden || g_ready;
   assign          tile_ready = !b_full;
   sync_fifo #(.DW(SL+64+6+3*EW), .LOG(3), .ROOM(1)) blocks (
     .clk(clk), .reset(reset), .push(tile_valid && tile_ready), .pop(!b_empty && g_next), .din({tile_slot, tile_mask, tile_x, tile_y, tile_e}),
@@ -76,19 +92,68 @@ module pixel_line #(parameter EW = 36, parameter DW = 21, parameter SL = 5, para
     ev_skip <= g_valid && g_hidden;
   end
 
-  // ------------------------------------------------ 0: a square
-  localparam LAST = 19;
+  // ------------------------------------------------ does it have to wait for one before it?
+  localparam W = SL + 6 + 3*EW;
+  reg  [(1<<SL)-1:0] has_texture;
+  always @(posedge clk) if (tri_we) has_texture[tri_slot] <= tex[31:0] != 32'd0;
+  wire            k_valid, k_ready, k_gone, k_idle;
+  wire [63:0]     k_mask;
+  wire [W-1:0]    k_with, again_with;
+  wire [TL-1:0]   k_ticket, again;
+  wire [SL-1:0]   k_slot;
+  wire            f_valid, f_last, done;
+  wire [1:0]      done_back;
+  wire [TL-1:0]   f_ticket, done_ticket;
+  block_book #(.SL(SL), .EW(EW), .TL(TL)) book (
+    .clk(clk), .reset(reset), .in_valid(g_valid && !g_hidden), .in_ready(g_ready), .in_mask(g_mask), .in_slot(g_slot), .in_x(g_x), .in_y(g_y), .in_e(g_e),
+    .in_may(has_texture[g_slot] && !single), .out_valid(k_valid), .out_ready(k_ready), .out_mask(k_mask), .out_with(k_with), .out_ticket(k_ticket),
+    .sent(f_valid), .sent_last(f_last), .sent_ticket(f_ticket), .done(done), .done_back(done_back), .done_ticket(done_ticket),
+    .again(again), .again_with(again_with), .gone(k_gone), .gone_slot(k_slot), .idle(k_idle), .ev_wait(ev_clash));
+
+  // ------------------------------------------------ 0: a square, or a pixel that was sent back. Those go first
+  localparam LAST = 46;
   reg  [LAST:1]   v;
-  wire            hold, p_valid, p_last, p_idle;
-  wire [3:0]      p_square, p_mask;
-  wire [1:0]      p_first;
+  wire            hold, f_idle;
+  wire [3:0]      f_square, f_mask;
+  wire [1:0]      f_first;
+  wire [W-1:0]    f_with;
+  reg             r_valid;                  // a square with pixels to visit again
+  square_picker #(.W(TL+W)) picker (
+    .clk(clk), .reset(reset), .single(single), .in_valid(k_valid), .in_ready(k_ready), .in_mask(k_mask), .in_with({k_ticket, k_with}), .hold(hold || r_valid),
+    .out_valid(f_valid), .out_square(f_square), .out_mask(f_mask), .out_first(f_first), .out_last(f_last), .out_with({f_ticket, f_with}), .idle(f_idle));
+  wire            back_valid, r_empty;
+  wire [TL+7:0]   back_what;                // {ticket, square, pixels}
+  wire [3:0]      r_square_in, r_mask_in;
+  reg  [3:0]      r_square, r_mask;
+  reg  [W-1:0]    r_with;
+  reg  [TL-1:0]   r_ticket;
+  wire [3:0]      r_more = r_mask & (r_mask - 4'd1);
+  wire            r_free = !r_valid || (!hold && r_more == 4'd0);
+  // there is room for every square that can be on its way
+  sync_fifo #(.DW(TL+8), .LOG(8)) backs (
+    .clk(clk), .reset(reset), .push(back_valid), .pop(!r_empty && r_free), .din(back_what), .head({again, r_square_in, r_mask_in}), .empty(r_empty), .quiet(), .nearly_full());
+  reg             q_valid;
+  reg  [3:0]      q_square, q_mask;
+  reg  [1:0]      q_first;
+  reg  [W-1:0]    q_with;
+  reg  [TL-1:0]   q_ticket;
+  always @(posedge clk) begin
+    if (r_free) begin r_square <= r_square_in; r_mask <= r_mask_in; r_with <= again_with; r_ticket <= again; end
+    else if (!hold) r_mask <= r_more;
+    r_valid <= !reset && (r_free ? !r_empty : 1'b1);
+    q_valid <= !reset && r_valid && !hold; q_square <= r_square; q_mask <= r_mask & ~r_more; q_with <= r_with; q_ticket <= r_ticket;
+    q_first <= r_mask[0] ? 2'd0 : r_mask[1] ? 2'd1 : r_mask[2] ? 2'd2 : 2'd3;
+  end
+  wire            p_valid = f_valid || q_valid;
+  wire [3:0]      p_square = q_valid ? q_square : f_square, p_mask = q_valid ? q_mask : f_mask;
+  wire [1:0]      p_first = q_valid ? q_first : f_first;
+  wire [TL-1:0]   p_ticket = q_valid ? q_ticket : f_ticket;
   wire [2:0]      p_x, p_y;
   wire [3*EW-1:0] p_e;
   wire [SL-1:0]   p_slot;
-  square_picker #(.W(SL+6+3*EW)) picker (
-    .clk(clk), .reset(reset), .single(single), .in_valid(g_valid && !g_hidden), .in_ready(p_ready), .in_mask(g_mask), .in_with({g_slot, g_x, g_y, g_e}), .hold(hold),
-    .out_valid(p_valid), .out_square(p_square), .out_mask(p_mask), .out_first(p_first), .out_last(p_last), .out_with({p_slot, p_x, p_y, p_e}), .idle(p_idle));
-  assign ev_visit = p_valid;
+  assign          {p_slot, p_x, p_y, p_e} = q_valid ? q_with : f_with;
+  assign          ev_visit = p_valid;
+  assign          ev_back = q_valid;
   wire [2:0]      p_col = {p_square[1:0], p_first[0]}, p_row = {p_square[3:2], p_first[1]};
 
   // Which triangle the square in each stage belongs to, and that triangle's numbers. The number after a name is the stage that uses it.
@@ -108,11 +173,13 @@ module pixel_line #(parameter EW = 36, parameter DW = 21, parameter SL = 5, para
   wire [119:0]    blend14;
   wire [73:0]     beside17;
   wire [LW-1:0]   look17;
+  wire [3:0]      kind17;                   // {glows, fine, has holes, has a texture}
   tri_field #(.SL(SL), .DW(6*DW)) f_step  (.clk(clk), .we(tri_we), .waddr(tri_slot), .d({dey, dex}),     .raddr(p_slot),  .now(), .q(step1));
   tri_field #(.SL(SL), .DW(EW))   f_area  (.clk(clk), .we(tri_we), .waddr(tri_slot), .d(area),           .raddr(who[3]),  .now(), .q(area4));
   tri_field #(.SL(SL), .DW(41))   f_recip (.clk(clk), .we(tri_we), .waddr(tri_slot), .d(recip),          .raddr(who[4]),  .now(), .q(recip5));
   tri_field #(.SL(SL), .DW(120))  f_blend (.clk(clk), .we(tri_we), .waddr(tri_slot), .d({rgb, z}),       .raddr(who[13]), .now(), .q(blend14));
   tri_field #(.SL(SL), .DW(74))   f_side  (.clk(clk), .we(tri_we), .waddr(tri_slot), .d({ends, slopes}), .raddr(who[16]), .now(), .q(beside17));
+  tri_field #(.SL(SL), .DW(4))    f_kind  (.clk(clk), .we(tri_we), .waddr(tri_slot), .d({tex[35:33], tex[31:0] != 32'd0}), .raddr(who[16]), .now(), .q(kind17));
   tri_field #(.SL(SL), .DW(LW))   f_look  (.clk(clk), .we(tri_we), .waddr(tri_slot), .d(look),           .raddr(who[16]), .now(), .q(look17));
 
   // 2 to 4: edge values, by adding up the wanted powers of two
@@ -146,9 +213,9 @@ module pixel_line #(parameter EW = 36, parameter DW = 21, parameter SL = 5, para
   end
 
   // 14 to 17: depth and color
-  wire [15:0] z17, unused_z;
+  wire [15:0] z17, z_rest17;
   wire [23:0] rgb17;
-  mix3 #(.N(16)) mix_z (.clk(clk), .a(blend14[15:0]), .b(blend14[31:16]), .c(blend14[47:32]), .wa(wa13), .wb(wb13), .wc(wc13), .value({z17, unused_z}));
+  mix3 #(.N(16)) mix_z (.clk(clk), .a(blend14[15:0]), .b(blend14[31:16]), .c(blend14[47:32]), .wa(wa13), .wb(wb13), .wc(wc13), .value({z17, z_rest17}));
   generate
     for (k = 0; k < 3; k = k + 1) begin : g_mix
       wire [15:0] fraction;
@@ -157,48 +224,185 @@ module pixel_line #(parameter EW = 36, parameter DW = 21, parameter SL = 5, para
     end
   endgenerate
 
-  // 18 to 20: the others' depths, held between those of the corners. And of see-through things, what the color adds
-  wire        last17;
-  wire [14:0] about17, about20;             // {last, first, mask, place}
-  delay #(.DW(16), .N(17)) go_along (.clk(clk), .d({p_last, p_first, p_mask, p_y, p_x[2:1], p_square}), .q({last17, about17}));
-  delay #(.DW(15), .N(3)) go_on (.clk(clk), .d(about17), .q(about20));
+  // 18 to 20: the others' depths, held between those of the corners
+  wire [14:0] about17;                      // {first, mask, place}
+  delay #(.DW(15), .N(17)) go_along (.clk(clk), .d({p_first, p_mask, p_y, p_x[2:1], p_square}), .q(about17));
   wire signed [24:0] right = {{4{beside17[20]}}, beside17[20:0]}, down = {{4{beside17[41]}}, beside17[41:21]};
   reg  signed [24:0] corner18, right18, down18, z19 [0:3];
   reg  [31:0] ends18, ends19;
   reg  [63:0] z20;
-  reg  [16:0] c18 [0:2];
-  reg  [16:0] round18 [0:2];
-  always @* for (i = 0; i < 3; i = i + 1) round18[i] = c18[i] + 17'd128;
-  reg  [23:0] c19, c20;
-  reg         see18, see19, see20, shadow18, shadow19, shadow20;
-  reg  [7:0]  hides18, hides19, hides20;
-  reg         v20;
-  wire [8:0]  part = look17[7:0] == 8'd0 ? 9'd256 : {1'b0, look17[7:0]} + {8'd0, look17[7]};
   always @(posedge clk) begin
     corner18 <= $signed({5'd0, z17, 4'd8}) - (about17[13] ? right : 25'sd0) - (about17[14] ? down : 25'sd0);
     right18 <= right; down18 <= down; ends18 <= beside17[73:42]; ends19 <= ends18;
     z19[0] <= corner18; z19[1] <= corner18 + right18; z19[2] <= corner18 + down18; z19[3] <= corner18 + right18 + down18;
     for (i = 0; i < 4; i = i + 1)
       z20[16*i +: 16] <= z19[i][24] || z19[i][23:4] < {4'd0, ends19[15:0]} ? ends19[15:0] : z19[i][23:4] > {4'd0, ends19[31:16]} ? ends19[31:16] : z19[i][19:4];
-    for (i = 0; i < 3; i = i + 1) begin
-      c18[i] <= {9'd0, rgb17[8*i +: 8]} * {8'd0, part};
-      c19[8*i +: 8] <= round18[i][15:8];
-    end
-    c20 <= c19;
-    see18 <= look17[7:0] != 8'd0; see19 <= see18; see20 <= see19;
-    shadow18 <= look17[8]; shadow19 <= shadow18; shadow20 <= shadow19;
-    hides18 <= look17[9] ? 8'd0 : look17[7:0]; hides19 <= hides18; hides20 <= hides19;
-    v20 <= !reset && v[19] && !(see19 && hides19 == 8'd0 && c19 == 24'd0);       // nothing to add: the empty corners of a puff
-    gone <= reset ? 2'd0 : {v[17] && last17, g_valid && g_hidden}; gone_slot <= {who[17], g_slot};
+    gone <= reset ? 2'd0 : {k_gone, g_valid && g_hidden}; gone_slot <= {k_slot, g_slot};
   end
+  // that waits here for the texture. {ticket, kind, look, color, mask, place} and depths
+  localparam SW = TL + 4 + LW + 24 + 13;
+  wire [SW-1:0]   some20, t_some;
+  wire [63:0]     t_z;
+  wire            take;
+  wire [TL-1:0]   ticket17;
+  delay #(.DW(TL), .N(17)) go_ticket (.clk(clk), .d(p_ticket), .q(ticket17));
+  delay #(.DW(SW), .N(3)) go_on (.clk(clk), .d({ticket17, kind17, look17, rgb17, about17[12:0]}), .q(some20));
+  sync_fifo #(.DW(SW+64), .LOG(7), .ROOM(26)) waiting (
+    .clk(clk), .reset(reset), .push(v[20]), .pop(take), .din({some20, z20}), .head({t_some, t_z}), .empty(), .quiet(), .nearly_full(hold));
+
+  // ------------------------------------------------ 14 to 34: where the first pixel is on the texture
+  wire [191:0] uv14;
+  wire [31:0]  ul17, uh17, vl17, vh17;
+  tri_field #(.SL(SL), .DW(192)) f_uv (.clk(clk), .we(tri_we), .waddr(tri_slot), .d(uv), .raddr(who[13]), .now(), .q(uv14));
+  mix3 #(.N(16)) mix_ul (.clk(clk), .a(uv14[15:0]),    .b(uv14[47:32]),   .c(uv14[79:64]),   .wa(wa13), .wb(wb13), .wc(wc13), .value(ul17));
+  mix3 #(.N(16)) mix_uh (.clk(clk), .a(uv14[31:16]),   .b(uv14[63:48]),   .c(uv14[95:80]),   .wa(wa13), .wb(wb13), .wc(wc13), .value(uh17));
+  mix3 #(.N(16)) mix_vl (.clk(clk), .a(uv14[111:96]),  .b(uv14[143:128]), .c(uv14[175:160]), .wa(wa13), .wb(wb13), .wc(wc13), .value(vl17));
+  mix3 #(.N(16)) mix_vh (.clk(clk), .a(uv14[127:112]), .b(uv14[159:144]), .c(uv14[191:176]), .wa(wa13), .wb(wb13), .wc(wc13), .value(vh17));
+  reg  [47:0]  u18, v18;
+  reg  [31:0]  d18;
+  wire [15:0]  ud34, vd34, up34, vp34;
+  always @(posedge clk) begin u18 <= {uh17, 16'd0} + {16'd0, ul17}; v18 <= {vh17, 16'd0} + {16'd0, vl17}; d18 <= {z17, z_rest17}; end
+  perspective_divide divide (.clk(clk), .reset(reset), .in_valid(v[18]), .in_u(u18), .in_v(v18), .in_d(d18), .out_valid(), .out_u(ud34), .out_v(vd34));
+  delay #(.DW(32), .N(16)) hold_plain (.clk(clk), .d({v18[31:16], u18[31:16]}), .q({vp34, up34}));
+
+  // 18 to 24: which version of the texture. Its texels should be about as large as pixels, there
+  wire [20:0]  size21;                      // {correct for distance, up, level, lod}
+  wire [3:0]   smaller23;
+  wire [8:0]   log20;
+  reg  signed [11:0] three21, lod22;
+  reg          far22;
+  reg  [3:0]   level22, level23, shrink24, size24;
+  wire [5:0]   wanted = lod22 < 0 ? 6'd0 : lod22[9:4];
+  wire [3:0]   smallest = 4'd8 - smaller23, shrink = level23 > smallest ? smallest : level23;
+  wire [3:0]   shrink43, size43, size46;
+  tri_field #(.SL(SL), .DW(21)) f_size (.clk(clk), .we(tri_we), .waddr(tri_slot), .d({tex[32], size}), .raddr(who[20]), .now(), .q(size21));
+  tri_field #(.SL(SL), .DW(4))  f_smaller (.clk(clk), .we(tri_we), .waddr(tri_slot), .d(tex[3:0]), .raddr(who[22]), .now(), .q(smaller23));
+  log_steps #(.N(32)) logarithm (.clk(clk), .value(d18), .log(log20));
+  always @(posedge clk) begin
+    three21 <= {2'd0, log20, 1'b0} + {3'd0, log20};
+    lod22 <= $signed(size21[11:0]) + 12'sd384 - three21; level22 <= size21[15:12]; far22 <= size21[20];
+    level23 <= !far22 ? level22 : wanted > 6'd8 ? 4'd8 : wanted[3:0];
+    shrink24 <= shrink; size24 <= shrink + smaller23;
+  end
+  delay #(.DW(8), .N(19)) hold_size (.clk(clk), .d({shrink24, size24}), .q({shrink43, size43}));
+  delay #(.DW(4), .N(3)) hold_size_46 (.clk(clk), .d(size43), .q(size46));
+
+  // 18 to 41: how it changes for a pixel to the right and for one down
+  wire [5:0]   top19;
+  wire [14:0]  rest20;
+  wire [15:0]  one36;
+  reg  [15:0]  one37;
+  wire [4:0]   up19;                        // {correct for distance, up}
+  reg  [4:0]   by20;
+  wire [4:0]   by39;
+  wire         far34;
+  wire [41:0]  z_slopes34;
+  wire [99:0]  slopes36;
+  wire [71:0]  steps41;
+  wire [15:0]  u34 = far34 ? ud34 : up34, v34 = far34 ? vd34 : vp34;
+  leading_one #(.N(32), .F(15)) norm (.clk(clk), .value(d18), .top(top19), .rest(rest20));
+  recip16 one_over (.clk(clk), .d({1'b1, rest20}), .q(one36));
+  wire [5:0]   by19 = top19 + {2'd0, up19[3:0]} - 6'd12;           // 4 to 19
+  always @(posedge clk) begin one37 <= one36; by20 <= up19[4] ? by19[4:0] : 5'd0; end
+  delay #(.DW(5), .N(19)) hold_by (.clk(clk), .d(by20), .q(by39));
+  tri_field #(.SL(SL), .DW(5))   f_up  (.clk(clk), .we(tri_we), .waddr(tri_slot), .d({tex[32], size[19:16]}),  .raddr(who[18]), .now(), .q(up19));
+  tri_field #(.SL(SL), .DW(43))  f_uvz (.clk(clk), .we(tri_we), .waddr(tri_slot), .d({tex[32], uvz_slopes}),   .raddr(who[33]), .now(), .q({far34, z_slopes34}));
+  tri_field #(.SL(SL), .DW(100)) f_uvs (.clk(clk), .we(tri_we), .waddr(tri_slot), .d(uv_slopes),               .raddr(who[35]), .now(), .q(slopes36));
+  texel_steps change (.clk(clk), .far(far34), .u(u34), .v(v34), .z_slopes(z_slopes34), .slopes(slopes36), .one(one37), .by(by39), .steps(steps41));
+
+  // 42 to 44: the texel that each of the four is on. 45: how far that is from the first one's. 46: four can be read, so which ones?
+  wire [13:0]  u41, v41;                    // it repeats after 1024 texels
+  wire [5:0]   about41;                     // {first, mask}
+  wire [1:0]   first44;
+  wire [3:0]   mask45;
+  delay #(.DW(28), .N(7)) hold_uv (.clk(clk), .d({v34[13:0], u34[13:0]}), .q({v41, u41}));
+  delay #(.DW(6), .N(24)) hold_about (.clk(clk), .d(about17[14:9]), .q(about41));
+  delay #(.DW(2), .N(3)) hold_first (.clk(clk), .d(about41[5:4]), .q(first44));
+  delay #(.DW(4), .N(4)) hold_mask (.clk(clk), .d(about41[3:0]), .q(mask45));
+  wire [3:0]   others45 = mask45 & (mask45 - 4'd1);
+  reg  [3:0]   size44;
+  wire [9:0]   side44 = 10'h3ff >> size44;
+  always @(posedge clk) size44 <= size43;
+  wire [19:0]  base46;                      // {y, x}
+  wire [3:0]   cell46;                      // {below, beside}, see cell_reader
+  wire [7:0]   on46, stray46;               // {rows, columns}: not the first one's; and not at hand
+  generate
+    for (k = 0; k < 2; k = k + 1) begin : g_axis
+      wire [17:0] du = steps41[k*36 +: 18], dv = steps41[k*36+18 +: 18];           // to the right, down
+      reg  [17:0] corner42, right42, down42;
+      reg  [9:0]  at43 [0:3];
+      reg  [9:0]  at44 [0:3];
+      reg  [9:0]  base45, base46r;
+      reg  [9:0]  off [0:3];
+      reg  [3:0]  other45, under45, on, stray;       // on another one, and that's before the first one's
+      reg  [1:0]  beside;
+      wire [17:0] sum1 = corner42 + right42, sum2 = corner42 + down42, sum3 = corner42 + right42 + down42;
+      wire [3:0]  moved = other45 & others45;
+      wire        side_under = moved[1] ? under45[1] : moved[2] ? under45[2] : under45[3];
+      always @* for (i = 0; i < 4; i = i + 1) off[i] = (at44[i] - at44[first44]) & side44;
+      always @(posedge clk) begin
+        corner42 <= {k == 0 ? u41 : v41, 4'd8} - (about41[4] ? du : 18'd0) - (about41[5] ? dv : 18'd0); right42 <= du; down42 <= dv;
+        at43[0] <= corner42[17:8]; at43[1] <= sum1[17:8]; at43[2] <= sum2[17:8]; at43[3] <= sum3[17:8];
+        for (i = 0; i < 4; i = i + 1) begin
+          at44[i] <= at43[i] >> shrink43;
+          other45[i] <= off[i] != 10'd0; under45[i] <= (off[i] & ~(side44 >> 1)) != 10'd0;
+          stray[i] <= moved[i] && under45[i] != side_under;
+        end
+        base45 <= at44[first44] & side44; base46r <= base45;
+        beside <= {side_under, moved != 4'd0}; on <= moved;
+      end
+      assign base46[k*10 +: 10] = base46r;
+      assign cell46[k*2 +: 2] = beside;
+      assign on46[k*4 +: 4] = on;
+      assign stray46[k*4 +: 4] = stray;
+    end
+  endgenerate
+
+  // ------------------------------------------------ the texture, and what color that makes
+  wire [31:0]  tex46;                       // {which texture, has one}
+  tri_field #(.SL(SL), .DW(28)) f_tex (.clk(clk), .we(tri_we), .waddr(tri_slot), .d({tex[4], tex[31:6], tex[31:0] != 32'd0}), .raddr(who[45]), .now(), .q(tex46[27:0]));
+  assign       tex46[31:28] = size46;
+  // everything that's in here is also waiting above, so there is always room
+  wire         c_empty, c_ready, t_hold;
+  wire [67:0]  want;
+  sync_fifo #(.DW(68), .LOG(7)) cells (
+    .clk(clk), .reset(reset), .push(v[LAST]), .pop(!c_empty && c_ready), .din({on46, stray46[7:4] | stray46[3:0], cell46, base46, tex46}), .head(want), .empty(c_empty), .quiet(), .nearly_full());
+  wire [11:0]  t_on, on2;
+  wire [127:0] texels2;
+  cell_reader #(.W(12)) reader (
+    .clk(clk), .reset(reset), .in_valid(!c_empty), .in_ready(c_ready), .in_skip(!want[0]), .in_start(want[26:1]), .in_squeezed(want[27]), .in_size(want[31:28]),
+    .in_x(want[41:32]), .in_y(want[51:42]), .in_beside(want[53:52]), .in_below(want[55:54]), .in_with(want[67:56]), .hold(t_hold), .take(take), .take_with(t_on), .texels(texels2), .quiet(), .ev_miss(ev_miss),
+    .ask_valid(ask_valid), .ask_ready(ask_ready), .ask_addr(ask_addr), .rvalid(rvalid), .rdata(rdata));
+  // counted from when it leaves there: 2, texels. 10, colors
+  reg  [10:1]     e;
+  always @(posedge clk) e <= reset ? 10'd0 : {e[9:1], take};
+  wire [3:0]      kind2;
+  wire [LW-1:0]   look2;
+  wire [23:0]     rgb2, rgb10;
+  wire [3:0]      mask2, keep10, back10;
+  wire [7:0]      hides10;
+  wire [TL-1:0]   ticket10;
+  wire [8:0]      at10;
+  wire [63:0]     z10;
+  wire            see10, shadow10;
+  delay #(.DW(12+4+LW+24+4), .N(2)) hold_kind (.clk(clk), .d({t_on, t_some[SW-TL-1:9]}), .q({on2, kind2, look2, rgb2, mask2}));
+  delay #(.DW(TL+2+9+64), .N(10)) hold_rest (.clk(clk), .d({t_some[SW-1 -: TL], t_some[37+8], t_some[37 +: 8] != 8'd0, t_some[8:0], t_z}), .q({ticket10, shadow10, see10, at10, z10}));
+  square_colors corrector (
+    .clk(clk), .textured(kind2[0]), .holes(kind2[1]), .fine(kind2[2]), .glows(kind2[3]), .colors(colors), .rgb(rgb2), .look(look2[9:0]), .mask(mask2),
+    .stray(on2[3:0]), .beside(on2[7:4]), .below(on2[11:8]), .texels(texels2), .keep(keep10), .back(back10), .out_rgb(rgb10), .out_hides(hides10));
+  assign back_valid = e[10] && back10 != 4'd0;
+  assign back_what = {ticket10, at10[3:0], back10};
+  assign done = e[10];
+  assign done_ticket = ticket10;
+  assign done_back = {1'b0, back10[1]} + {1'b0, back10[2]} + {1'b0, back10[3]};      // never the first one
 
   // ------------------------------------------------ the queue, and the end
   wire         q_empty, q_quiet, w_ready, w_idle, step;
   wire [110:0] q;
-  sync_fifo #(.DW(111), .LOG(6), .ROOM(24), .STYLE("distributed")) queue (
-    .clk(clk), .reset(reset), .push(v20), .pop(!q_empty && w_ready), .din({see20, shadow20, hides20, c20, z20, about20[12:0]}),
-    .head(q), .empty(q_empty), .quiet(q_quiet), .nearly_full(hold));
-  assign idle = b_quiet && !g_valid && p_idle && !p_valid && v == 0 && !v20 && q_quiet && w_idle;
+  sync_fifo #(.DW(111), .LOG(5), .ROOM(13), .STYLE("distributed")) queue (
+    .clk(clk), .reset(reset), .push(e[10] && keep10 != 4'd0), .pop(!q_empty && w_ready), .din({see10, shadow10, hides10, rgb10, z10, keep10, at10}),
+    .head(q), .empty(q_empty), .quiet(q_quiet), .nearly_full(t_hold));
+  assign idle = b_quiet && !g_valid && k_idle && f_idle && q_quiet && w_idle;
   wire [8:0]     raddr, solid_addr, layers_addr;
   wire [63:0]    depths, solid_z;
   wire [95:0]    solid_rgb;

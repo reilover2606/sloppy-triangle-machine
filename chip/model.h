@@ -28,6 +28,9 @@ struct Dial {
   bool late = false;         // a visit doesn't know yet what's hidden: that's decided when it writes. So hidden pixels are corrected too
   bool corner = false;       // a block is judged by the triangle's nearest corner, and not by how near it gets in that block
   bool slopes = false;       // pixels that share a color get their depth from the first one's, by how the triangle slopes, and not by dividing
+  bool places = false;       // where the others of a square are on the texture goes by the first one's place and how the triangle slopes, and not by dividing for each. And only
+                             // four texels are at hand: the first one's, and those next to it on one side, above or below, and between. A pixel that's on none of them is corrected
+  bool own = false;          // not in the circuit: a pixel whose texel is at hand isn't visited again but takes that texel, with the first one's light
   int colors = 0;            // colors may be so far off, of 255. 0: always corrected, 256: never. Of things marked SLOPPY_FINE, such as writing, only texels that are the same are shared
 };
 struct Work {
@@ -88,6 +91,7 @@ class Model {
     Tri t; const Model& m;
     int64_t area, recip, flat; int x0, y0, x1, y1, smaller, even, steps; bool owns[3];
     std::unique_ptr<Shaded> recipe;
+    int ux = 0, uy = 0, vx = 0, vy = 0, zu = 0, zv = 0, up = 0;           // the same for its place on the texture, see beside_on
     int zx = 0, zy = 0, low = 0, high = 0;                                // depth for a pixel to the right and one down, in 1/16, and what it's between
     Triangle(const Tri& tri, const Model& model) : t(tri), m(model) {
       area = edge(0, 1, t.x[2], t.y[2]);
@@ -99,18 +103,28 @@ class Model {
       low = std::min(t.z[0], std::min(t.z[1], t.z[2])); high = std::max(t.z[0], std::max(t.z[1], t.z[2]));
       zx = slope(int64_t(t.z[1] - t.z[0]) * (t.y[2] - t.y[0]) + int64_t(t.z[2] - t.z[0]) * (t.y[0] - t.y[1]));
       zy = slope(int64_t(t.z[1] - t.z[0]) * (t.x[0] - t.x[2]) + int64_t(t.z[2] - t.z[0]) * (t.x[1] - t.x[0]));
+      // Correct for distance, it's u * z and z that change evenly. Both are taken 2^up times, so that far things, whose z is small, don't lose what matters
+      up = t.perspective ? 15 - highest_bit(uint64_t(high)) : 0;
+      auto times = [&](const int* w, int q) { return int64_t(w[q]) * (t.perspective ? t.z[q] : 1); };
+      auto right = [&](int64_t a, int64_t b, int64_t c) { return (b - a) * (t.y[2] - t.y[0]) + (c - a) * (t.y[0] - t.y[1]); };
+      auto down = [&](int64_t a, int64_t b, int64_t c) { return (b - a) * (t.x[0] - t.x[2]) + (c - a) * (t.x[1] - t.x[0]); };
+      const int less = t.perspective ? 12 - up : 0;
+      ux = slope(right(times(t.u, 0), times(t.u, 1), times(t.u, 2)), less, 0xffffff); uy = slope(down(times(t.u, 0), times(t.u, 1), times(t.u, 2)), less, 0xffffff);
+      vx = slope(right(times(t.v, 0), times(t.v, 1), times(t.v, 2)), less, 0xffffff); vy = slope(down(times(t.v, 0), times(t.v, 1), times(t.v, 2)), less, 0xffffff);
+      zu = slope(right(t.z[0], t.z[1], t.z[2]), -up); zv = slope(down(t.z[0], t.z[1], t.z[2]), -up);
       flat = int64_t(t.u[1] - t.u[0]) * (t.v[2] - t.v[0]) - int64_t(t.v[1] - t.v[0]) * (t.u[2] - t.u[0]);
       smaller = t.texture & 15; even = std::min(8 - smaller, golden_shrink(flat, area));
       steps = golden_log(uint64_t(flat < 0 ? -flat : flat)) - golden_log(uint64_t(area)) + golden_log(uint64_t(t.z[0])) + golden_log(uint64_t(t.z[1])) + golden_log(uint64_t(t.z[2]));
       if ((t.light & 31) == 15) recipe.reset(new Shaded(m.memory, t.light & ~63u));
     }
     // 256 * n / area, with 18 bits of each: one multiplier. n is a sixteenth of what depth changes by, times the area
-    int slope(int64_t n) const {
+    // less: that many halvings more
+    int slope(int64_t n, int less = 0, int64_t most = 0xfffff) const {
       const uint64_t m = uint64_t(n < 0 ? -n : n);
       if (!m) return 0;
-      const int top = highest_bit(uint64_t(area)), at = highest_bit(m), down = 26 + top - at;
+      const int top = highest_bit(uint64_t(area)), at = highest_bit(m), down = 26 + top - at + less;
       const uint64_t p = (at > 17 ? m >> (at - 17) : m << (17 - at)) * uint64_t(golden_recip(uint64_t(area), top + 21) >> 4);
-      const int64_t most = 0xfffff, s = down <= 0 ? most : std::min<int64_t>(most, int64_t(p >> std::min(down, 63)));
+      const int64_t s = down <= 0 ? most : std::min<int64_t>(most, int64_t(p >> std::min(down, 63)));
       return int(n < 0 ? -s : s);
     }
     int beside(int z, int dx, int dy) const { return std::min(high, std::max(low, (z * 16 + 8 + dx * zx + dy * zy) >> 4)); }
@@ -154,9 +168,10 @@ class Model {
     uint32_t texel(int shrink, int x, int y) const { return (t.texture & 16 ? squeezed_texel : texture_texel)(m.memory, t.texture & ~63u, shrink + smaller, x, y); }
 
     Color shade(const At& p) const {
+      return recipe ? cook(p) : with(p, t.texture ? point(p) : 0xff808080u);
+    }
+    Color with(const At& p, uint32_t s) const {
       Color out;
-      if (recipe) return cook(p);
-      const uint32_t s = t.texture ? point(p) : 0xff808080u;
       if (t.texture && t.holes && !(s >> 31)) { out.none = true; return out; }
       const bool glows = t.texture && t.glow && !(s >> 24 & 1);
       int light[3] = {128, 128, 128};
@@ -216,16 +231,49 @@ class Model {
       out.hides = recipe->needs >> 16 & 1 ? std::min(255, std::max(0, now.r[8].v[3] >> 4)) : 0;
       return out;
     }
+    // How much u or v changes for a pixel to the side or down, in 1/256 texel. a: that of u * z, b: that of z. One division, 1 / z, does for all four
+    int on_texture(const At& p, int u, int a, int b) const {
+      int64_t d = a;
+      if (t.perspective) {
+        const int top = highest_bit(p.zs), one = int((int64_t(1) << 31) - 1) / int(p.zs >> (top - 15));
+        d = (a - (int64_t(u) * b >> 12)) * one >> (top + up - 12);
+      }
+      return int(std::min<int64_t>(0x1ffff, std::max<int64_t>(-0x1ffff, d)));
+    }
+    // Which texel each pixel of a square is on, in the size that the first one reads, as steps from the first one's: 0, 1 or -1
+    struct Steps { int x[4] = {}, y[4] = {}; bool far[4] = {}; };         // far: none of the four that are at hand
+    Steps steps_from(const At& p, int first, const bool there[4]) const {
+      Steps s;
+      const int shrink = size(p), side = 1024 >> (shrink + smaller);
+      const int du[2] = {on_texture(p, p.u, ux, zu), on_texture(p, p.u, uy, zv)}, dv[2] = {on_texture(p, p.v, vx, zu), on_texture(p, p.v, vy, zv)};
+      int x, y, sx = 0, sy = 0; place(p, shrink, x, y);
+      for (int i = first + 1; i < 4; i++) if (there[i]) {
+        const int ox = i % 2 - first % 2, oy = i / 2 - first / 2;
+        auto of = [&](int at, int from, const int d[2]) {
+          const int to = ((at * 16 + 8 + ox * d[0] + oy * d[1]) >> 8 & 1023) >> shrink, by = (to - from) & (side - 1);
+          return !by ? 0 : by >= side / 2 ? -1 : 1;
+        };
+        s.x[i] = of(p.u, x, du); s.y[i] = of(p.v, y, dv);
+        if (!sx) sx = s.x[i];
+        if (!sy) sy = s.y[i];
+        s.far[i] = (s.x[i] && s.x[i] != sx) || (s.y[i] && s.y[i] != sy);
+      }
+      return s;
+    }
     // how far off a pixel would be with the first one's color, as far as the texels around say. A dark thing's texels differ less
     int differs(const At& first, const Color& c, const At& p) const {
       if (!t.texture) return 0;
       const int shrink = size(first), side = 1024 >> (shrink + smaller); int x, y, X, Y;
       place(first, shrink, x, y); place(p, shrink, X, Y);
       auto step = [&](int from, int to) { int d = (to - from) & (side - 1); if (d >= side / 2) d -= side; return std::min(1, std::max(-1, d)); };      // only those next to it are at hand
-      const int dx = step(x, X), dy = step(y, Y);
+      return apart(c, shrink, x, y, step(x, X), step(y, Y));
+    }
+    int apart(const Color& c, int shrink, int x, int y, int dx, int dy) const {
+      const int side = 1024 >> (shrink + smaller);
       if (!dx && !dy) return 0;
       const uint32_t a = texel(shrink, x, y), b = texel(shrink, (x + dx) & (side - 1), (y + dy) & (side - 1));
       if ((t.holes && (a ^ b) >> 31) || (t.glow && ((a ^ b) >> 24 & 1))) return 256;
+      if (t.holes && !(a >> 31)) return 0;                                // both are holes
       int far = 0, top = 1;
       for (int k = 0; k < 24; k += 8) { far = std::max(far, std::abs(int(a >> k & 255) - int(b >> k & 255))); top = std::max(top, int(a >> k & 255)); }
       const int bright = std::max(c.c[0], std::max(c.c[1], c.c[2]));
@@ -286,8 +334,12 @@ class Model {
     work.hidden += !passing;
     if (passing) {
       const At p = one[first].p; const Color c = t.shade(p);
+      const bool near = dial.places && S == 2 && t.t.texture; Triangle::Steps steps; const int shrink = near ? t.size(p) : 0; int x = 0, y = 0;
+      if (near) { const bool there[4] = {one[0].covered, one[1].covered, one[2].covered, one[3].covered}; steps = t.steps_from(p, first, there); t.place(p, shrink, x, y); }
+      auto off = [&](int i) { return !near ? t.differs(p, c, one[i].p) : steps.far[i] ? 256 : t.apart(c, shrink, x, y, steps.x[i], steps.y[i]); };
       for (int i = first; i < S * S; i++) if (one[i].passes || (dial.late && one[i].covered)) {
-        const bool again = i != first && (dial.colors == 0 || t.differs(p, c, one[i].p) > (fine ? 0 : dial.colors));
+        const bool again = i != first && (dial.colors == 0 || off(i) > (fine ? 0 : dial.colors));
+        if (again && dial.own && near && !steps.far[i] && !t.recipe) { put(t, one[i].p, t.with(p, t.texel(shrink, (x + steps.x[i]) & ((1024 >> (shrink + t.smaller)) - 1), (y + steps.y[i]) & ((1024 >> (shrink + t.smaller)) - 1)))); continue; }
         if (again) { visits++; work.colors++; }
         if (dial.slopes && !again) one[i].p.z = t.beside(p.z, i % S - first % S, i / S - first / S);
         if (dial.late || dial.slopes) { if (one[i].p.z <= solid[at(one[i].p)].z) continue; }

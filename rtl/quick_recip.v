@@ -5,6 +5,7 @@ module quick_recip (
   input             clk,
   input      [35:0] d,
   output     [5:0]  top,           // which is its highest bit, a clock later
+  output     [2:0]  after,         // and the three bits after that, 2 clocks later
   output reg [21:0] part,          // 1/d without its size: 2^(21 + top) / d, 7 clocks later
   output reg [40:0] q
 );
@@ -19,6 +20,7 @@ module quick_recip (
   end
   wire [20:0] rest2;
   leading_one #(.N(36), .F(21)) look (.clk(clk), .value(d), .top(top), .rest(rest2));
+  assign      after = rest2[20:18];
   reg  [5:0]  up2;
   wire [5:0]  up7;
   reg  [33:0] entry3, entry4;

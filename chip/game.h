@@ -2,7 +2,7 @@
 //
 // Counting from when the game starts, 30 frames a second, and after the first `skip`, it draws one frame in `every`, `frames` in all. movie: it saves them as movie_00000.ppm and on.
 //   check            the old machine's exact answer key draws the frame too. At the exact setting every pixel has to be the same, and at any other that leaves nothing wrong
-//   save             saves each frame's triangles too, for sim/circuit.cpp
+//   save             saves each frame's triangles and textures too, for sim/circuit.cpp
 //   try NAME ...     settings to draw it with: exact, or guess or mask with numbers, see dial() below. One picture and one line for each
 #pragma once
 #include <unistd.h>
@@ -29,7 +29,7 @@ struct Game {
   void flush(uint32_t a, uint32_t n) const { if (a + size_t(n) > memory.size()) die(std::string(name) + "'s side writes past the end of memory"); }
 
   // exact; mask-C, with colors up to C of 255 off; guess-E-C, and up to E pixels of a square wrong. With x4 or x8 at the end the squares are that large.
-  // Before that, late, corner or slopes: see Dial. chip: all three, as the circuit has it
+  // Before that, late, corner, slopes, places or own: see Dial. chip: the first four, as the circuit has it
   // Before that, one: see-through pixels are sorted in one by one, and all: hidden blocks get visits too
   // old-sloppy: the old machine's answer key, 4 pixels and 4x4 colors and light, as in the benchmark on the branch `shaders`
   static Dial dial(const std::string& s) {
@@ -37,9 +37,11 @@ struct Game {
     std::vector<std::string> part(1);
     for (char c : s) if (c == '-') part.emplace_back(); else part.back() += c;
     if (part.back() == "x4" || part.back() == "x8") { d.side = part.back()[1] - '0'; part.pop_back(); }
-    if (part.back() == "chip") { d.late = d.corner = d.slopes = true; part.pop_back(); }
+    if (part.size() > 2 && part[part.size() - 2] == "chip" && part.back() == "own") { d.own = true; part.pop_back(); }
+    if (part.back() == "chip") { d.late = d.corner = d.slopes = d.places = true; part.pop_back(); }
     for (;;) if (part.size() > 1 && part.back() == "late") { d.late = true; part.pop_back(); } else if (part.size() > 1 && part.back() == "corner") { d.corner = true; part.pop_back(); }
-      else if (part.size() > 1 && part.back() == "slopes") { d.slopes = true; part.pop_back(); } else break;
+      else if (part.size() > 1 && part.back() == "slopes") { d.slopes = true; part.pop_back(); } else if (part.size() > 1 && part.back() == "places") { d.places = true; part.pop_back(); }
+      else if (part.size() > 1 && part.back() == "own") { d.own = true; part.pop_back(); } else break;
     if (part.back() == "all") { d.look = false; part.pop_back(); }
     if (!part.empty() && part.back() == "one") { d.four = false; part.pop_back(); }
     if (part.empty()) die("there is no setting " + s);
@@ -80,7 +82,13 @@ struct Game {
     if (now < 0 || now % every) return;
     std::vector<Tri> tris;
     for (int i = 0; i < n; i++) tris.push_back(triangle_at(at(list + uint32_t(i) * 64)));
-    if (save) { std::ofstream f(out + "/" + name + "_" + std::to_string(drawn) + ".tri", std::ios::binary); f.write((const char*)at(list), n * 64L); if (!f) die("can't write to " + out); }
+    if (save) {
+      const std::string file = out + "/" + name + "_" + std::to_string(drawn);
+      std::ofstream f(file + ".tri", std::ios::binary); f.write((const char*)at(list), n * 64L);
+      std::ofstream t(file + ".tex", std::ios::binary);                  // memory, but only pages with something in them: where each is, then its 4096 bytes
+      for (uint32_t a = paint & ~4095u; a + size_t(4096) <= memory.size(); a += 4096) if (std::any_of(at(a), at(a) + 4096, [](uint8_t b) { return b != 0; })) { t.write((const char*)&a, 4); t.write((const char*)at(a), 4096); }
+      if (!f || !t) die("can't write to " + out);
+    }
     std::vector<Pixel> exact;
     if (check || tries.size() > 1 || tries[0] != "exact") {              // to compare with
       Model m(WIDTH, HEIGHT, memory.data());
