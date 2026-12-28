@@ -2,7 +2,8 @@
 """Doom, Quake and Quake III on the circuit: how long a frame takes, and videos of that.
 
   chip/benchmark.py time OUT [JOBS [GAME]]    30 moments of each clip on the circuit, every pixel checked. Skips settings that OUT has already
-  chip/benchmark.py film OUT [GAME]           every frame, whole textures and squeezed ones side by side, with frames a second as they were at the last of those moments. Needs the times, Pillow and ffmpeg
+  chip/benchmark.py film OUT [GAME [PAIR]]    every frame, two settings side by side, with frames a second as they were at the last of those moments. Needs the times, Pillow and ffmpeg.
+                                              PAIR: sloppiness, for exact and sloppy (what it does by itself), or textures, for whole and squeezed ones
   chip/benchmark.py table OUT                 what came out
 
 Clips are 10 seconds at 30 frames a second, in 1024x768. The benches come from make: see `make benchmark`."""
@@ -17,6 +18,11 @@ GAMES = {  # name, what it needs, first frame, what the game is told
 NEW = {  # name: setting, and what else the bench is told
     "whole, blended, exact": ("exact-blend", "unsqueezed"), "whole, blended, sloppy": ("mask-24-chip-blend", "unsqueezed"), "whole, nearest, sloppy": ("mask-24-chip", "unsqueezed"),
     "squeezed, blended, exact": ("exact-blend", ""), "squeezed, blended, sloppy": ("mask-24-chip-blend", "")}
+ORANGE, GREEN = (255, 170, 90), (120, 230, 140)
+PAIRS = {  # for each side: name, what's under it, setting, color
+    "sloppiness": [("exact", "nothing is left wrong. Blended, squeezed textures. 256 MHz", "squeezed, blended, exact", ORANGE), ("sloppy", "budget 24. Blended, squeezed textures. 256 MHz", "squeezed, blended, sloppy", GREEN)],
+    "textures": [("whole textures", "blended, sloppy, budget 24. 256 MHz", "whole, blended, sloppy", ORANGE), ("squeezed textures", "blended, sloppy, budget 24. 256 MHz", "squeezed, blended, sloppy", GREEN)],
+}
 FRAMES, MOMENTS, CHUNK = 300, 30, 5
 EVERY = FRAMES // MOMENTS
 
@@ -54,19 +60,19 @@ def time_all(out, jobs, only):
     json.dump(times, open(file, "w"), indent=1)
 
 
-def film(out, only):
+def film(out, only, pair):
     from PIL import Image, ImageDraw, ImageFont
     big, small = ImageFont.load_default(40), ImageFont.load_default(22)
     times = json.load(open(f"{out}/new.json"))
-    sides = [("whole textures", "blended, sloppy, budget 24. 256 MHz", "whole, blended, sloppy", (255, 170, 90)), ("squeezed textures", "blended, sloppy, budget 24. 256 MHz", "squeezed, blended, sloppy", (120, 230, 140))]
+    sides = PAIRS[pair]
     for game in [only] if only else GAMES:
         w, h, top = 1024, 768, 64
         made = subprocess.Popen(["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{2 * w + 8}x{h + top}", "-framerate", "30", "-i", "-", "-c:v", "libx264", "-preset", "medium",
-                                 "-crf", "20", "-pix_fmt", "yuv420p", "-movflags", "+faststart", f"{out}/{game}.mp4"], stdin=subprocess.PIPE)
+                                 "-crf", "20", "-pix_fmt", "yuv420p", "-movflags", "+faststart", f"{out}/{game}-{pair}.mp4"], stdin=subprocess.PIPE)
         for part in range(0, FRAMES, 50):                                 # a few at a time: they're large
             def draw(side):
                 setting, how = NEW[side[2]]
-                return run(out, f"film-{game}-{setting}-{how}", f"{HERE}/build/{game}-bench", game, f"frames 50 skip {GAMES[game][2] + part} every 1 movie {how} try {setting}")[0]
+                return run(out, f"film-{game}-{pair}-{setting}-{how}", f"{HERE}/build/{game}-bench", game, f"frames 50 skip {GAMES[game][2] + part} every 1 movie {how} try {setting}")[0]
             with concurrent.futures.ThreadPoolExecutor(2) as pool:
                 at = list(pool.map(draw, sides))
             for i in range(50):
@@ -78,13 +84,13 @@ def film(out, only):
                     d.text((x + w - 14, 8), f"{1000 / ms:.0f} FPS", font=big, fill=color, anchor="ra"); d.text((x + w - 240, 22), f"{ms:.1f} ms a frame", font=small, fill=(150, 150, 150), anchor="ra")
                 made.stdin.write(sheet.tobytes())
                 if part + i in (45, 145, 245):
-                    sheet.save(f"{out}/{game}_{part + i}.png")
+                    sheet.save(f"{out}/{game}-{pair}_{part + i}.png")
             for a in at:
                 shutil.rmtree(a)
         made.stdin.close()
         if made.wait():
             sys.exit("FAILED: ffmpeg")
-        print(f"{out}/{game}.mp4", flush=True)
+        print(f"{out}/{game}-{pair}.mp4", flush=True)
 
 
 def table(out):
@@ -104,6 +110,6 @@ if __name__ == "__main__":
     if a[0] == "time":
         time_all(place, int(a[2]) if len(a) > 2 else 4, a[3] if len(a) > 3 else None)
     elif a[0] == "film":
-        film(place, a[2] if len(a) > 2 else None)
+        film(place, a[2] if len(a) > 2 else None, a[3] if len(a) > 3 else "sloppiness")
     else:
         table(place)
