@@ -19,8 +19,8 @@ A graphics card that's allowed to be a little wrong, in Verilog, built step by s
 |---|---|
 | `main` | The first machine, with fixed effects |
 | `shaders` | The first machine with recipes (small programs for pixels). Its circuit is complete, fits a Kria K26 and has passed Vivado at 150 MHz. Two later additions, blending of see-through layers and sharing their colors, haven't been through Vivado |
-| `corrector` | A new chip, started over. Without textures in its circuit |
-| `claude/epic-davinci-8i0re4` | **This one.** `corrector`, and on top of it textures, the color corrector, light and the whole machine around it. Not merged back yet |
+| `corrector` | **This one,** the owner's. A new chip, started over, with everything up to blended textures |
+| `claude/epic-davinci-8i0re4` | Where that was worked on. The same as `corrector` when this was written |
 
 The idea of the new chip is the owner's: don't visit every pixel. Visit a square of four, then send a corrector back for those that would look wrong. The budget says how wrong they may stay.
 
