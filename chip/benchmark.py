@@ -2,8 +2,8 @@
 """Doom, Quake and Quake III on the circuit: how long a frame takes, and videos of that.
 
   chip/benchmark.py time OUT [JOBS [GAME]]    30 moments of each clip on the circuit, every pixel checked. Skips settings that OUT has already
-  chip/benchmark.py film OUT [GAME [PAIR]]    every frame, two settings side by side, with frames a second as they were at the last of those moments. Needs the times, Pillow and ffmpeg.
-                                              PAIR: wobbly, for how far off corners may be, six at once and smaller, or sloppiness, for exact and sloppy (what it does by itself), or textures, for whole and squeezed ones
+  chip/benchmark.py film OUT [GAME [PAIR]]    every frame, several settings side by side, with frames a second as they were at the last of those moments. Needs the times, Pillow and ffmpeg.
+                                              PAIR: all-four, for exact and sloppy colors with exact and wobbly triangles, or wobbly, for how far off corners may be, six at once and smaller, or sloppiness, for exact and sloppy (what it does by itself), or textures, for whole and squeezed ones
   chip/benchmark.py table OUT                 what came out
 
 Clips are 10 seconds at 30 frames a second, in 1024x768. The benches come from make: see `make benchmark`."""
@@ -18,11 +18,13 @@ GAMES = {  # name, what it needs, first frame, what the game is told
 NEW = {  # name: setting, and what else the bench is told
     "whole, blended, exact": ("exact-blend", "unsqueezed"), "whole, blended, sloppy": ("mask-24-chip-blend", "unsqueezed"), "whole, nearest, sloppy": ("mask-24-chip", "unsqueezed"),
     "squeezed, blended, exact": ("exact-blend", ""), "squeezed, blended, sloppy": ("mask-24-chip-blend", ""),
-    **{f"the same, corners up to {n} px off": (f"mask-24-chip-blend-wobbly{n}", "") for n in (1, 2, 4, 8, 16)}}
+    **{f"the same, corners up to {n} px off": (f"mask-24-chip-blend-wobbly{n}", "") for n in (1, 2, 4, 8, 16)}, "squeezed, blended, exact, corners up to 2 px off": ("exact-blend-wobbly2", "")}
 ORANGE, GREEN = (255, 170, 90), (120, 230, 140)
 PAIRS = {  # for each side: name, what's under it, setting, color
     "sloppiness": [("exact", "nothing is left wrong. Blended, squeezed textures. 256 MHz", "squeezed, blended, exact", ORANGE), ("sloppy", "budget 24. Blended, squeezed textures. 256 MHz", "squeezed, blended, sloppy", GREEN)],
     "wobbly": [("corners exact", "sloppy colors", "squeezed, blended, sloppy", GREEN)] + [(f"corners {n} px off", "sloppy colors", f"the same, corners up to {n} px off", ORANGE) for n in (1, 2, 4, 8, 16)],
+    "all-four": [("exact colors, exact triangles", "", "squeezed, blended, exact", GREEN), ("sloppy colors, exact triangles", "colors up to 24 of 255 off", "squeezed, blended, sloppy", GREEN),
+                 ("exact colors, wobbly triangles", "corners up to 2 pixels off", "squeezed, blended, exact, corners up to 2 px off", ORANGE), ("sloppy colors, wobbly triangles", "colors up to 24 of 255 off, corners up to 2 pixels", "the same, corners up to 2 px off", ORANGE)],
     "textures": [("whole textures", "blended, sloppy, budget 24. 256 MHz", "whole, blended, sloppy", ORANGE), ("squeezed textures", "blended, sloppy, budget 24. 256 MHz", "squeezed, blended, sloppy", GREEN)],
 }
 FRAMES, MOMENTS, CHUNK = 300, 30, 5
@@ -68,7 +70,7 @@ def film(out, only, pair):
     times = json.load(open(f"{out}/new.json"))
     sides = PAIRS[pair]
     for game in [only] if only else GAMES:
-        w, h, top, wide = *((1024, 768) if len(sides) == 2 else (768, 576)), 64, 2 if len(sides) == 2 else 3
+        w, h, top, wide = *((1024, 768) if len(sides) <= 4 else (768, 576)), 64, 2 if len(sides) <= 4 else 3
         full = wide * (w + 8) - 8, (len(sides) + wide - 1) // wide * (h + top)
         made = subprocess.Popen(["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "%dx%d" % full, "-framerate", "30", "-i", "-", "-c:v", "libx264", "-preset", "medium",
                                  "-crf", "20", "-pix_fmt", "yuv420p", "-movflags", "+faststart", f"{out}/{game}-{pair}.mp4"], stdin=subprocess.PIPE)

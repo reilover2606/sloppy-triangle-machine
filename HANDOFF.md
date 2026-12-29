@@ -48,6 +48,11 @@ The idea of the new chip is the owner's: don't visit every pixel. Visit a square
 
 Everything goes through in order, also things without a texture, so `square_writer` only had to learn that a square can have four colors. A pixel that is sent back is never sent back again.
 
+## This branch
+
+`wobbly` is `corrector` with sloppy triangles: `corner_snap.v`, `snapped` in `chip/model.h`, and settings that end in `wobblyN`. Vivado gave 258.5 MHz, aimed at 250 (the owner ran it). `MHZ` is still 256, so that times compare with
+`corrector`'s.
+
 ## Next
 
 1. **What holds it up now** isn't measured since textures are squeezed, which took 18% off Quake III's frames. In one of its frames memory was then busy for a third of the time, and the picture going out is half of that. In Doom the picture

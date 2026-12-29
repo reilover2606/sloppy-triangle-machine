@@ -182,7 +182,7 @@ the time instead of half. Pictures are 0.3 to 1% off for it, on average. Some th
 - What a game repaints every frame, such as Quake's water, sky and status bar. Squeezing takes the processor time, which isn't in these numbers.
 
 **Sloppy triangles** (this branch, `wobbly`). Corners may be off as well: `corner_snap.v` moves each one to the nearest place on a grid, so by up to 1, 2, 4, 8, 16 or 32 pixels each way. Small triangles then have no
-area and are never drawn, and corners that were shared still are. Writing and status bars stay. It hasn't been through Vivado. Frames a second, with sloppy colors, over the same clips:
+area and are never drawn, and corners that were shared still are. Writing and status bars stay. Vivado gives 258.5 MHz with it, aimed at 250, so it costs no speed. Frames a second at 256 MHz, with sloppy colors, over the same clips:
 
 | Corners up to | 0 px | 1 px | 2 px | 4 px | 8 px | 16 px |
 |---|---|---|---|---|---|---|
@@ -198,8 +198,8 @@ On a Kria's chip, as Yosys counts (`make size`):
 
 | | Vivado | Yosys | The chip has |
 |---|---|---|---|
-| Lookup tables | 59,832 (51%) | 76,000 | 117,120 |
-| Registers | 57,098 (24%) | 71,100 | 234,240 |
+| Lookup tables | 60,388 (52%) | 76,000 | 117,120 |
+| Registers | 58,125 (25%) | 71,100 | 234,240 |
 | Multipliers | 187 (15%) | 327 | 1,248 |
 | Memory blocks | 101 (70%) | 156 | 144 |
 | Larger memory blocks | 9 (14%) | doesn't count them | 64 |
